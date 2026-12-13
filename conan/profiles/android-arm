@@ -1,3 +1,4 @@
+include(avif-codec)
 [settings]
 os=Android
 os.api_level=24

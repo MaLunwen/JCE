@@ -58,6 +58,7 @@ struct JceModel {
     float              aabb_min[3];
     float              aabb_max[3];
     bool               has_aabb;
+    bool               has_blended_primitives; /* immutable uploaded material classification */
 };
 
 #endif /* JCE_MODEL_INTERNAL_H */

@@ -1,5 +1,6 @@
 /* jce_bundle_deps.c — see header for design notes. */
 
+#include <jce/os/core/jce_json.h>
 #include <jce/resource/jce_bundle_deps.h>
 #include <jce/resource/jce_bundle_format.h>
 #include <jce/os/core/jce_filesystem.h>
@@ -7,6 +8,7 @@
 
 #include "os/core/jce_memory.h"
 #include "jce_bundle_shader_refs_internal.h"
+#include "jce_asset_cooker.h"
 
 #include <cjson/cJSON.h>
 
@@ -298,6 +300,17 @@ static bool harvest_descriptor_keys(const cJSON *obj, JceBundleDepList *out)
     return true;
 }
 
+static const char *const shader_profiles[] = {
+    "dx11", "spv", "glsl", "essl", "essl1", "mtl", "wgsl"
+};
+
+static bool known_shader_profile(const char *name)
+{
+    for (size_t i = 0; i < sizeof(shader_profiles) / sizeof(shader_profiles[0]); ++i)
+        if (name && strcmp(name, shader_profiles[i]) == 0) return true;
+    return false;
+}
+
 /* A program stem names backend alternatives, not seven mandatory files.
  * With no availability callback retain the public collector's historical list.
  * The packer uses actual readable candidates; zero candidates keeps the authored
@@ -305,11 +318,8 @@ static bool harvest_descriptor_keys(const cJSON *obj, JceBundleDepList *out)
 static bool harvest_shader_program(JceBundleDepList *out, const char *path,
     const char *bundle, JceBundleShaderReadableFn readable, void *user)
 {
-    static const char *const suffixes[] = {
-        "dx11", "spv", "glsl", "essl", "essl1", "mtl"
-    };
     bool found = false;
-    if (!readable || readable(path, user)) {
+    if (!readable || readable(path, NULL, user)) {
         if (!list_push(out, path, bundle)) return false;
         found = true;
     }
@@ -319,10 +329,10 @@ static bool harvest_shader_program(JceBundleDepList *out, const char *path,
         char *dot = strrchr(stem, '.');
         if (dot && strcmp(dot, ".bin") == 0) {
             *dot = 0;
-            for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
+            for (size_t i = 0; i < sizeof(shader_profiles) / sizeof(shader_profiles[0]); ++i) {
                 char candidate[600];
-                snprintf(candidate, sizeof(candidate), "%s_%s.bin", stem, suffixes[i]);
-                if (!readable || readable(candidate, user)) {
+                snprintf(candidate, sizeof(candidate), "%s_%s.bin", stem, shader_profiles[i]);
+                if (!readable || readable(candidate, shader_profiles[i], user)) {
                     if (!list_push(out, candidate, bundle)) return false;
                     found = true;
                 }
@@ -381,7 +391,7 @@ bool jce_bundle_deps_scan_resolved(const char *json, size_t json_len,
     if (!json || !out_list) return false;
     if (json_len == 0) json_len = strlen(json);
 
-    cJSON *root = cJSON_ParseWithLength(json, json_len);
+    cJSON *root = json_len ? jce_json_parse(json, json_len) : NULL;
     if (!root) return false;
 
     out_list->items    = NULL;
@@ -450,7 +460,7 @@ static bool parse_dep_array(const cJSON *array, JceBundleDepList *out)
         } else {
             return false;
         }
-        if (!path || !path[0] || !list_push(out, path, bundle)) return false;
+        if (!path || !path[0] || (out && !list_push(out, path, bundle))) return false;
     }
     return true;
 }
@@ -499,15 +509,56 @@ void jce_bundle_deps_document_free(JceBundleDependencyDocument *document)
     document->label_count = 0;
 }
 
-bool jce_bundle_deps_parse_document(
+/* Mirrors the loadable target profiles used by jce_shader_profiles() in CMake. */
+bool jce_bundle_shader_profile_selected(const char *profile, int target)
+{
+    switch (target) {
+    case JCE_COOK_PLATFORM_WINDOWS:
+        return !strcmp(profile, "dx11") || !strcmp(profile, "spv") || !strcmp(profile, "glsl");
+    case JCE_COOK_PLATFORM_LINUX:
+        return !strcmp(profile, "spv") || !strcmp(profile, "glsl");
+    case JCE_COOK_PLATFORM_MACOS:
+        return !strcmp(profile, "mtl") || !strcmp(profile, "spv") || !strcmp(profile, "glsl");
+    case JCE_COOK_PLATFORM_IOS:
+        return !strcmp(profile, "mtl") || !strcmp(profile, "spv") || !strcmp(profile, "essl");
+    case JCE_COOK_PLATFORM_ANDROID:
+        return !strcmp(profile, "essl") || !strcmp(profile, "spv");
+    case JCE_COOK_PLATFORM_WEB:
+        return !strcmp(profile, "essl") || !strcmp(profile, "wgsl");
+    default:
+        return true;
+    }
+}
+
+static bool parse_shader_profiles(const cJSON *profiles, int target, JceBundleDepList *out)
+{
+    if (!profiles) return true;
+    if (!cJSON_IsObject(profiles)) return false;
+    const cJSON *group = NULL;
+    cJSON_ArrayForEach(group, profiles) {
+        if (!known_shader_profile(group->string)) return false;
+        bool selected = jce_bundle_shader_profile_selected(group->string, target);
+        if (!parse_dep_array(group, selected ? out : NULL)) return false;
+    }
+    return true;
+}
+
+bool jce_bundle_deps_parse_document(const char *json, size_t json_len,
+                                    JceBundleDependencyDocument *out_document)
+{
+    return jce_bundle_deps_parse_target_document(json, json_len, out_document,
+                                                 JCE_COOK_PLATFORM_AUTO);
+}
+
+bool jce_bundle_deps_parse_target_document(
     const char *json, size_t json_len,
-    JceBundleDependencyDocument *out_document)
+    JceBundleDependencyDocument *out_document, int target)
 {
     if (!json || !out_document) return false;
     memset(out_document, 0, sizeof(*out_document));
     if (json_len == 0) json_len = strlen(json);
 
-    cJSON *root = cJSON_ParseWithLength(json, json_len);
+    cJSON *root = json_len ? jce_json_parse(json, json_len) : NULL;
     if (!root || !cJSON_IsObject(root)) {
         if (root) cJSON_Delete(root);
         return false;
@@ -535,6 +586,10 @@ bool jce_bundle_deps_parse_document(
              parse_dep_array(cJSON_GetObjectItemCaseSensitive(
                                  root, "optional_assets"),
                              &out_document->optional_assets) &&
+             parse_shader_profiles(cJSON_GetObjectItemCaseSensitive(root, "shader_profiles"),
+                                   target, &out_document->assets) &&
+             parse_shader_profiles(cJSON_GetObjectItemCaseSensitive(root, "optional_shader_profiles"),
+                                   target, &out_document->optional_assets) &&
              parse_labels(cJSON_GetObjectItemCaseSensitive(root, "labels"),
                           out_document);
     }

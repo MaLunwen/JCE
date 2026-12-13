@@ -140,6 +140,122 @@ static void test_pick_invalid_prev_treated_as_first_call(void)
     TEST_ASSERT_EQUAL_INT(1, jce_lod_pick(&g, 25.0f, -42));
 }
 
+/* Exercise the renderer's actual state tables without a graphics context.
+ * These private ports only supply storage, time and counted allocation. */
+#include <stdbool.h>
+#include <stdlib.h>
+typedef struct { uint32_t entity; uint8_t value; bool touched; } SrLodStateEntry;
+typedef struct { uint32_t entity; float first_seen; bool touched, done; } SrFadeStateEntry;
+typedef struct {
+    SrLodStateEntry *lod_state;
+    SrFadeStateEntry *fade_state;
+    uint32_t lod_state_cap, lod_state_count, fade_state_cap, fade_state_count;
+    float fade_time;
+} JceSceneRenderer;
+static unsigned state_allocs;
+static bool refuse_growth;
+static void *state_calloc(size_t count, size_t size)
+{
+    ++state_allocs;
+    return refuse_growth ? NULL : calloc(count, size);
+}
+#define JCE_CALLOC state_calloc
+#define JCE_FREE free
+#define JCE_SR_FADE_DURATION 0.4f
+#define sr_lod_state_prune test_lod_prune
+#define sr_fade_state_prune test_fade_prune
+#define sr_fade_factor_for_entity test_fade_factor
+#include "../../../engine/src/middleware/scene/jce_sr_lod_state.inc.h"
+#undef sr_lod_state_prune
+#undef sr_fade_state_prune
+#undef sr_fade_factor_for_entity
+#undef JCE_SR_FADE_DURATION
+#undef JCE_CALLOC
+#undef JCE_FREE
+
+static void test_state_overwrites_do_not_resize(void)
+{
+    JceSceneRenderer sr = {0};
+    sr.fade_time = 1;
+    refuse_growth = false;
+    for (uint32_t i = 1; i <= 511; ++i) {
+        sr_lod_state_set(&sr, i, 2);
+        test_fade_factor(&sr, i);
+    }
+    state_allocs = 0;
+    for (uint32_t i = 1; i <= 511; ++i) {
+        sr_lod_state_set(&sr, i, 3);
+        test_fade_factor(&sr, i);
+    }
+    unsigned retries = state_allocs;
+    sr_lod_state_set(&sr, 512, 1);
+    test_fade_factor(&sr, 512);
+    refuse_growth = true;
+    sr.fade_time = 1.2f;
+    sr_lod_state_set(&sr, 1, 4);
+    float age = test_fade_factor(&sr, 1);
+    unsigned updates = state_allocs;
+    sr_lod_state_set(&sr, 513, 5);
+    test_fade_factor(&sr, 513);
+    refuse_growth = false;
+    TEST_ASSERT_EQUAL_UINT(512, sr.lod_state_count);
+    TEST_ASSERT_EQUAL_UINT(512, sr.fade_state_count);
+    state_allocs = 0;
+    sr_lod_state_set(&sr, 513, 5);
+    test_fade_factor(&sr, 513);
+    uint8_t previous = sr_lod_state_get(&sr, 1);
+    free(sr.lod_state);
+    free(sr.fade_state);
+    TEST_ASSERT_EQUAL_UINT(0, retries);
+    TEST_ASSERT_EQUAL_UINT(0, updates);
+    TEST_ASSERT_EQUAL_UINT(2, state_allocs);
+    TEST_ASSERT_EQUAL_UINT(4, previous);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, .5f, age);
+}
+
+/* Same home bucket 15, then wrap to 0 and 1. Retire both predecessors. */
+static void test_lod_prune_keeps_colliding_survivor(void)
+{
+    SrLodStateEntry entries[16] = {0};
+    JceSceneRenderer sr = {0};
+    sr.lod_state = entries;
+    sr.lod_state_cap = 16;
+    sr_lod_state_set(&sr, 15, 2);
+    sr_lod_state_set(&sr, 31, 3);
+    sr_lod_state_set(&sr, 47, 4);
+    test_lod_prune(&sr);
+    TEST_ASSERT_EQUAL_UINT(4, sr_lod_state_get(&sr, 47));
+    test_lod_prune(&sr);
+    TEST_ASSERT_EQUAL_UINT(1, sr.lod_state_count);
+    TEST_ASSERT_EQUAL_UINT(4, sr_lod_state_get(&sr, 47));
+    sr_lod_state_set(&sr, 47, 2);
+    TEST_ASSERT_EQUAL_UINT(1, sr.lod_state_count);
+}
+
+static void test_fade_prune_preserves_age_and_completion(void)
+{
+    SrFadeStateEntry entries[16] = {0};
+    JceSceneRenderer sr = {0};
+    sr.fade_state = entries;
+    sr.fade_state_cap = 16;
+    sr.fade_time = 1;
+    test_fade_factor(&sr, 15);
+    test_fade_factor(&sr, 31);
+    test_fade_factor(&sr, 47);
+    test_fade_prune(&sr);
+    sr.fade_time = 1.1f;
+    test_fade_factor(&sr, 47);
+    test_fade_prune(&sr);
+    sr.fade_time = 1.2f;
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, .5f, test_fade_factor(&sr, 47));
+    sr.fade_time = 2;
+    TEST_ASSERT_EQUAL_FLOAT(1, test_fade_factor(&sr, 47));
+    test_fade_prune(&sr);
+    test_fade_prune(&sr);
+    TEST_ASSERT_EQUAL_FLOAT(1, test_fade_factor(&sr, 47));
+    TEST_ASSERT_EQUAL_UINT(1, sr.fade_state_count);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -154,5 +270,8 @@ int main(void)
     RUN_TEST(test_pick_cull_only_when_last_threshold_finite);
     RUN_TEST(test_pick_invalid_hysteresis_falls_back_to_default);
     RUN_TEST(test_pick_invalid_prev_treated_as_first_call);
+    RUN_TEST(test_state_overwrites_do_not_resize);
+    RUN_TEST(test_lod_prune_keeps_colliding_survivor);
+    RUN_TEST(test_fade_prune_preserves_age_and_completion);
     return UNITY_END();
 }

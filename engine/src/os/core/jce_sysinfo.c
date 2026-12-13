@@ -289,3 +289,111 @@ bool jce_sysinfo_process_mem(uint64_t *out_working_set,
 #endif
     return ok;
 }
+
+#include "jce_machine_hud_stats.h"
+
+#if defined(SDL_PLATFORM_WINDOWS)
+typedef int (__cdecl *HudNvInit)(void);
+typedef int (__cdecl *HudNvCount)(unsigned *);
+typedef int (__cdecl *HudNvDevice)(unsigned, void **);
+typedef struct HudNvUtil { unsigned gpu, memory; } HudNvUtil;
+typedef struct HudNvMemory { unsigned long long total, free, used; } HudNvMemory;
+typedef int (__cdecl *HudNvReadUtil)(void *, HudNvUtil *);
+typedef int (__cdecl *HudNvReadTemp)(void *, unsigned, unsigned *);
+typedef int (__cdecl *HudNvReadMem)(void *, HudNvMemory *);
+static uint64_t hud_filetime(FILETIME t)
+{
+    return ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+}
+#endif
+
+void jce_hud_sensor_open(JceHudSensor *s, int nvidia)
+{
+    memset(s, 0, sizeof *s);
+#if defined(SDL_PLATFORM_WINDOWS)
+    if (nvidia) {
+        HMODULE lib = LoadLibraryExW(L"nvml.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (lib) {
+            HudNvInit init = (HudNvInit)GetProcAddress(lib, "nvmlInit_v2");
+            HudNvInit shutdown = (HudNvInit)GetProcAddress(lib, "nvmlShutdown");
+            HudNvCount count = (HudNvCount)GetProcAddress(lib, "nvmlDeviceGetCount_v2");
+            HudNvDevice device = (HudNvDevice)GetProcAddress(lib, "nvmlDeviceGetHandleByIndex_v2");
+            unsigned n = 0;
+            if (init && shutdown && count && device && init() == 0) {
+                s->library = lib;
+                /* With multiple NVIDIA devices, a vendor name alone cannot identify the rendering GPU. */
+                if (count(&n) == 0 && n == 1) device(0, &s->device);
+            } else FreeLibrary(lib);
+        }
+    }
+#else
+    (void)nvidia;
+#endif
+    jce_hud_sensor_sample(s);
+}
+
+void jce_hud_sensor_sample(JceHudSensor *s)
+{
+    uint64_t total = 0, idle = 0;
+    s->gpu_percent = s->gpu_celsius = -1;
+    s->cpu_percent = -1;
+    s->used_ram_gib = s->used_vram_gib = -1;
+#if defined(SDL_PLATFORM_WINDOWS)
+    FILETIME i,k,u;
+    MEMORYSTATUSEX m = {0};
+    m.dwLength = sizeof m;
+    if (GlobalMemoryStatusEx(&m)) s->used_ram_gib = (m.ullTotalPhys-m.ullAvailPhys)/1073741824.0;
+    if (GetSystemTimes(&i,&k,&u)) { total = hud_filetime(k)+hud_filetime(u); idle = hud_filetime(i); }
+    if (s->library && s->device) {
+        HMODULE lib = (HMODULE)s->library;
+        HudNvReadUtil util = (HudNvReadUtil)GetProcAddress(lib,"nvmlDeviceGetUtilizationRates");
+        HudNvReadTemp temp = (HudNvReadTemp)GetProcAddress(lib,"nvmlDeviceGetTemperature");
+        HudNvReadMem mem = (HudNvReadMem)GetProcAddress(lib,"nvmlDeviceGetMemoryInfo");
+        HudNvUtil usage;
+        HudNvMemory memory;
+        unsigned celsius;
+        if (util && util(s->device,&usage)==0 && usage.gpu<=100) s->gpu_percent=(int)usage.gpu;
+        if (temp && temp(s->device,0,&celsius)==0) s->gpu_celsius=(int)celsius;
+        if (mem && mem(s->device,&memory)==0) s->used_vram_gib=memory.used/1073741824.0;
+    }
+#elif defined(SDL_PLATFORM_LINUX) && !defined(__EMSCRIPTEN__)
+    FILE *f = fopen("/proc/stat","r");
+    if (f) {
+        unsigned long long u,n,k,i,w,irq,soft,steal;
+        if (fscanf(f,"cpu %llu %llu %llu %llu %llu %llu %llu %llu",&u,&n,&k,&i,&w,&irq,&soft,&steal)==8) {
+            total=u+n+k+i+w+irq+soft+steal; idle=i+w;
+        }
+        fclose(f);
+    }
+    f = fopen("/proc/meminfo","r");
+    if (f) {
+        char line[160];
+        unsigned long long ram=0,available=0;
+        while (fgets(line,sizeof line,f)) {
+            if (sscanf(line,"MemTotal: %llu kB",&ram)==1) continue;
+            if (sscanf(line,"MemAvailable: %llu kB",&available)==1 && ram) break;
+        }
+        fclose(f);
+        if (available && ram>=available) s->used_ram_gib=(ram-available)/1048576.0;
+    }
+#endif
+    if (s->previous_total && total>s->previous_total && idle>=s->previous_idle) {
+        uint64_t elapsed=total-s->previous_total, rest=idle-s->previous_idle;
+        if (rest<=elapsed) s->cpu_percent=(float)(100.0*(elapsed-rest)/elapsed);
+    }
+    s->previous_total=total;
+    s->previous_idle=idle;
+}
+
+void jce_hud_sensor_close(JceHudSensor *s)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    if (s->library) {
+        HMODULE lib=(HMODULE)s->library;
+        HudNvInit shutdown=(HudNvInit)GetProcAddress(lib,"nvmlShutdown");
+        if (shutdown) shutdown();
+        FreeLibrary(lib);
+    }
+#endif
+    memset(s,0,sizeof *s);
+}

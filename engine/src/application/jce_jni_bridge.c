@@ -23,7 +23,7 @@
  * consumers emit it with JCE_MAIN(my_factory).  Declared as a plain
  * `extern` — never with JCE_API — because the definition lives on the
  * consumer side and must not inherit this TU's dllexport attribute. */
-extern JceAppDesc jce_app_get_desc(void);
+extern void JCE_CALL jce_app_register_desc_v1(void);
 
 /* Opaque Java-side handle payload. */
 typedef struct JceBridgeEngine {
@@ -97,8 +97,7 @@ JNIEXPORT jlong JNICALL Java_com_jce_JceRuntime_nativeCreate(JNIEnv *env, jclass
     if ((*env)->ExceptionCheck(env)) goto done;
     jce_engine_set_pak_path(pakUtf8);
 
-    JceAppDesc desc = jce_app_get_desc();
-    jce_engine_set_app_desc(&desc);
+    jce_app_register_desc_v1();
 
     JceBridgeEngine *bridge = (JceBridgeEngine *)JCE_CALLOC(1, sizeof(*bridge));
     if (!bridge) goto done;

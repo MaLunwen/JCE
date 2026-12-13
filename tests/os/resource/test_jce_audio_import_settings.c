@@ -190,9 +190,47 @@ static void test_out_of_range_values_degrade_rather_than_reject(void)
         "a negative rate did not read as 'keep the source rate'");
 }
 
+static void test_midi_stays_a_score_until_the_author_requests_pcm(void)
+{
+    JceAudioImportSettings s;
+    jce_audio_import_settings_default(&s);
+    TEST_ASSERT_FALSE(jce_audio_import_render_midi(&s));
+    s.force_mono = true;
+    TEST_ASSERT_TRUE(jce_audio_import_render_midi(&s));
+    s.force_mono = false;
+    s.sample_rate = 16000;
+    TEST_ASSERT_TRUE(jce_audio_import_render_midi(&s));
+    s.cook_mode = JCE_AUDIO_COOK_NEVER;
+    TEST_ASSERT_FALSE(jce_audio_import_render_midi(&s));
+    s.sample_rate = 0;
+    s.cook_mode = JCE_AUDIO_COOK_ALWAYS;
+    TEST_ASSERT_TRUE(jce_audio_import_render_midi(&s));
+}
+
+static void test_midi_pcm_revision_only_affects_rendered_presets(void)
+{
+    static const char *const compact[] = {
+        "", "{broken", "{}", "{\"kind\":1,\"cook_mode\":1}", "{\"kind\":2}",
+        "{\"kind\":2,\"cook_mode\":2,\"force_mono\":true,\"sample_rate\":16000}"
+    };
+    static const char *const rendered[] = {
+        "{\"kind\":2,\"cook_mode\":1}", "{\"kind\":2,\"force_mono\":true}",
+        "{\"kind\":2,\"sample_rate\":16000}"
+    };
+    TEST_ASSERT_EQUAL_UINT32(0, jce_audio_import_midi_pcm_revision(NULL, 0));
+    for (size_t i = 0; i < sizeof(compact) / sizeof(*compact); ++i)
+        TEST_ASSERT_EQUAL_UINT32(0, jce_audio_import_midi_pcm_revision(
+            (const uint8_t *)compact[i], strlen(compact[i])));
+    for (size_t i = 0; i < sizeof(rendered) / sizeof(*rendered); ++i)
+        TEST_ASSERT_TRUE(jce_audio_import_midi_pcm_revision(
+            (const uint8_t *)rendered[i], strlen(rendered[i])) > 0);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_midi_pcm_revision_only_affects_rendered_presets);
+    RUN_TEST(test_midi_stays_a_score_until_the_author_requests_pcm);
     RUN_TEST(test_defaults_are_todays_behaviour);
     RUN_TEST(test_the_override_works_in_both_directions);
     RUN_TEST(test_a_sidecar_is_read_key_by_key);

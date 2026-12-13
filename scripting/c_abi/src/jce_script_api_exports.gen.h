@@ -10,14 +10,14 @@
 #ifndef JCE_SCRIPT_API_EXPORTS_GEN_H
 #define JCE_SCRIPT_API_EXPORTS_GEN_H
 
-#define JCE_SCRIPT_API_EXPORT_COUNT 112
+#define JCE_SCRIPT_API_EXPORT_COUNT 120
 
 /* The host member with the highest vtable_index, and the entry point
  * that reaches it.  The short-host test truncates AT this member's
  * offset, so it keeps withholding the real tail as the struct grows
  * instead of testing a member that stopped being last. */
-#define JCE_SCRIPT_API_TAIL_MEMBER viewport_size
-#define JCE_SCRIPT_API_TAIL_ENTRY  "jce_script_api_get_viewport_size"
+#define JCE_SCRIPT_API_TAIL_MEMBER set_local_affine
+#define JCE_SCRIPT_API_TAIL_ENTRY  "jce_script_api_set_local_affine"
 
 static const char *const
 kJceScriptApiExports[JCE_SCRIPT_API_EXPORT_COUNT] = {
@@ -91,10 +91,18 @@ kJceScriptApiExports[JCE_SCRIPT_API_EXPORT_COUNT] = {
     "jce_script_api_request_quit",
     "jce_script_api_request_scene",
     "jce_script_api_rpc_send",
+    "jce_script_api_save_available",
+    "jce_script_api_save_cancel",
     "jce_script_api_save_game",
+    "jce_script_api_save_poll",
+    "jce_script_api_save_read",
+    "jce_script_api_save_release",
+    "jce_script_api_save_write",
     "jce_script_api_send_message",
     "jce_script_api_set_component_enabled",
     "jce_script_api_set_cursor",
+    "jce_script_api_set_local_affine",
+    "jce_script_api_set_local_trs",
     "jce_script_api_set_locale",
     "jce_script_api_set_parent",
     "jce_script_api_set_position",

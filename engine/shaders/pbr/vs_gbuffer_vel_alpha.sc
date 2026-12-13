@@ -2,6 +2,7 @@ $input a_texcoord0, a_position, a_normal
 $output v_texcoord0, v_normal, v_curClip, v_prevClip
 
 #include <bgfx_shader.sh>
+#include "affine_normal.sh"
 
 /*
  * vs_gbuffer_vel.sc — STATIC G-buffer + per-object motion-vector vertex shader.
@@ -28,5 +29,6 @@ void main()
 	gl_Position = curClip;
 	v_curClip   = curClip;
 	v_prevClip  = prevClip;
-	v_normal    = normalize(mul(u_model[0], vec4(a_normal, 0.0)).xyz);
+	float handedness;
+	v_normal = jce_affine_normal(u_model[0], a_normal, handedness);
 }

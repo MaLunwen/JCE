@@ -37,6 +37,11 @@ typedef struct JceSceneRenderLook {
     JceSceneFogLookSettings fog;
     double fog_wind_xz_m[2];
     JceSceneTerrainSnowLook terrain_snow;
+    float punctual_inverse_square_softening; /* m², zero preserves legacy falloff */
+    float point_shadow_distance_bias; /* Receiver displacement toward a point light, in world units. */
+    float point_shadow_normal_bias;   /* Receiver displacement along the mesh normal, in world units. */
+    float spot_shadow_near; /* world units, zero derives near from each spot radius */
+    float point_shadow_near; /* world units, zero derives near from each radius */
 } JceSceneRenderLook;
 
 const JceSceneRenderLook *jce_scene_internal_get_render_look(const JceScene *scene);
@@ -129,6 +134,32 @@ void jce_scene_particle_emitter_desc_tex(const JceParticleEmitterComponent *c,
  * rendering-settings ser/extract pair so Lua sees exactly the authored
  * scene-JSON schema.  Returned strings are heap-owned — release with
  * jce_scene_json_free.  Implemented in jce_scene_components_json.c. */
+/* A scene may broadcast the same short colour patch to multiple renderers.
+ * Cache only validated inputs. No component, parser or caller-owned pointers. */
+typedef struct JceMeshColorFields {
+    unsigned mask;
+    float values[7];
+} JceMeshColorFields;
+typedef struct JceMeshColorMemo {
+    JceMeshColorFields fields;
+    char text[160];
+} JceMeshColorMemo;
+JceMeshColorMemo *jce_scene_internal_mesh_color_memo(JceScene *s);
+
+/* rgb_only requires a fresh live copy with only RGB/emissive edits. */
+void jce_scene_internal_store_mesh(JceScene *s, JceEntity e,
+                                   const JceMeshRenderer *value, bool rgb_only);
+uint64_t jce_scene_internal_metadata_gen(const JceScene *s);
+/* Borrowed until the next structural change. NULL requires full classification. */
+const JceMeshRenderer *jce_scene_internal_plain_root_mesh(const JceScene *s, JceEntity e);
+
+/* Optional render participation for a dedicated MeshRenderer entity.
+ * Shadow maps and model bounds retain the ordinary visible/cast rules. */
+void jce_scene_set_mesh_renderer_shadow_only(JceScene *s, JceEntity e, bool enabled);
+bool jce_scene_mesh_renderer_shadow_only(const JceScene *s, JceEntity e);
+bool jce_scene_has_shadow_only_meshes(const JceScene *s);
+uint64_t jce_scene_shadow_only_generation(const JceScene *s);
+
 char *jce_scene_component_to_json(JceScene *s, JceEntity e, const char *type);
 bool  jce_scene_component_apply_json(JceScene *s, JceEntity e,
                                      const char *type, const char *json);

@@ -42,6 +42,7 @@ extern "C" {
 #include <jce/os/core/jce_trace.h>
 #include <jce/os/platform/jce_host_dialog.h>
 #include <jce/os/platform/jce_input.h>
+#include <jce/os/platform/jce_single_instance.h>
 #include <jce/os/platform/jce_window.h>
 #include <jce/renderer/jce_postfx.h>
 #include <jce/renderer/jce_renderer.h>
@@ -51,15 +52,19 @@ extern "C" {
 }
 
 #include "core/jce_editor.h"
+#include "core/jce_editor_document_launch.h"
+#include "core/jce_editor_peer.h"
 #include "core/jce_editor_event_fixture_schedule.h"
 #include "core/jce_editor_config.h"
 #include "core/jce_editor_cadence.h"
 #include "core/jce_editor_renderer_startup.h"
 #include "core/jce_editor_game_input_bridge.h"
+#include "core/jce_editor_play_input_owner.h"
 #include "core/jce_editor_headless_build.h"
 #include "core/jce_editor_host_services.h"
 #include "core/jce_editor_state.h"
 #include "core/jce_editor_play_transaction.h"
+#include "core/jce_editor_play_store_host.h"
 #include "core/jce_editor_recorder.h"
 #include "core/jce_run_manager.h"
 #include "core/jce_build_manager.h"
@@ -70,6 +75,9 @@ extern "C" {
 #include "scene/jce_asset_path_index.h"
 
 extern "C" void jce_editor_register_builtin_modules(void);
+#if defined(JCE_EDITOR_LINK_CINDERWATCH)
+extern "C" void cinderwatch_editor_register(void);
+#endif
 #include "ui/jce_editor_layout.h"
 #include "ui/jce_editor_panels.h"
 
@@ -78,7 +86,10 @@ extern "C" void jce_editor_register_builtin_modules(void);
 struct EditorState {
     const JceServices *svc;
     bool startup_config_valid = false;
+    char desktop_lock_name[96] = {};
     bool cpu_services_ready = false;
+    bool window_drawable = false, offscreen_render = false;
+    uint64_t last_service_counter = 0;
     float update_dt = 0.0f; /* Same host interval, measured by the service poll. */
     JceEditorCadence cadence;
     JceEditorCadenceRates cadence_rates;
@@ -92,7 +103,6 @@ static EditorState g_state;
 
 static uint64_t g_startup_t0;
 static bool g_startup_reported;
-static uint64_t g_last_update_counter;
 static bool g_headless_build_mode;
 static JceEditorEventFixture g_game_events;
 
@@ -245,7 +255,7 @@ static void editor_cadence_update(EditorState &state, uint64_t now)
     JceInputFrame input = {};
     if (state.svc && state.svc->input) jce_input_capture(state.svc->input, &input);
     const auto previous_mode = state.cadence.mode;
-    jce_editor_play_host_tick(state.cadence_rates.idle, state.cadence_rates.play_background, state.cadence_rates.play);
+    jce_editor_play_host_tick(state.cadence_rates.idle, state.cadence_rates.background, state.cadence_rates.play);
     jce_editor_cadence_tick(state.cadence, state.cadence_rates, now,
         jce_time_perf_freq(), flags, valid, jce_editor_cadence_input_held(input),
         jce_state_get_play_state() != JCE_PLAY_STOPPED);
@@ -272,8 +282,11 @@ static bool editor_app_init(const JceServices *svc, void *ud)
 {
     EditorState *st = (EditorState *)ud;
     st->cpu_services_ready = false;
+    st->window_drawable = false;
+    const char *hidden = getenv("JCE_WINDOW_HIDDEN");
+    st->offscreen_render = hidden && hidden[0] && hidden[0] != '0';
     st->update_dt = 0.0f;
-    g_last_update_counter = 0;
+    st->last_service_counter = 0;
     if (!st->startup_config_valid) {
         /* Invalid profile paths must not continue with a CWD game config.
          * The descriptor selected headless before engine/device creation. */
@@ -367,6 +380,9 @@ static bool editor_app_init(const JceServices *svc, void *ud)
     /* Register editor built-in game modules (e.g. FPS Demo) so they
      * appear in the Game View "Module" dropdown. */
     jce_editor_register_builtin_modules();
+#if defined(JCE_EDITOR_LINK_CINDERWATCH)
+    cinderwatch_editor_register();
+#endif
 
     /* Anchor native dialogs to our window so SDL3's IFileDialog has a
        valid HWND owner.  Without this, SDL_ShowOpenFolderDialog can
@@ -376,6 +392,11 @@ static bool editor_app_init(const JceServices *svc, void *ud)
     if (!jce_editor_init(svc->pak, svc->window))
         return false;
 
+    if (st->desktop_lock_name[0])
+        jce_log_write(JCE_LOG_LEVEL_INFO, "editor-launch", __FILE__, __LINE__,
+                      "desktop profile lock: %s", st->desktop_lock_name);
+    jce_editor_document_launch_open();
+    jce_editor_peer_start();
     jce_editor_play_bind_services(svc);
     editor_cadence_refresh(*st);
     jce_editor_cadence_begin(st->cadence, st->cadence_rates,
@@ -396,9 +417,19 @@ static bool editor_app_init(const JceServices *svc, void *ud)
     return true;
 }
 
-static void editor_app_exit(void *ud)
+static bool editor_app_prepare_exit(void *ud)
 {
     (void)ud;
+    if (!g_state.startup_config_valid || g_headless_build_mode) return true;
+    g_state.cpu_services_ready = false;
+    g_game_events.end(jce_editor_game_input_bridge_shared());
+    /* False retains Engine/UI services for the next explicit cleanup attempt. */
+    return jce_editor_play_prepare_exit(25);
+}
+
+static void editor_app_exit(void *ud)
+{
+    if (!editor_app_prepare_exit(ud)) return;
     g_state.cpu_services_ready = false; /* Stop callbacks before closing any child/UI owner. */
     g_state.cadence_diagnostics_enabled = false;
     if (!g_state.startup_config_valid) return; /* No editor owner was initialized. */
@@ -409,6 +440,7 @@ static void editor_app_exit(void *ud)
         editor_shutdown_diag("headless application stopped");
         return;
     }
+    jce_editor_peer_stop();
     g_game_events.end(jce_editor_game_input_bridge_shared());
     /* Detach dialogs before tearing down the window. */
     jce_host_dialog_set_parent_jce_window(NULL);
@@ -442,6 +474,11 @@ static void editor_app_update(float dt, void *ud)
     (void)ud;
 
     if (!g_state.cpu_services_ready || g_headless_build_mode) return;
+    jce_editor_play_input_begin_frame();
+    /* Explicit Stop retirement has its own trace band and runs only while
+     * closing, including zero-dt updates. Ordinary gameplay never closes or
+     * polls the store from this host maintenance path. */
+    if (jce_editor_play_cleanup_pending()) (void)jce_editor_play_advance_stop(0);
     /* The pre-render poll measured this same host interval once. */
     const float real_dt = dt == 0.0f ? 0.0f : g_state.update_dt;
     if (real_dt == 0.0f) return; /* Restored wall interval is never fixed-dt catch-up. */
@@ -504,6 +541,7 @@ static void editor_app_update(float dt, void *ud)
         jce_editor_game_input_bridge_sync_replay(
             jce_editor_game_input_bridge_shared(),
             g_state.svc ? g_state.svc->input : nullptr);
+        jce_editor_play_prepare_frame_input();
         (void)jce_editor_game_input_bridge_commit(
             jce_editor_game_input_bridge_shared(), touches, kept,
             g_state.svc ? g_state.svc->actions : nullptr,
@@ -581,8 +619,7 @@ static void editor_game_event_fixture(void)
 static void editor_app_draw(const JceServices *svc, void *ud)
 {
     (void)ud;
-    if (g_headless_build_mode)
-        return;
+    if (!g_state.window_drawable || g_headless_build_mode) return;
     /* Scene rendering is triggered from inside the ImGui scene panel
      * (jce_editor_scene_render_frame) so it renders to the FBO at the
      * panel's actual size; ImGui then displays the texture. */
@@ -631,22 +668,27 @@ static void editor_poll_cpu_services(void)
     const uint64_t now = jce_time_perf_counter();
     const uint64_t freq = jce_time_perf_freq();
     float dt = 0.0f;
-    if (g_last_update_counter != 0 && now >= g_last_update_counter && freq > 0) {
-        dt = (float)((double)(now - g_last_update_counter) / (double)freq);
+    if (g_state.last_service_counter != 0 && now >= g_state.last_service_counter && freq > 0) {
+        dt = (float)((double)(now - g_state.last_service_counter) / (double)freq);
         if (dt > 0.1f) dt = 0.1f;
     }
-    g_last_update_counter = now;
+    g_state.last_service_counter = now;
     g_state.update_dt = dt;
     bool refresh_ui_clock = false;
     if (!g_headless_build_mode) {
+        jce_editor_peer_poll();
         editor_cadence_update(g_state, now);
         uint32_t flags = 0, width = 0, height = 0;
+        g_state.window_drawable = false;
         if (g_state.svc && g_state.svc->window) {
             const bool flags_valid = jce_window_get_flags(g_state.svc->window, &flags);
             jce_window_get_size(g_state.svc->window, &width, &height);
-            refresh_ui_clock = width == 0 || height == 0 ||
-                (flags_valid && (flags & (JCE_WINDOW_MINIMIZED | JCE_WINDOW_HIDDEN)) != 0);
+            // Intentional offscreen capture still needs the Editor draw callback.
+            const uint32_t blocked = g_state.offscreen_render ? JCE_WINDOW_MINIMIZED
+                : JCE_WINDOW_MINIMIZED | JCE_WINDOW_HIDDEN;
+            g_state.window_drawable = width && height && !(flags_valid && (flags & blocked));
         }
+        refresh_ui_clock = !g_state.window_drawable;
     }
     jce_editor_host_services_poll(g_headless_build_mode, dt, refresh_ui_clock);
 }
@@ -943,6 +985,25 @@ extern "C" JceAppDesc editor_app_get_desc(void)
     if (g_state.startup_config_valid && !g_headless_build_mode)
         g_state.startup_config_valid = configure_engine_renderer_from_editor_config();
 
+    g_state.desktop_lock_name[0] = '\0';
+    if (g_state.startup_config_valid && !g_headless_build_mode) {
+        char profile[1024];
+        const bool scoped = jce_editor_dotjce_path(nullptr, profile, sizeof(profile)) &&
+            jce_fs_host_create_directory(profile) &&
+            jce_single_instance_profile_identity(profile, g_state.desktop_lock_name,
+                                                  sizeof(g_state.desktop_lock_name));
+        const char *explicit_profile = getenv("JCE_EDITOR_PROFILE_DIR");
+        if (!scoped && explicit_profile && *explicit_profile) {
+            // An explicitly isolated launch may never fall back to the normal editor's lock.
+            LOG_ERROR("editor-launch", "cannot identify the selected editor profile directory");
+            g_state.startup_config_valid = false;
+        }
+    }
+    const bool accept_documents = g_state.startup_config_valid && !g_headless_build_mode;
+    jce_editor_document_launch_begin(accept_documents);
+    jce_engine_set_duplicate_handler(accept_documents ? jce_editor_external_launch_forward : nullptr,
+                                     nullptr, g_state.desktop_lock_name[0] ? g_state.desktop_lock_name : nullptr);
+
     JceAppDesc desc = {};
     desc.name          = "JCE Editor";
     desc.maximized     = true;
@@ -951,6 +1012,7 @@ extern "C" JceAppDesc editor_app_get_desc(void)
     desc.headless   = g_headless_build_mode || !g_state.startup_config_valid;
     desc.init      = editor_app_init;
     desc.exit      = editor_app_exit;
+    desc.prepare_exit = editor_app_prepare_exit;
     desc.update    = editor_app_update;
     desc.draw      = editor_app_draw;
     desc.on_event  = editor_app_event;

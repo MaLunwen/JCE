@@ -4,7 +4,7 @@ gen_script_c_abi.py — the C ABI backend of the scripting surface.
 
   (default) --check   regenerate in memory, diff against the committed output,
                       run every gate condition, exit non-zero on failure
-  --write             emit the five artefacts
+  --write             regenerate the shared API/language/C ABI transaction
 
 Same one-tool shape as gen_script_bindings.py: the generator IS the checker.
 A separate checker would be a second implementation of the same contract, and
@@ -671,10 +671,22 @@ def _diff(path: Path, want: str) -> list[str]:
             + ["        python tools/scriptgen/gen_script_c_abi.py --write"])
 
 
+def all_artefacts(api: dict) -> dict[Path, str]:
+    """The one C ABI rendering used by standalone check and full publication."""
+    return {PUBLIC_H: emit_header(api), GEN_C: emit_c(api),
+            DEF_FILE: emit_def(api), MAP_FILE: emit_map(api),
+            EXPORTS_H: emit_exports_h(api)}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
     args = ap.parse_args()
+    if args.write:
+        # API JSON is generated too. One prospective transaction updates it
+        # and every dependent language/C ABI output from the authored inputs.
+        from gen_script_bindings import main as write_bindings
+        return write_bindings(["--write"])
 
     api = load_api()
     problems = validate(api)
@@ -684,16 +696,7 @@ def main() -> int:
             print("    " + p)
         return 1
 
-    want = {PUBLIC_H: emit_header(api), GEN_C: emit_c(api),
-            DEF_FILE: emit_def(api), MAP_FILE: emit_map(api),
-            EXPORTS_H: emit_exports_h(api)}
-
-    if args.write:
-        for path, text in want.items():
-            write_lf(path, text)
-        print("wrote " + ", ".join(p.relative_to(REPO_ROOT).as_posix()
-                                   for p in want))
-        return 0
+    want = all_artefacts(api)
 
     emitted: list[str] = []
     for path, text in want.items():

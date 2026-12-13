@@ -145,6 +145,31 @@ static uint32_t           s_console_logged = 0;
  * on the first frame a scene has any active postfx effect; NULL until then so
  * scenes without postfx stay on the zero-overhead direct-to-backbuffer path. */
 static JceOffscreenTarget *s_post_target  = NULL;
+
+/* Optional standalone project composition after authored HDR effects. Return
+ * a display-sized texture, or an invalid handle to run stock postfx. The
+ * provided views are exclusive to the project composition for this frame. */
+typedef struct JceDefaultPostFXFrame {
+    JceTextureHandle color;
+    JceTextureHandle depth;
+    const JceCamera *camera;
+    const JcePakArchive *pak;
+    uint32_t render_width, render_height;
+    uint32_t output_width, output_height;
+    uint16_t first_view, view_count;
+    /* Non-null only when this host accepts direct output to its backbuffer.
+     * Set true only after a successful terminal submit. */
+    bool *presented;
+} JceDefaultPostFXFrame;
+#define JCE_DEFAULT_DIRECT_PRESENT 1
+
+static JceTextureHandle (*s_project_postfx)(const JceDefaultPostFXFrame *) = NULL;
+static void (*s_project_postfx_extent)(uint32_t, uint32_t, uint32_t *, uint32_t *) = NULL;
+/* An optional depth-tested project draw uses a free camera-stack slot before
+ * the authored HDR fullscreen passes, retaining the base color and depth.
+ * Projects that require this stage select the offscreen rendering path. */
+static bool (*s_project_hdr_geometry_ready)(void) = NULL;
+static void (*s_project_hdr_geometry)(uint16_t, const JcePakArchive *) = NULL;
 static JceUICanvas      *s_ui_canvas      = NULL;
 static JceRmlSceneOverlay s_rml_doc_overlay = {0};
 static bool s_rml_doc_checked = false;
@@ -246,9 +271,14 @@ static const JceServices*s_svc            = NULL;
 static struct {
     JceRuntimeStatsHost stats;
     JceRuntimeHostPolicy policy;
+    JceHostStore *store;
+    bool store_ready, preparing_exit, store_status_reported;
+    JceHostStoreStatus store_status;
 } s_default_host = {0};
 #define s_runtime_host (s_default_host.stats)
 #define s_runtime (s_runtime_host.runtime) /* Legacy template-private consumer alias. */
+static void default_create_runtime(const JceRuntimeDesc *desc,
+    const JceServices *services, const JceRuntimeCreateOptions *options);
 static float             s_last_dt        = 0.016f;
 static bool              s_jump_edge      = false;
 /* FPS-look cursor capture.  Captured (relative mouse + grab) ⇒ mouse drives
@@ -810,7 +840,14 @@ static bool s_default_main_taa_requested(void)
 
 static char *dm_pak_read_config(const char *pak_key, size_t *out_len);
 
-static void s_default_apply_project_settings(JceRuntimeDesc *rd)
+static bool s_default_window_is_visible(const void *window)
+{
+    uint32_t flags;
+    return jce_window_get_flags((const JceWindow *)window, &flags) &&
+        (flags & (JCE_WINDOW_HIDDEN | JCE_WINDOW_MINIMIZED)) == 0;
+}
+
+static void s_default_apply_project_settings(JceRuntimeDesc *rd, bool *run_in_background)
 {
     if (!rd) return;
 
@@ -842,6 +879,12 @@ static void s_default_apply_project_settings(JceRuntimeDesc *rd)
                  "runtime defaults", path, jce_json_last_error());
         return;
     }
+
+    /* Explicit Player setting overrides boot metadata. A missing or invalid
+     * value retains the host default for that boot schema. */
+    const JceJson *player = jce_json_get(root, "player");
+    if (jce_json_is_bool(jce_json_get(player, "run_in_background")))
+        *run_in_background = jce_json_get_bool(player, "run_in_background", *run_in_background);
 
     /* Graphics + Quality: three PROCESS-GLOBAL texture switches that the
      * editor applies and the shipped runtime did not.
@@ -1280,6 +1323,7 @@ static bool app_init(const JceServices *svc, void *ud)
         LOG_ERROR("app", "%s", "runtime boot manifest is invalid");
         return false;
     }
+    bool run_in_background = boot_loaded ? runtime_boot.run_in_background : true;
     bool bundle_boot_allowed = false;
 #if JCE_DEFAULT_MAIN_PACKAGED_ONLY
     /* The stock reader admitted the complete Lua/JS Bundle before app_init.
@@ -1626,7 +1670,7 @@ static bool app_init(const JceServices *svc, void *ud)
     rd.asset_fs = s_runtime_fs;
         /* Time / Physics from the project the designer actually tuned.  Play
          * has always done this; this path never did.  See the function. */
-        s_default_apply_project_settings(&rd);
+        s_default_apply_project_settings(&rd, &run_in_background);
         /* Navmesh + saves: the two fields Play set and this path did not, so a
          * shipped game had no navmesh to path on and nowhere to write a
          * SavePoint checkpoint.  Both resolve to NULL when absent, which is
@@ -1694,22 +1738,12 @@ static bool app_init(const JceServices *svc, void *ud)
             if (rd.mixer_config_path)
                 LOG_INFO("app", "audio mixer config: %s", rd.mixer_config_path);
         }
-        const bool stats_configured = jce_runtime_stats_host_attach_env(&s_runtime_host);
-        if (!stats_configured)
-            LOG_WARN("app", "%s", "runtime stats configuration unavailable");
         uint32_t viewport_w = 0, viewport_h = 0;
         if (svc->window) jce_window_get_size(svc->window, &viewport_w, &viewport_h);
-        const JceRuntimeCreateOptions create_options = {(float)viewport_w, (float)viewport_h};
-        s_runtime_host.runtime = jce_runtime_create_with_options(
-            &rd, stats_configured ? s_runtime_host.stats : NULL,
-            &create_options, sizeof create_options);
-        if (s_runtime_host.runtime)
-            jce_runtime_set_platform_services(s_runtime_host.runtime, stats_configured ? s_runtime_host.stats : NULL);
-        else {
-            LOG_WARN("app", "%s", "jce_runtime_create failed — physics/audio inactive");
-            if (!jce_runtime_stats_host_close(&s_runtime_host))
-                LOG_WARN("app", "%s", "runtime stats flush failed after create failure");
-        }
+        const JceRuntimeCreateOptions create_options = {
+            (float)viewport_w, (float)viewport_h, s_scene_renderer
+        };
+        default_create_runtime(&rd, svc, &create_options);
         /* The two project settings whose setters only exist now.  Mirrors
          * editor Play exactly, including the order (disable wins over the
          * authored volume, and doppler is skipped when disabled). */
@@ -1781,9 +1815,14 @@ static bool app_init(const JceServices *svc, void *ud)
                  s_cursor_captured ? "captured (FPS-look)" : "free (orbit/UI)",
                  has_character ? "has" : "has no");
     }
-    if (!jce_runtime_host_policy_begin(&s_default_host.policy,
-            s_runtime_host.runtime, boot_loaded ? runtime_boot.run_in_background : true,
-            svc && svc->window, 30, 15)) {
+    uint32_t window_flags = 0;
+    const bool non_focusable = svc && svc->window &&
+        jce_window_get_flags(svc->window, &window_flags) &&
+        (window_flags & JCE_WINDOW_NOT_FOCUSABLE) != 0;
+    if (!jce_runtime_host_policy_begin_observed(&s_default_host.policy,
+            s_runtime_host.runtime, run_in_background,
+            svc && svc->window, 30, 15, s_default_window_is_visible,
+            svc ? svc->window : NULL, non_focusable)) {
         LOG_ERROR("app", "%s", "player lifecycle registration failed");
         return false;
     }
@@ -1862,6 +1901,7 @@ static void app_update(float dt, void *ud)
         &s_rml_doc_overlay, s_scene, in, acts, s_svc->window, &s_cursor_captured,
         !s_preset_alt_active && jce_lifecycle_is_focused());
 
+#if !defined(JCE_APP_AUTHORED_CAMERA_ONLY) || !JCE_APP_AUTHORED_CAMERA_ONLY
     /* Tab toggles FPS-look cursor capture.  Uncaptured ⇒ a free OS cursor the
      * player can click in-game UI with (FEATURE 4.1); captured ⇒ classic
      * mouse-look.  Apply the window mode change on the edge only. */
@@ -1872,6 +1912,7 @@ static void app_update(float dt, void *ud)
             jce_window_set_mouse_grab        (s_svc->window, s_cursor_captured);
         }
     }
+#endif
 
     /* ── Runtime UX presets (every default_main app) ────────────────── */
 
@@ -2191,140 +2232,23 @@ static JceSceneRenderConfig s_default_scene_cfg(void)
     return c;
 }
 
-/* ── Collider overlay in the SHIPPED build ───────────────────────────────
- *
- * The capability was public on both sides and reachable from neither.
- * jce_physics_debug.h has had the flag set, the line-sink installer and the
- * flush since P3-C.5, and jce_debug_draw.h has had the sink itself -- but the
- * only installer and the only flusher in the whole tree lived in
- * editor/src/panels/jce_panel_physics_debugger.cpp and
- * editor/src/scene/jce_scene_render_draw.cpp.  A packaged game therefore had
- * no way to draw a collider without the developer writing the trampoline
- * themselves, which is the one thing a shipped build cannot be asked to do
- * when the bug only reproduces there.
- *
- * ONE function for BOTH render paths, for the reason the camera-overlay
- * helper below states: a debug overlay wired into the postfx path and not the
- * direct one would be a tool that works or not depending on whether the scene
- * happens to author a postfx chain -- which is exactly the kind of "it did not
- * reproduce for me" this exists to end.
- */
-static void jce_default_main_physics_debug_line(jce_vec3 from, jce_vec3 to,
-                                                uint32_t abgr, void *ud)
+#include <jce/application/jce_default_scene_overlays.inc.h>
+
+static bool jce_default_main_prepare_scene_target(uint32_t width, uint32_t height,
+                                                   const float *view, const float *proj)
 {
-    (void)ud;
-    jce_debug_draw_line(from, to, abgr);
-}
-
-/* JCE_PHYSICS_DEBUG=wireframe,aabb,contacts,constraints,normals | all | 1
- *
- * An environment variable and not a command-line flag because a shipped game
- * is a WIN32 process launched by a shortcut or a store client, where nobody
- * gets to append argv -- the same reason JCE_LOG_FILE is one.  Unknown names
- * are ignored rather than fatal: a typo in a debugging aid must not stop the
- * game it was meant to help you look at. */
-static uint32_t jce_default_main_physics_debug_env_flags(void)
-{
-    const char *spec = getenv("JCE_PHYSICS_DEBUG");
-    if (!spec || !spec[0]) return 0u;
-
-    static const struct { const char *name; uint32_t bit; } kNames[] = {
-        { "wireframe",   JCE_PHYS_DBG_WIREFRAME   },
-        { "aabb",        JCE_PHYS_DBG_AABB        },
-        { "contacts",    JCE_PHYS_DBG_CONTACTS    },
-        { "constraints", JCE_PHYS_DBG_CONSTRAINTS },
-        { "normals",     JCE_PHYS_DBG_NORMALS     },
-        { "all",         JCE_PHYS_DBG_ALL         },
-    };
-
-    uint32_t flags = 0u;
-    const char *p = spec;
-    while (*p) {
-        while (*p == ',' || *p == ' ' || *p == '\t') ++p;
-        const char *tok = p;
-        while (*p && *p != ',' && *p != ' ' && *p != '\t') ++p;
-        const size_t n = (size_t)(p - tok);
-        if (n == 0) continue;
-        /* "1" / "on" / "true" mean the one everybody wants: the wireframe. */
-        if ((n == 1 && tok[0] == '1') ||
-            (n == 2 && strncmp(tok, "on", 2) == 0) ||
-            (n == 4 && strncmp(tok, "true", 4) == 0)) {
-            flags |= JCE_PHYS_DBG_WIREFRAME;
-            continue;
-        }
-        for (size_t i = 0; i < sizeof kNames / sizeof kNames[0]; ++i)
-            if (strlen(kNames[i].name) == n &&
-                strncmp(tok, kNames[i].name, n) == 0) {
-                flags |= kNames[i].bit;
-                break;
-            }
-    }
-    return flags;
-}
-
-static void jce_default_main_physics_debug(uint16_t view,
-                                           const JceServices *svc)
-{
-    static int armed = 0;
-    if (!armed) {
-        armed = 1;
-        /* THE SINK GOES IN UNCONDITIONALLY, before the flag check below: a
-         * game that calls jce_physics_debug_set_flags() from its own code --
-         * a cheat menu, a dev build's F-key -- has to get lines too, and it
-         * cannot install a sink it does not know about.  The cost of an
-         * installed sink with flags==NONE is the branch inside
-         * jce_physics_debug_flush, which that header documents as cheap. */
-        jce_physics_debug_set_line_sink(jce_default_main_physics_debug_line,
-                                        NULL);
-        const uint32_t env = jce_default_main_physics_debug_env_flags();
-        /* The environment does not override a game that already chose. */
-        if (env != 0u && jce_physics_debug_get_flags() == 0u)
-            jce_physics_debug_set_flags(env);
-    }
-
-    if (jce_physics_debug_get_flags() == 0u) return;
-    JcePhysicsWorld *pw = s_runtime_host.runtime ? jce_runtime_physics(s_runtime_host.runtime) : NULL;
-    if (!pw || !svc || !svc->renderer) return;
-    jce_physics_debug_flush(pw);
-    jce_debug_draw_flush(view, svc->renderer);
-}
-
-/* Draw the authored stack's overlay cameras over a base render that just
- * happened.  ONE function for BOTH of this file's render paths: a stack wired
- * into the postfx path and not the direct one would be a game that looks
- * different depending on whether the scene authored a postfx chain. */
-static void jce_default_main_render_camera_overlays(
-    uint16_t base, const JceSceneRenderConfig *base_cfg)
-{
-    if (!s_scene_renderer || !s_scene || s_camera_overlay_count == 0u ||
-        !base_cfg)
-        return;
-
-    if (!s_camera_overlay_cam) {
-        JceCameraDesc d;
-        memset(&d, 0, sizeof d);
-        d.position   = jce_v3(0.0f, 0.0f, 0.0f);
-        d.target     = jce_v3(0.0f, 0.0f, -1.0f);
-        d.up         = jce_v3(0.0f, 1.0f, 0.0f);
-        d.fov_deg    = 60.0f;
-        d.near_plane = 0.1f;
-        d.far_plane  = 1000.0f;
-        s_camera_overlay_cam = jce_camera_create(&d);
-        if (!s_camera_overlay_cam) return;
-    }
-
-    for (uint8_t oi = 0; oi < s_camera_overlay_count; ++oi) {
-        JceSceneRenderConfig ocfg;
-        if (!jce_scene_camera_apply_pose(s_camera_overlay_cam,
-                                         &s_camera_overlays[oi]))
-            continue;
-        ocfg = *base_cfg;
-        ocfg.camera_culling_mask = s_camera_overlays[oi].culling_mask;
-        ocfg.camera_clear_mode   = s_camera_overlays[oi].clear_mode;
-        jce_scene_renderer_render_camera_overlay(
-            s_scene_renderer, s_scene, s_camera_overlay_cam, base, oi,
-            s_last_dt, &ocfg);
-    }
+#ifdef JCE_APP_LINEAR_CLEAR_COLOR
+    /* Define to a bool callback taking float rgba[4]. The callback provides
+     * scene-linear RGBA and returns true to use it for this frame. */
+    float rgba[4];
+    if (JCE_APP_LINEAR_CLEAR_COLOR(rgba))
+        return jce_offscreen_target_prepare_keep_linear(
+            s_post_target, width, height, view, proj, 0x000000FFu, rgba,
+            s_camera_keep_color, s_camera_keep_depth, "RuntimeScene");
+#endif
+    return jce_offscreen_target_prepare_keep(
+        s_post_target, width, height, view, proj, 0x000000FFu,
+        s_camera_keep_color, s_camera_keep_depth, "RuntimeScene");
 }
 
 static void app_draw(const JceServices *svc, void *ud)
@@ -2410,7 +2334,7 @@ static void app_draw(const JceServices *svc, void *ud)
     bool want_bridge = false;
     for (int i = 0; i < JCE_POSTFX_COUNT; ++i)
         if (jce_postfx_is_enabled(pfx, (JcePostFXType)i)) { want_bridge = true; break; }
-    if (!want_bridge && jce_scene_renderer_has_fullscreen_effect(s_scene))
+    if (s_project_postfx || jce_scene_renderer_has_fullscreen_effect(s_scene))
         want_bridge = true;
     /* TAA TOO, and it is not one of the JCE_POSTFX_* types -- it is a separate
      * flag on the pipeline, so the loop above could not see it.  A scene that
@@ -2455,6 +2379,19 @@ static void app_draw(const JceServices *svc, void *ud)
              * budgets and why the UI stays native moved there with them. */
             uint32_t rw = sw, rh = sh;
             jce_render_pipeline_scene_extent(sw, sh, &rw, &rh);
+            if (s_project_postfx_extent)
+                s_project_postfx_extent(sw, sh, &rw, &rh);
+            if (getenv("JCE_LOG_SCENE_EXTENT")) {
+                static uint32_t prev_rw = 0u, prev_rh = 0u, prev_sw = 0u, prev_sh = 0u;
+                if (rw != prev_rw || rh != prev_rh || sw != prev_sw || sh != prev_sh) {
+                    LOG_WARN("app", "parity scene extent: host=native scene=%ux%u "
+                                    "output=%ux%u native=%d",
+                             (unsigned)rw, (unsigned)rh,
+                             (unsigned)sw, (unsigned)sh,
+                             s_project_postfx ? 1 : 0);
+                    prev_rw = rw; prev_rh = rh; prev_sw = sw; prev_sh = sh;
+                }
+            }
             default_frame_observation_request(&frame_observation, frame_observation_on, rw, rh);
             float aspect = (float)sw / (float)sh;
             jce_mat4 view = jce_camera_view(s_camera);
@@ -2474,8 +2411,13 @@ static void app_draw(const JceServices *svc, void *ud)
              * and forcing TAA off on both sides took it to 2.98% and a wall
              * edge from 3.003 px apart to 0.000. */
             jce_mat4 color_proj = proj;
+            /* A project compositor consumes scene HDR and replaces the stock
+             * PostFX chain, including its temporal resolve. Publish the clean
+             * camera matrices in either path; only a scheduled stock resolve
+             * has a temporal sampling target and can consume jitter. */
             const bool taa_on = jce_scene_renderer_taa_begin_frame(
-                s_scene_renderer, rw, rh, &view, &proj, &color_proj);
+                s_scene_renderer, s_project_postfx ? 0u : rw,
+                s_project_postfx ? 0u : rh, &view, &proj, &color_proj);
             /* Per-object / per-bone velocity in the pre-pass, gated so it costs
              * nothing when TAA is off; jce_scene_renderer_render binds it into
              * the TAA resolve itself, which is what stops skinned characters
@@ -2483,12 +2425,7 @@ static void app_draw(const JceServices *svc, void *ud)
             jce_scene_renderer_set_taa_velocity_enabled(s_scene_renderer, taa_on);
             /* HDR target: force tone mapping so the PBR linear output maps to
              * display range (else washed out).  No-op on the RGBA8 fallback. */
-            if (jce_offscreen_target_prepare_keep(s_post_target, rw, rh,
-                                             view.raw[0], color_proj.raw[0],
-                                             0x000000FFu,
-                                             s_camera_keep_color,
-                                             s_camera_keep_depth,
-                                             "RuntimeScene")) {
+            if (jce_default_main_prepare_scene_target(rw, rh, view.raw[0], color_proj.raw[0])) {
                 default_frame_observation_prepared(&frame_observation, frame_observation_on, s_post_target);
                 JceSceneRenderConfig pcfg = s_default_scene_cfg();
                 uint16_t base = jce_offscreen_target_get_view_id(s_post_target);
@@ -2546,8 +2483,22 @@ static void app_draw(const JceServices *svc, void *ud)
                  * immediately above: whichever render runs last owns the
                  * per-frame renderer state the composites below read. */
                 jce_default_main_render_camera_overlays(base, &pcfg);
+                uint16_t project_hdr_view = UINT16_MAX;
+                if (s_project_hdr_geometry && s_project_hdr_geometry_ready &&
+                    pcfg.camera_overlay_count < JCE_VIEW_SR_CAMERA_OVERLAY_MAX &&
+                    s_project_hdr_geometry_ready()) {
+                    const uint16_t candidate = (uint16_t)(base +
+                        JCE_VIEW_SR_CAMERA_OVERLAY_OFFSET + pcfg.camera_overlay_count);
+                    if (jce_offscreen_target_prepare_overlay_view(s_post_target,
+                            candidate, view.raw[0], color_proj.raw[0], "RuntimeProjectHDR")) {
+                        project_hdr_view = candidate;
+                        pcfg.camera_overlay_count++;
+                    }
+                }
                 jce_scene_renderer_render(s_scene_renderer, s_scene, s_camera,
                                           base, s_last_dt, &pcfg);
+                if (project_hdr_view != UINT16_MAX)
+                    s_project_hdr_geometry(project_hdr_view, s_engine_pak);
                 default_frame_observation_cpu_returned(&frame_observation, frame_observation_on);
                 jce_default_main_physics_debug(base, svc);
 
@@ -2626,7 +2577,21 @@ static void app_draw(const JceServices *svc, void *ud)
                  * direct fallback at the same view would rebind both passes
                  * to the backbuffer and blend transparent surfaces twice. */
                 jce_postfx_resize(pfx, rw, rh);
-                if (jce_gfx_texture_valid(color)) {
+                if (s_project_postfx && jce_gfx_texture_valid(color)) {
+                    const JceDefaultPostFXFrame frame = {
+                        color, depth, s_camera, s_engine_pak, rw, rh, sw, sh,
+                        JCE_VIEW_RUNTIME_PROJECT_POSTFX,
+                        JCE_VIEW_RUNTIME_PROJECT_POSTFX_COUNT - 1u, &present_done
+                    };
+                    jce_view_bands_claim("runtime-project-postfx",
+                        JCE_VIEW_RUNTIME_PROJECT_POSTFX,
+                        JCE_VIEW_RUNTIME_PROJECT_POSTFX_COUNT);
+                    const JceTextureHandle composed = s_project_postfx(&frame);
+                    if (!present_done)
+                        present_done = jce_postfx_present_texture(pfx,
+                            (uint16_t)(frame.first_view + frame.view_count), composed, sw, sh);
+                }
+                if (!present_done && jce_gfx_texture_valid(color)) {
                     jce_postfx_apply(pfx, color, depth);
                     if (jce_gfx_texture_valid(jce_postfx_get_output(pfx))) {
                         jce_postfx_present(pfx, sw, sh);
@@ -2645,6 +2610,15 @@ static void app_draw(const JceServices *svc, void *ud)
         }
     }
     if (!present_done) {
+        if (getenv("JCE_LOG_SCENE_EXTENT") && sw > 0u && sh > 0u) {
+            static uint32_t prev_sw = 0u, prev_sh = 0u;
+            if (sw != prev_sw || sh != prev_sh) {
+                LOG_WARN("app", "parity scene extent: host=native scene=%ux%u "
+                                "output=%ux%u native=0",
+                         (unsigned)sw, (unsigned)sh, (unsigned)sw, (unsigned)sh);
+                prev_sw = sw; prev_sh = sh;
+            }
+        }
         default_frame_observation_request(&frame_observation, frame_observation_on, sw, sh);
         /* DIRECT TO BACKBUFFER: a "keep" clear mode cannot be honoured here
          * and is not silently dropped.  The backbuffer is a rotating
@@ -2911,10 +2885,13 @@ static void app_draw(const JceServices *svc, void *ud)
     default_frame_observation_publish(&frame_observation, frame_observation_on);
 }
 
+#include <jce/application/jce_default_store_host.inc.h>
+
 static void app_exit(void *ud)
 {
-    (void)ud;
-    jce_runtime_host_policy_end(&s_default_host.policy);
+    /* Legacy void-only descriptors never opened a store. Updated descriptors
+     * have already completed this idempotent barrier through prepare_exit. */
+    if (!app_prepare_exit(ud)) return;
     s_kpi_game_shots_active = false;
     memset(&s_kpi_game_shots, 0, sizeof(s_kpi_game_shots));
     /* Finalize a still-running F9 recording so the container is playable. */
@@ -2925,10 +2902,6 @@ static void app_exit(void *ud)
         if (s_preset_rec) { jce_webm_encoder_finish(s_preset_rec); s_preset_rec = NULL; }
         s_preset_rec_active = false;
     }
-    /* Streamer first: it removes streamed entities and joins its private
-     * structured executor before the scene or filesystem are destroyed. */
-    if (s_world_streamer) { jce_world_streamer_destroy(s_world_streamer);  s_world_streamer = NULL; }
-    if (s_runtime_host.runtime)        { jce_runtime_destroy(s_runtime_host.runtime);              s_runtime_host.runtime        = NULL; }
     if (!jce_runtime_stats_host_close(&s_runtime_host))
         LOG_WARN("app", "%s", "runtime stats flush failed");
     jce_rml_scene_overlay_close(&s_rml_doc_overlay);

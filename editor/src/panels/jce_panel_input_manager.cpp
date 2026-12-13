@@ -29,6 +29,7 @@
 #include "core/jce_editor_device_strip.h"
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_state.h"    /* jce_editor_engine_input() */
+#include "core/jce_editor_input_binding_query.h"
 #include "ui/jce_editor_panels.h"
 
 #include <jce/tools/jce_imgui.hpp>
@@ -377,23 +378,57 @@ static void ensure_init(void)
  * jce_editor_scancode_to_imgui_key() table in jce_editor.cpp;
  * mouse/gamepad bindings apply only in the shipped game, where the
  * engine runtime evaluates them via JceInput. */
-extern "C" int jce_editor_input_action_keys(const char *name,
-                                            int *out_imgui_keys, int max)
+static int input_action_scancodes(const char *name, int *out, int max)
 {
     ensure_init();   /* the panel may never have been opened this session */
-    if (!name || !out_imgui_keys || max <= 0) return 0;
+    if (!name || !out || max <= 0) return 0;
     for (const EditAction &a : s_actions) {
         if (a.name != name) continue;
         int n = 0;
         for (const EditBinding &b : a.binds) {
             if (b.type != JCE_BIND_KEY) continue;
-            ImGuiKey k = (ImGuiKey)jce_editor_scancode_to_imgui_key(b.code);
-            if (k != ImGuiKey_None && n < max)
-                out_imgui_keys[n++] = (int)k;
+            if (b.code > 0 && b.code < JCE_KEY_COUNT && n < max)
+                out[n++] = b.code;
         }
         return n;
     }
     return 0;
+}
+
+extern "C" int jce_editor_input_action_keys(const char *name, int *out_imgui_keys, int max)
+{
+    if (!out_imgui_keys || max <= 0) return 0;
+    int codes[JCE_ACTION_MAX_BINDS];
+    const int count = input_action_scancodes(name,codes,JCE_ACTION_MAX_BINDS);
+    int written = 0;
+    for (int i = 0; i < count && written < max; ++i) {
+        const int key = jce_editor_scancode_to_imgui_key(codes[i]);
+        if (key != ImGuiKey_None) out_imgui_keys[written++] = key;
+    }
+    return written;
+}
+
+extern "C" bool jce_editor_input_key(int scancode, bool pressed, const JceInput *raw_keyboard)
+{
+    if (scancode <= 0 || scancode >= JCE_KEY_COUNT) return false;
+    if (raw_keyboard) return pressed ? jce_input_key_pressed(raw_keyboard,(JceKey)scancode) :
+                                      jce_input_key_down(raw_keyboard,(JceKey)scancode);
+    const ImGuiKey key = (ImGuiKey)jce_editor_scancode_to_imgui_key(scancode);
+    return key != ImGuiKey_None && (pressed ? ImGui::IsKeyPressed(key,false) : ImGui::IsKeyDown(key));
+}
+
+extern "C" bool jce_editor_input_action_key(const char *name, int fallback, bool pressed,
+                                             const JceInput *raw_keyboard)
+{
+    int codes[JCE_ACTION_MAX_BINDS];
+    const int count = input_action_scancodes(name,codes,JCE_ACTION_MAX_BINDS);
+    int available = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!raw_keyboard && jce_editor_scancode_to_imgui_key(codes[i]) == ImGuiKey_None) continue;
+        ++available;
+        if (jce_editor_input_key(codes[i],pressed,raw_keyboard)) return true;
+    }
+    return !available && jce_editor_input_key(fallback,pressed,raw_keyboard);
 }
 
 /* Synthesize the authored action map into a LIVE engine JceInputActions from the

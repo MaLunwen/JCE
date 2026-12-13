@@ -9,6 +9,7 @@
  * Persistence: "<project>/Settings/TagsAndLayers.json".
  */
 
+#include <jce/os/core/jce_json.h>
 #include <jce/middleware/scene/jce_scene.h>
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_log.h>
@@ -201,7 +202,7 @@ bool jce_scene_tags_layers_load(const char *project_root)
     void *buf = jce_fs_host_read_all(path, &sz);
     if (!buf) return false;
 
-    cJSON *root = cJSON_ParseWithLength((const char *)buf, (size_t)sz);
+    cJSON *root = sz ? jce_json_parse((const char *)buf, (size_t)sz) : NULL;
     jce_fs_buffer_free(buf);
     if (!root) {
         LOG_WARN(LOG_TAG, "TagsAndLayers.json parse failed: %s", path);

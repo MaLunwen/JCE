@@ -51,6 +51,10 @@
 *.webp -text
 *.tiff -text
 *.avif -text
+*.[hH][eE][iI][cC] -text
+*.[hH][eE][iI][fF] -text
+*.[mM][iI][dD] -text
+*.[mM][iI][dD][iI] -text
 *.flac -text
 *.opus -text
 *.aac  -text

@@ -19,10 +19,9 @@ hazard of an opt-in is the opposite one: someone adds a seventh read to the
 cull pass and the freeze silently serves stale data for it.  This lint closes
 that gap by deriving the required set from the cull source itself.
 
-Rule: every component read via jce_scene_get_<name>() inside jce_sr_cull.c
-must be declared in jce_scene.c inside a block where JCE_COMP_CULL_BUMP is
-enabled -- unless it is covered by a different signal, in which case it must
-appear in COVERED_ELSEWHERE with a reason.
+The pass and its private grid owner must read components with a visible
+generation update in the setter or a documented independent signal. This
+lexical check verifies wiring. Field comparisons need runtime tests.
 
 Usage:
   python tools/lint/check_cull_gen_consumers.py
@@ -60,32 +59,72 @@ GETTER_ALIASES = {
 GETTER = re.compile(r"\bjce_scene_get_([a-z0-9_]+)\s*\(")
 # A declaration line such as: JCE_COMP_IMPL(JcePointLight,  point_light)
 DECL = re.compile(r"^JCE_COMP_IMPL[A-Z_]*\(\s*\w+\s*,\s*([a-z0-9_]+)\s*\)")
-BUMP_ON = re.compile(r"^#define\s+JCE_COMP_CULL_BUMP\(s\)\s+\(\(s\)->cull_data_gen\+\+\)")
-BUMP_OFF = re.compile(r"^#define\s+JCE_COMP_CULL_BUMP\(s\)\s+\(\(void\)0\)")
+
+
+def uncomment(text):
+    text = re.sub(r"\\\n", " ", text)
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", text)
 
 
 def components_read_by_cull():
-    text = CULL_SOURCE.read_text(encoding="utf-8", errors="replace")
-    # Strip block and line comments so a commented-out read does not count.
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", " ", text)
-    return {GETTER_ALIASES.get(m.group(1), m.group(1))
-            for m in GETTER.finditer(text)}
+    text = uncomment(CULL_SOURCE.read_text(encoding="utf-8"))
+    grid = CULL_SOURCE.with_name("jce_sr_cull_grid.inc.h")
+    if f'#include "{grid.name}"' in text:
+        text += "\n" + uncomment(grid.read_text(encoding="utf-8"))
+    return {GETTER_ALIASES.get(m.group(1), m.group(1)) for m in GETTER.finditer(text)}
+
+
+def mesh_store_bumps(source):
+    """The material macro emits the getter. Its setter lives in the included owner."""
+    owner = SCENE_SOURCE.with_name("jce_scene_mesh_access.inc.h")
+    if f'#include "{owner.name}"' not in source or not owner.is_file():
+        return False
+    text = uncomment(owner.read_text(encoding="utf-8"))
+    setter = re.search(r"\bvoid\s+jce_scene_set_mesh_renderer\([^{}]*\)\s*\{([^{}]*)\}", text)
+    store = re.search(r"\bvoid\s+jce_scene_internal_store_mesh\([^{}]*\)\s*\{([^{}]*)\}", text)
+    if not setter or not store:
+        return False
+    body = re.sub(r"\s+", "", store[1])
+    return (re.sub(r"\s+", "", setter[1]) == "jce_scene_internal_store_mesh(s,e,value,false);"
+            and "JCE_SCENE_COMPONENT_SET(s,re,JceMeshRenderer,&next);"
+                "jce_scene_invalidate_entity_material(s,e);++s->cull_data_gen;" in body)
 
 
 def components_that_bump():
-    """Walk jce_scene.c tracking the current JCE_COMP_CULL_BUMP definition."""
-    bumping, enabled = set(), False
-    for line in SCENE_SOURCE.read_text(encoding="utf-8", errors="replace").splitlines():
-        if BUMP_ON.match(line):
-            enabled = True
+    """Recognize the setter wiring at each declaration. Unknown definitions fail closed."""
+    source = uncomment(SCENE_SOURCE.read_text(encoding="utf-8"))
+    defines = {}
+    bumping = set()
+    for line in source.splitlines():
+        match = re.match(r"^\s*#\s*(define|undef)\s+(JCE_COMP_\w+)(.*)$", line)
+        if match:
+            defines[match[2]] = re.sub(r"\s+", "", match[3]) if match[1] == "define" else ""
             continue
-        if BUMP_OFF.match(line):
-            enabled = False
+        decl = DECL.match(line)
+        if not decl:
             continue
-        match = DECL.match(line)
-        if match and enabled:
-            bumping.add(match.group(1))
+        name = decl[1]
+        if line.startswith("JCE_COMP_IMPL_MATERIAL("):
+            if name == "mesh_renderer" and mesh_store_bumps(source):
+                bumping.add(name)
+            continue
+        impl = defines.get("JCE_COMP_IMPL", "")
+        if not line.startswith("JCE_COMP_IMPL(") or "JCE_COMP_CULL_APPLY(s);" not in impl:
+            continue
+        bump = defines.get("JCE_COMP_CULL_BUMP", "")
+        if not (bump == "(s)((s)->cull_data_gen++)" or
+                bump == "(s)do{++(s)->cull_data_gen;if(_existing_light)++(s)->cull_metadata_exempt;}while(0)"):
+            continue
+        apply = defines.get("JCE_COMP_CULL_APPLY", "")
+        if apply == "(s)JCE_COMP_CULL_BUMP(s)":
+            bumping.add(name)
+        elif (name == "point_light"
+              and apply == "(s)do{if(_point_light_cull_changed)JCE_COMP_CULL_BUMP(s);}while(0)"
+              and "JCE_COMP_CULL_PREPARE(s,re,TYPE,v);" in impl
+              and "constbool_point_light_cull_changed=scene_point_light_cull_changed("
+                  "ecs_get((s)->world,(re),TYPE),(v));" in defines.get("JCE_COMP_CULL_PREPARE", "")):
+            bumping.add(name)
     return bumping
 
 

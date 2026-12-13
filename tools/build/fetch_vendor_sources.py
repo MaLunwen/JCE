@@ -63,24 +63,34 @@ def archive_files(data):
 
 
 def verify_tree(directory, files):
-    # rglob may suppress traversal errors and misreport an unreadable tree as
-    # an inventory difference. Preserve the OS error instead of hiding it.
-    def traversal_error(error):
-        raise error
-
-    actual = set()
-    for root, directories, filenames in os.walk(directory, onerror=traversal_error):
-        for name in filenames + directories:
-            path = Path(root) / name
-            if path.is_file() or path.is_symlink():
-                actual.add(path.relative_to(directory).as_posix())
-    if actual != set(files):
+    # Inspect the inventory and compare each file in one traversal. DirEntry
+    # supplies the type discovered by the OS without a separate stat per path.
+    remaining = set(files)
+    pending = [(directory, "")]
+    while pending:
+        parent, prefix = pending.pop()
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                name = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((entry.path, name + "/"))
+                    continue
+                is_link = entry.is_symlink()
+                if not is_link and not entry.is_file(follow_symlinks=False):
+                    continue
+                if name not in remaining:
+                    raise ValueError(f"source tree inventory differs: {directory}")
+                remaining.remove(name)
+                expected, _, symlink = files[name]
+                if symlink and is_link:
+                    content = os.readlink(entry.path).encode()
+                else:
+                    with open(entry.path, "rb") as source:
+                        content = source.read()
+                if content != expected:
+                    raise ValueError(f"source differs from pinned upstream: {entry.path}")
+    if remaining:
         raise ValueError(f"source tree inventory differs: {directory}")
-    for name, (expected, _, symlink) in files.items():
-        path = directory / name
-        content = os.readlink(path).encode() if symlink and path.is_symlink() else path.read_bytes()
-        if content != expected:
-            raise ValueError(f"source differs from pinned upstream: {path}")
 
 
 def fetch(name, pin, cache):

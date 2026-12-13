@@ -74,7 +74,10 @@ function(_jce_engine_cleanup_mutant NAME WIRE REPLACEMENT OWNERSHIP)
     set_tests_properties(${NAME} PROPERTIES WILL_FAIL TRUE)
 endfunction()
 
-set(_cleanup_wire "    (void)jce_engine_try_destroy(owner);")
+# Both desktop handoff and failed bootstrap release through this call. Only
+# the failure path is supposed to retain a refused cleanup for its caller.
+set(_cleanup_wire [=[    jce_engine_request_quit_with_result(JCE_APP_FAILURE);
+    (void)jce_engine_try_destroy(owner);]=])
 _jce_engine_cleanup_mutant(test_jce_engine_cleanup_old_lost_owner
     "${_cleanup_wire}"
     "${_cleanup_wire}\n    *owner = NULL; /* old: deferred bootstrap cleanup loses its host owner */"

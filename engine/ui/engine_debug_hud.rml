@@ -11,47 +11,66 @@ body {
 
 #hud-panel {
     position: absolute;
-    left: 8dp;
-    top: 8dp;
-    width: 360dp;
-    max-width: 96%;
-    padding: 6dp 8dp 6dp 8dp;
+    left: 1vw;
+    top: 1vh;
+    width: 98vw;
+    max-width: 28em;
+    max-height: 77vh;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    padding: 0.4em 0.6em;
     background-color: #00000099;
     border-radius: 4dp;
 }
 
-.stat-row {
+/* Keep the graph outside the scrolling area. JCE draws its polyline after RmlUi. */
+#hud-statistics {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+scrollbarvertical {
+    width: 0.65em;
+}
+
+scrollbarvertical slidertrack {
     width: 100%;
-    padding: 0;
-    white-space: nowrap;
-    overflow: hidden;
 }
 
-.label {
-    display: inline-block;
-    width: 110dp;
-    font-size: 14dp;
-    white-space: nowrap;
+scrollbarvertical sliderbar {
+    width: 100%;
+    min-height: 0.8em;
+    background-color: #aaaaaa;
 }
 
-.value {
-    display: inline-block;
-    width: 234dp;
-    font-size: 14dp;
-    color: #f0f0f0;
+.stat-row, #perf-row, #frametime-row {
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+}
+
+.label, #fps, #frametime-label {
+    flex: 0 0 28%;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.value, #frametime, #frametime-ms {
+    flex: 1 1 0px;
+    min-width: 0;
     text-align: right;
-    white-space: nowrap;
-    overflow: hidden;
+    word-break: break-word;
 }
 
 .detail {
-    width: 100%;
-    padding: 0 0 4dp 0;
-    font-size: 12dp;
+    padding-bottom: 0.25em;
+    font-size: 0.86em;
     color: #aaaaaa;
     text-align: right;
-    white-space: nowrap;
-    overflow: hidden;
+    word-break: break-word;
 }
 
 .gpu  { color: #2ecc71; }
@@ -61,93 +80,85 @@ body {
 .api  { color: #e74c3c; }
 
 #perf-row {
-    width: 100%;
-    margin-top: 4dp;
-    white-space: nowrap;
+    flex: none;
+    margin-top: 0.2em;
+    font-size: 1.28em;
 }
 
-#fps {
-    display: inline-block;
-    width: 110dp;
-    font-size: 18dp;
+#fps, #frametime-label {
     color: #f39c12;
-    white-space: nowrap;
-}
-
-#frametime {
-    display: inline-block;
-    width: 234dp;
-    font-size: 18dp;
-    text-align: right;
-    color: #f0f0f0;
-    white-space: nowrap;
 }
 
 #frametime-row {
-    width: 100%;
-    margin-top: 2dp;
-    white-space: nowrap;
-}
-
-#frametime-label {
-    display: inline-block;
-    width: 110dp;
-    font-size: 12dp;
-    color: #f39c12;
-    white-space: nowrap;
-}
-
-#frametime-ms {
-    display: inline-block;
-    width: 234dp;
-    font-size: 12dp;
-    text-align: right;
-    color: #f0f0f0;
-    white-space: nowrap;
+    flex: none;
+    margin-top: 0.1em;
+    font-size: 0.86em;
 }
 
 #frametime-graph {
-    display: block;
-    width: 344dp;
-    height: 50dp;
-    margin-top: 3dp;
+    flex: none;
+    box-sizing: border-box;
+    width: 100%;
+    height: 7vh;
+    max-height: 4em;
+    margin-top: 0.2em;
     background-color: #00000088;
     border-width: 1dp;
     border-color: #ffffff18;
 }
 
 #extra-status {
-    width: 100%;
-    margin-top: 4dp;
-    font-size: 12dp;
+    margin-top: 0.2em;
+    font-size: 0.86em;
     color: #f1c40f;
-    white-space: nowrap;
-    overflow: hidden;
+    word-break: break-word;
 }
 
 #shortcut-hints {
     position: absolute;
-    left: 8dp;
-    bottom: 8dp;
-    font-size: 12dp;
+    left: 1vw;
+    bottom: 1vh;
+    box-sizing: border-box;
+    max-width: 98vw;
+    max-height: 20vh;
+    overflow-x: hidden;
+    overflow-y: auto;
+    word-break: break-word;
+    font-size: 0.86em;
     color: #cfc8ba;
     background-color: #00000088;
-    padding: 4dp 8dp;
+    padding: 0.25em 0.6em;
     border-radius: 4dp;
+}
+
+@media (min-width: 1600dp) and (min-height: 900dp) {
+    body { font-size: 16dp; }
+}
+
+@media (min-width: 2560dp) and (min-height: 1440dp) {
+    body { font-size: 19dp; }
+}
+
+@media (max-height: 360dp) {
+    body { font-size: 12dp; }
+    #hud-panel { padding: 0.15em 0.4em; }
+    #frametime-graph { height: 11vh; min-height: 16dp; }
 }
 </style></head>
 <body>
 <div id="hud-panel">
-  <div class="stat-row"><span class="label gpu">GPU</span><span id="gpu-value" class="value">&mdash;</span></div>
-  <div class="stat-row"><span class="label cpu">CPU</span><span id="cpu-value" class="value">&mdash;</span></div>
-  <div class="stat-row"><span class="label vram">VRAM</span><span id="vram-value" class="value">&mdash;</span></div>
-  <div class="stat-row"><span class="label ram">RAM</span><span id="ram-value" class="value">&mdash;</span></div>
-  <div class="stat-row"><span class="label api">API</span><span id="api-value" class="value">&mdash;</span></div>
-  <div id="api-detail" class="detail">&mdash;</div>
+  <div id="hud-statistics">
+    <div class="stat-row"><span class="label gpu">GPU</span><span id="gpu-value" class="value">&mdash;</span></div>
+    <div class="stat-row"><span class="label cpu">CPU</span><span id="cpu-value" class="value">&mdash;</span></div>
+    <div class="stat-row"><span class="label vram">VRAM</span><span id="vram-value" class="value">&mdash;</span></div>
+    <div class="stat-row"><span class="label ram">RAM</span><span id="ram-value" class="value">&mdash;</span></div>
+    <div class="stat-row"><span class="label api">API</span><span id="api-value" class="value">&mdash;</span></div>
+    <div id="api-detail" class="detail">&mdash;</div>
+    <div id="extra-status"></div>
+  </div>
   <div id="perf-row"><span id="fps">&mdash;</span><span id="frametime">&mdash;</span></div>
   <div id="frametime-row"><span id="frametime-label">Frametime</span><span id="frametime-ms">&mdash;</span></div>
   <div id="frametime-graph"></div>
-  <div id="extra-status"></div>
 </div>
 <div id="shortcut-hints"></div>
 </body>

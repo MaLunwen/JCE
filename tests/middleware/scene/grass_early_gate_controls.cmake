@@ -21,7 +21,7 @@ function(_jce_grass_gate_region SOURCE BEGIN END OUT)
     set(${OUT} "${_body}" PARENT_SCOPE)
 endfunction()
 _jce_grass_gate_region("${_grass_gate_draw}" "#if defined(JCE_TRACY_ENABLED) && (JCE_TRACY_ENABLED + 0 == 1)"
-    "/* ── Per-entity LOD hysteresis state" _grass_gate_zones)
+    [[#include "jce_sr_lod_state.inc.h"]] _grass_gate_zones)
 string(FIND "${_grass_gate_draw}" "void sr_draw_entities(" _grass_gate_draw_start)
 if(_grass_gate_draw_start LESS 0)
     message(FATAL_ERROR "Grass gate fixture requires the actual colour draw function")

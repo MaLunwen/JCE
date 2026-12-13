@@ -17,6 +17,8 @@
 #include <jce/os/core/jce_frustum.h>
 #include <jce/os/core/jce_hash.h>
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
+#include "jce_component_presence_internal.h"
 #include "jce_sr_shadow_frame.h"
 #include "jce_sr_grass_shadow.h"
 #include <jce/renderer/jce_render_pipeline.h>  /* active shadow feature policy */
@@ -126,56 +128,6 @@ jce_mat4 sr_cascade_sample_vp(const JceSceneRenderer *sr,
 }
 
 
-const char *sr_model_bounds_path(JceScene *scene, JceEntity e)
-{
-    if (jce_scene_has_skeletal_animator(scene, e)) {
-        JceSkeletalAnimatorComponent *sa = jce_scene_get_skeletal_animator(scene, e);
-        if (sa && sa->skeleton_path[0]) return sa->skeleton_path;
-    }
-    return sr_mesh_renderer_model_path(scene, e);
-}
-
-bool sr_shadow_caster_aabb(JceSceneRenderer *sr, JceScene *scene,
-                                  JceEntity e, const jce_mat4 *world,
-                                  jce_vec3 *out_mn, jce_vec3 *out_mx)
-{
-    const bool has_transform = jce_scene_has_transform(scene, e);
-    const char *path = has_transform ? sr_model_bounds_path(scene, e) : NULL;
-    sr_model_bounds_track(sr, e, path);
-    if (!has_transform) return false;
-    if (!path) {
-        /* Primitive / shared-JceMesh caster (cube/sphere/.. or a non-glTF .mesh):
-         * use the shared mesh's local AABB so the per-cascade shadow cull, the
-         * color/prepass frustum cull, AND the static wcache fast-path all apply to
-         * it too — otherwise has_aabb stays false and every cascade keeps every
-         * primitive (uncullable).  The result is cached in the wcache (computed
-         * once per static entity), so the per-entity resolve cost is one-time. */
-        if (jce_scene_has_mesh_renderer(scene, e)) {
-            JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, e);
-            JceMesh *pm = mr ? sr_resolve_mesh(sr, mr) : NULL;
-            if (pm) {
-                float plmn[3], plmx[3];
-                jce_mesh_get_aabb(pm, plmn, plmx);
-                jce_mat4 pmodel = world ? *world : jce_scene_get_world_matrix(scene, e);
-                sr_transform_aabb(&pmodel, jce_v3(plmn[0], plmn[1], plmn[2]),
-                                  jce_v3(plmx[0], plmx[1], plmx[2]), out_mn, out_mx);
-                return true;
-            }
-        }
-        return false;
-    }
-    SrModelCache *mc = sr_get_model(sr, path, (uint32_t)e);
-    if (!mc || !mc->model) return false;
-    float lmn[3], lmx[3];
-    if (!jce_model_get_aabb(mc->model, lmn, lmx)) return false;
-    /* #8 — reuse the world matrix the caller already composed (ecull build) to
-     * skip a redundant parent-chain walk; fall back if none supplied. */
-    jce_mat4 model = world ? *world : jce_scene_get_world_matrix(scene, e);
-    sr_transform_aabb(&model, jce_v3(lmn[0], lmn[1], lmn[2]),
-                      jce_v3(lmx[0], lmx[1], lmx[2]), out_mn, out_mx);
-    return true;
-}
-
 /* True when the caster's world AABB is fully outside cascade `cc`±`radius`'s
  * light-space XY coverage (+ pad).  No light-axis test => casters between the
  * cascade and the sun are kept (their shadow still falls inside the cascade). */
@@ -228,16 +180,11 @@ bool sr_entity_casts_shadow(JceScene *scene, JceEntity e)
 
     const int count = jce_component_count();
     if (count <= 0) return true;
-    /* Light is the registry's zero-flag serializer alias for the concrete
-     * legacy lights. AreaLight retains its separate opaque row below. */
-    const int light_alias = jce_component_find("Light");
-    for (int id = 0; id < count; ++id) {
-        if (id == light_alias) continue;
-        const uint64_t flag = jce_component_legacy_flag(id);
-        /* Post-64 producers (foliage/grass/scatter), custom types and aliases
-         * are not represented by the legacy geometry test. Fail open. */
-        if ((!flag || jce_component_from_legacy_flag(flag) != id) &&
-            jce_scene_has_comp(scene, e, id)) return true;
+    const JceComponentPresenceIndex *index = jce_component_presence_index();
+    const int end = index->opaque_count;
+    for (int i = 0; i < end; ++i) {
+        const int id = index->opaque_ids[i];
+        if (jce_scene_has_comp(scene, e, id)) return true;
     }
     /* A presence callback may append registry rows; do not certify absence
      * against an incomplete cohort. The next render refreshes its metadata. */
@@ -279,19 +226,63 @@ uint64_t sr_prepare_foliage_cluster_shadows(JceSceneRenderer *sr,
 
 /* ── Shadow VP / CSM helpers ──────────────────────────────────────── */
 
-static void sr_compute_shadow_vp(JceSceneRenderer *sr, const jce_vec3 *light_dir,
-                                 float shadow_vp[16])
+static jce_mat4 sr_ortho_shadow_vp(jce_vec3 eye, jce_vec3 target,
+    jce_vec3 to_light, float extent, float near_plane, float far_plane,
+    bool homogeneous_depth)
 {
-    jce_vec3 center = jce_v3(0.0f, 0.0f, 0.0f);
-    jce_vec3 ld = jce_v3_normalize(*light_dir);
-    jce_vec3 light_pos = jce_v3_scale(ld, 80.0f);
-    jce_vec3 up = (fabsf(ld.y) > 0.99f) ? jce_v3(0, 0, 1) : jce_v3(0, 1, 0);
+    jce_vec3 up = fabsf(to_light.y) > 0.99f ? jce_v3(0, 0, 1) : jce_v3(0, 1, 0);
+    jce_mat4 view = jce_m4_look_at(eye, target, up);
+    jce_mat4 proj = jce_m4_ortho(-extent, extent, -extent, extent, near_plane,
+                                far_plane, homogeneous_depth);
+    return jce_m4_multiply(&proj, &view);
+}
 
-    jce_mat4 view = jce_m4_look_at(light_pos, center, up);
-    float S = SHADOW_ORTHO_SIZE;
-    jce_mat4 proj = jce_m4_ortho(-S, S, -S, S, 0.1f, 200.0f, sr->homogeneous_depth);
-    jce_mat4 vp = jce_m4_multiply(&proj, &view);
-    memcpy(shadow_vp, vp.raw, 16 * sizeof(float));
+static jce_mat4 sr_fixed_shadow_vp(const JceFixedDirectionalShadowDesc *desc,
+                                  bool homogeneous_depth)
+{
+    const jce_vec3 to_light = jce_v3_normalize(jce_v3_sub(desc->eye, desc->target));
+    return sr_ortho_shadow_vp(desc->eye, desc->target, to_light,
+        desc->half_extent, desc->near_plane, desc->far_plane, homogeneous_depth);
+}
+
+bool jce_scene_renderer_set_fixed_directional_shadow(
+    JceSceneRenderer *sr, const JceFixedDirectionalShadowDesc *desc)
+{
+    if (!sr) return false;
+    if (!desc) {
+        sr->fixed_directional_shadow = (JceFixedDirectionalShadowDesc){0};
+        return true;
+    }
+    if (desc->map_size < 512 || desc->map_size > 4096 ||
+        !(desc->half_extent > 0.0f) || !isfinite(desc->half_extent * 2.0f) ||
+        !(desc->near_plane >= 0.0f) || !(desc->far_plane > desc->near_plane) ||
+        !isfinite(desc->far_plane) || !isfinite(desc->depth_bias) ||
+        !(desc->normal_bias >= 0.0f) || !isfinite(desc->normal_bias) ||
+        !(desc->filter_radius > 0.0f) || !isfinite(desc->filter_radius))
+        return false;
+
+    const jce_vec3 offset = jce_v3_sub(desc->eye, desc->target);
+    const float distance_sq = jce_v3_dot(offset, offset);
+    if (!(distance_sq > 1e-16f) || !isfinite(distance_sq)) return false;
+
+    const jce_mat4 vp = sr_fixed_shadow_vp(desc, sr->homogeneous_depth);
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row)
+            if (!isfinite(vp.raw[column][row])) return false;
+
+    sr->fixed_directional_shadow = *desc;
+    return true;
+}
+
+jce_mat4 sr_directional_shadow_vp(const JceSceneRenderer *sr,
+                                  const jce_vec3 *light_dir)
+{
+    if (sr->fixed_directional_shadow.map_size)
+        return sr_fixed_shadow_vp(&sr->fixed_directional_shadow, sr->homogeneous_depth);
+
+    const jce_vec3 ld = jce_v3_normalize(*light_dir);
+    return sr_ortho_shadow_vp(jce_v3_scale(ld, 80.0f), jce_v3(0, 0, 0), ld,
+                             SHADOW_ORTHO_SIZE, 0.1f, 200.0f, sr->homogeneous_depth);
 }
 
 static void sr_fill_csm_bias_scales(const JceCsmData *csm, float out_scales[4])
@@ -330,6 +321,13 @@ static void sr_bind_shadow_params(JceSceneRenderer *sr, float inv_map_size)
     float disabled_splits[4] = { 0, 0, 0, 0 };
     float params[4] = { inv_map_size, sr_effective_csm_blend(sr),
                         sr->csm_normal_bias, sr->csm_filter_radius };
+    const JceFixedDirectionalShadowDesc *fixed = &sr->fixed_directional_shadow;
+    if (inv_map_size > 0.0f && fixed->map_size) {
+        /* No cascade splits. Negative radius selects the fixed-map filter. */
+        params[1] = fixed->depth_bias;
+        params[2] = fixed->normal_bias;
+        params[3] = -fixed->filter_radius;
+    }
     float bias_scales[4] = { 1, 1, 1, 1 };
     jce_enc_set_uniform(sr->u_csm_splits, disabled_splits, 1);
     jce_enc_set_uniform(sr->u_csm_params, params, 1);
@@ -362,6 +360,7 @@ static void sr_bind_local_shadow_state(JceSceneRenderer *sr)
         ? sr->local_atlas_tex
         : (BGFX_HANDLE_IS_VALID(sr->csm_tex[0]) ? sr->csm_tex[0]
                                                 : sr->shadow_tex);
+    if (!BGFX_HANDLE_IS_VALID(tex)) tex = sr->white_tex;
     if (BGFX_HANDLE_IS_VALID(tex))
         jce_enc_set_texture(15, sr->u_local_shadow_map, tex, UINT32_MAX);
 
@@ -386,14 +385,17 @@ static void sr_bind_local_shadow_state(JceSceneRenderer *sr)
         pslots[i] = sr->frame_local_active ? sr->frame_point_slot[i] : -1.0f;
     jce_enc_set_uniform(sr->u_point_shadow_slot, pslots, 4);
 
-    float inv_atlas = sr->shadow_map_size > 0
-        ? 1.0f / (float)sr->shadow_map_size : 0.0f;
-    /* tiles/side follows the active grid (2 default, 6 when point cube shadows
-       are on) so the shader's tile-rect math matches the producer. */
-    float tiles_side = (float)(sr->local_tiles ? sr->local_tiles
-                                               : JCE_LOCAL_SHADOW_TILES);
-    float params[4] = { tiles_side, inv_atlas,
-                        sr->frame_local_bias, inv_atlas };
+    const uint16_t atlas_size = sr->local_atlas_size;
+    float inv_atlas = atlas_size > 0 ? 1.0f / (float)atlas_size : 0.0f;
+    const uint32_t tiles_side = sr->local_tiles
+        ? sr->local_tiles : JCE_LOCAL_SHADOW_TILES;
+    uint16_t tile_px = 0;
+    (void)sr_local_shadow_tile_rect(0, atlas_size, tiles_side, sr->local_staggered_rows,
+                                    NULL, NULL, &tile_px);
+    /* Use the producer's integer tile size even when the atlas resolution
+     * is not divisible by the number of tiles. */
+    float params[4] = { sr->local_staggered_rows ? SR_LOCAL_STAGGERED_RECEIVER_PITCH : (float)tiles_side, inv_atlas,
+                        sr->frame_local_bias, (float)tile_px * inv_atlas };
     jce_enc_set_uniform(sr->u_local_shadow_params, params, 1);
 
     /* Per-slot depth bias (lane i = atlas slot i). 4 floats = one vec4. Lets each
@@ -415,6 +417,9 @@ static void sr_bind_local_shadow_state(JceSceneRenderer *sr)
      * biggest matrix array in the whole bind): only uploaded when point cube
      * shadows are actually active — else every base-slot lane is -1 and the shader
      * never reads them, so skipping is byte-identical + drops the dead upload. */
+    if (BGFX_HANDLE_IS_VALID(sr->u_point_cube_receiver) &&
+        sr->frame_local_active && sr->point_cube_shadows)
+        jce_enc_set_uniform(sr->u_point_cube_receiver, sr->frame_point_cube_receiver, 1);
     if (BGFX_HANDLE_IS_VALID(sr->u_point_cube_vp) &&
         sr->frame_local_active && sr->point_cube_shadows)
         jce_enc_set_uniform(sr->u_point_cube_vp, sr->frame_point_cube_vp[0].raw[0],
@@ -445,10 +450,25 @@ void sr_bind_frame_shadow_state(JceSceneRenderer *sr)
          * "how much aliasing do you want", which is not an art decision. */
         float q[4] = { sr->shadow_filter_tier,
                        sr->sun_soft_deg_frame,
-                       8.0f, 0.0f };
+                       8.0f,
+                       sr->frame_local_active && sr->frame_local_narrow_filter ? 1.0f : 0.0f };
         jce_enc_set_uniform(sr->u_shadow_quality, q, 1);
     }
     sr_bind_local_shadow_state(sr);
+
+    /* WebGPU bind groups and Vulkan descriptors both need valid sampled images
+     * for statically used cascade slots, including slots skipped at runtime. */
+    const bgfx_renderer_type_t backend = bgfx_get_renderer_type();
+    if ((backend == BGFX_RENDERER_TYPE_WEBGPU || backend == BGFX_RENDERER_TYPE_VULKAN) &&
+        BGFX_HANDLE_IS_VALID(sr->white_tex)) {
+        if (BGFX_HANDLE_IS_VALID(sr->u_shadowMap))
+            jce_enc_set_texture(5, sr->u_shadowMap, sr->white_tex, UINT32_MAX);
+        for (uint32_t i = 0; i < JCE_CSM_MAX_CASCADES; ++i) {
+            if (BGFX_HANDLE_IS_VALID(sr->u_csm_samplers[i]))
+                jce_enc_set_texture((uint8_t)(9 + i), sr->u_csm_samplers[i],
+                                    sr->white_tex, UINT32_MAX);
+        }
+    }
 
     /* r.shadows=0 -- force every lit surface fully unshadowed.
      *
@@ -608,8 +628,8 @@ void sr_bind_frame_shadow_state(JceSceneRenderer *sr)
     if (!sr->shadow_use_csm && sr->frame_shadow_vp_valid && BGFX_HANDLE_IS_VALID(sr->shadow_tex)) {
         jce_enc_set_texture(5, sr->u_shadowMap, sr->shadow_tex, UINT32_MAX);
         jce_enc_set_uniform(sr->u_shadowVP, sr->frame_shadow_vp, 1);
-        sr_bind_shadow_params(sr, sr->shadow_map_size > 0
-                              ? 1.0f / (float)sr->shadow_map_size : 0.0f);
+        sr_bind_shadow_params(sr, sr->shadow_single_map_size > 0
+                              ? 1.0f / (float)sr->shadow_single_map_size : 0.0f);
         return;
     }
 
@@ -1289,7 +1309,8 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
                       && sr->render_queue
                       && shadow_inst_sh.idx != UINT16_MAX;
 
-    const bool use_csm = sr->csm_cascade_count > 0
+    const bool use_csm = !sr->fixed_directional_shadow.map_size
+                      && sr->csm_cascade_count > 0
                       && jce_render_pipeline_is_feature_enabled("csm");
     jce_vec3 shadow_dir;
     if (!sr_admit_directional_shadow(sr, scene, list, use_csm, &shadow_dir))
@@ -1311,20 +1332,26 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
          * cascades.  Bail rather than bind an invalid framebuffer. */
         if (!sr_ensure_shadow_map(sr)) return;
 
-        float shadow_vp[16];
-        sr_compute_shadow_vp(sr, &shadow_dir, shadow_vp);
+        const jce_mat4 shadow_vp = sr_directional_shadow_vp(sr, &shadow_dir);
+        jce_vec4 light_planes[6];
+        float light_abs_normals[6][3];
+        if (sr->kindcache_on) {
+            jce_frustum_extract_planes(&shadow_vp, light_planes);
+            jce_frustum_abs_normals(light_planes, light_abs_normals);
+        }
+
 
         bgfx_set_view_rect(shadow_view_0, 0, 0,
-                           sr->shadow_map_size, sr->shadow_map_size);
+                           sr->shadow_single_map_size, sr->shadow_single_map_size);
         bgfx_set_view_frame_buffer(shadow_view_0, sr->shadow_fbo);
         bgfx_set_view_clear(shadow_view_0, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0, 1.0f, 0);
 
         float identity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
-        bgfx_set_view_transform(shadow_view_0, identity, shadow_vp);
-        jce_enc_set_uniform(sr->u_shadowVP, shadow_vp, 1);
+        bgfx_set_view_transform(shadow_view_0, identity, shadow_vp.raw);
+        jce_enc_set_uniform(sr->u_shadowVP, shadow_vp.raw, 1);
         bgfx_touch(shadow_view_0);
 
-        memcpy(sr->frame_shadow_vp, shadow_vp, sizeof(shadow_vp));
+        memcpy(sr->frame_shadow_vp, shadow_vp.raw, sizeof(sr->frame_shadow_vp));
         sr->frame_shadow_vp_valid = true; sr->frame_shadow_active = true;
 
         if (use_rq_shadow) {
@@ -1335,6 +1362,9 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
                 if (!entity_enabled(scene, e)) continue;
                 if (!sr->ecull[i].casts_shadow) continue;
                 if (sr->ecull[i].lod_culled) continue;  /* LODGroup far-cull (P1 #6) */
+                if (sr->kindcache_on && SR_RK_IS_FAST(sr->ecull[i].render_kind) &&
+                    sr->ecull[i].has_aabb && !jce_aabb_in_frustum_fast(light_planes,
+                        light_abs_normals, sr->ecull[i].wmin, sr->ecull[i].wmax)) continue;
                 if (sr_try_submit_bindpose_shadow(sr, scene, e, i, shadow_view_0))
                     continue;
                 if (sr_try_submit_skinned_shadow(sr, scene, e, i, shadow_view_0))
@@ -1375,6 +1405,9 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
             if (!entity_enabled(scene, e)) continue;
             if (!sr->ecull[i].casts_shadow) continue;
             if (sr->ecull[i].lod_culled) continue;  /* LODGroup far-cull (P1 #6) */
+            if (sr->kindcache_on && SR_RK_IS_FAST(sr->ecull[i].render_kind) &&
+                sr->ecull[i].has_aabb && !jce_aabb_in_frustum_fast(light_planes,
+                    light_abs_normals, sr->ecull[i].wmin, sr->ecull[i].wmax)) continue;
             if (sr_try_submit_bindpose_shadow(sr, scene, e, i, shadow_view_0))
                 continue;
             if (sr_try_submit_skinned_shadow(sr, scene, e, i, shadow_view_0))
@@ -1398,9 +1431,10 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
     /* CSM cascades. */
     float cam_near = camera ? jce_camera_get_near(camera) : 0.1f;
     float cam_far  = camera ? jce_camera_get_far(camera)  : 200.0f;
-    float cam_fov  = camera ? jce_camera_get_fov(camera)  : 45.0f;
     float aspect   = (vp_w > 0 && vp_h > 0)
         ? ((float)vp_w / (float)vp_h) : (16.0f / 9.0f);
+    const JceCsmProjection projection =
+        jce_csm_camera_projection(camera, aspect, sr->homogeneous_depth);
 
     if (cam_near <= 0.0f) cam_near = 0.1f;
     if (cam_far <= cam_near) cam_far = cam_near + 200.0f;
@@ -1744,15 +1778,19 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
              sr->csm_key.caster_max.x != fit_max.x ||
              sr->csm_key.caster_max.y != fit_max.y ||
              sr->csm_key.caster_max.z != fit_max.z));
+    const bool csm_projection_changed =
+        !sr->csm_key.valid || !jce_csm_projection_equal(&sr->csm_key.projection, &projection);
+    /* Refresh resized orthographic cascades before sampling their new footprint. */
+    const bool csm_ortho_projection_changed = csm_projection_changed &&
+        (projection.mode == JCE_CAMERA_ORTHO ||
+         (sr->csm_key.valid && sr->csm_key.projection.mode == JCE_CAMERA_ORTHO));
     const bool csm_other_changed =
-        !sr->csm_key.valid ||
+        csm_projection_changed ||
         sr->csm_key.cascades != sr->csm_cascade_count ||
         sr->csm_key.map_size != sr->shadow_map_size ||
         sr->csm_key.homog    != sr->homogeneous_depth ||
         sr->csm_key.znear    != shadow_near ||
         sr->csm_key.zfar     != shadow_far ||
-        sr->csm_key.fov      != cam_fov ||
-        sr->csm_key.aspect   != aspect ||
         sr->csm_key.lambda   != split_lambda ||
         sr->csm_key.light_dir.x != light_dir.x ||
         sr->csm_key.light_dir.y != light_dir.y ||
@@ -1797,21 +1835,20 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
     }
 
     if (csm_changed) {
-        jce_csm_compute(&csm, sr->csm_cascade_count,
-                        shadow_near, shadow_far, cam_fov, aspect,
-                        &cam_view, &light_dir,
-                        sr->homogeneous_depth, sr->shadow_map_size,
-                        split_lambda,
-                        fit_valid ? &fit_min : NULL,
-                        fit_valid ? &fit_max : NULL);
+        jce_csm_compute_projected(&csm, sr->csm_cascade_count,
+                                  shadow_near, shadow_far, &projection,
+                                  &cam_view, &light_dir,
+                                  sr->homogeneous_depth, sr->shadow_map_size,
+                                  split_lambda,
+                                  fit_valid ? &fit_min : NULL,
+                                  fit_valid ? &fit_max : NULL);
         sr->csm_key.valid     = true;
         sr->csm_key.cascades  = sr->csm_cascade_count;
         sr->csm_key.map_size  = sr->shadow_map_size;
         sr->csm_key.homog     = sr->homogeneous_depth;
         sr->csm_key.znear     = shadow_near;
         sr->csm_key.zfar      = shadow_far;
-        sr->csm_key.fov       = cam_fov;
-        sr->csm_key.aspect    = aspect;
+        sr->csm_key.projection = projection;
         sr->csm_key.lambda    = split_lambda;
         sr->csm_key.light_dir = light_dir;
         sr->csm_key.view      = cam_view;
@@ -2057,7 +2094,8 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
             /* Far-cascade round-robin (pixel-changing). JCE_CSM_FAR_INTERVAL,
              * default 3 -- see sr_csm_far_interval, which is the authority.
              * This said "default off" while the function returned 3. */
-            if (sr_csm_far_defer(sr, c, dual_on, scull_right, scull_up,
+            if (!csm_ortho_projection_changed &&
+                sr_csm_far_defer(sr, c, dual_on, scull_right, scull_up,
                                  csm.center[c], csm.radius[c])) continue;
 
             bgfx_set_view_rect(cv, 0, 0, sr->shadow_map_size, sr->shadow_map_size);
@@ -2243,7 +2281,8 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
             /* Far-cascade round-robin (pixel-changing). JCE_CSM_FAR_INTERVAL,
              * default 3 -- see sr_csm_far_interval, which is the authority.
              * This said "default off" while the function returned 3. */
-            if (sr_csm_far_defer(sr, c, dual_on, scull_right, scull_up,
+            if (!csm_ortho_projection_changed &&
+                sr_csm_far_defer(sr, c, dual_on, scull_right, scull_up,
                                  csm.center[c], csm.radius[c])) continue;
 
             bgfx_set_view_rect(cv, 0, 0, sr->shadow_map_size, sr->shadow_map_size);
@@ -2345,63 +2384,110 @@ void sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
     #undef SR_CASCADE_CACHE_STORE
 }
 
-/* Render one local-shadow tile: lazily clear the whole atlas once (D3D clears
- * the full target, so per-tile clears would wipe earlier tiles), set up the
- * tile's view (rect + light VP), and submit all casters (reusing the skinned +
- * static depth helpers so animated casters deform their local shadows too).
- * Stores the VP into frame_local_vp[slot]. */
+/* With slots 0..2 and 4..9 occupied, half-tile units keep the existing
+ * shader slot IDs and mod(slot, pitch) / floor(slot / pitch) addressing:
+ *   0   1   2
+ *     4   5   6
+ *   7   8   9
+ * An even face size places every viewport on an integer texel. */
+bool sr_local_shadow_tile_rect(uint32_t slot, uint16_t atlas_size, uint32_t tiles,
+    bool staggered, uint16_t *x, uint16_t *y, uint16_t *size)
+{
+    if (!staggered)
+        return jce_local_shadow_atlas_tile(slot, atlas_size, tiles, x, y, size);
+    if (tiles != JCE_LOCAL_SHADOW_TILES_CUBE || atlas_size < 7 || slot == 3 || slot > 9)
+        return false;
+    const uint16_t half = atlas_size / 7;
+    if (x) *x = (uint16_t)((2 * slot % 7) * half);
+    if (y) *y = (uint16_t)((2 * slot / 7) * (2 * half));
+    if (size) *size = (uint16_t)(2 * half);
+    return true;
+}
+
+static bool sr_local_shadow_fits_staggered(const JceSceneRenderer *sr, JceScene *scene)
+{
+    unsigned points = 0, spots = 0;
+    for (uint32_t i = 0; i < sr->frame_sel_point_n; ++i) {
+        const JcePointLight *light = jce_scene_get_point_light(scene, sr->frame_sel_point[i]);
+        if (light && light->casts_shadow && ++points > 1) return false;
+    }
+    for (uint32_t i = 0; i < sr->frame_sel_spot_n; ++i) {
+        const JceSpotLight *light = jce_scene_get_spot_light(scene, sr->frame_sel_spot[i]);
+        if (light && light->casts_shadow && ++spots > 3) return false;
+    }
+    return true;
+}
+
+/* At the 45-degree cube seam, leave the PCF footprint inside each face.
+ * Rendering and sampling share this projection, so its border contains the
+ * adjacent directions' real caster depths. Atlas clamp still isolates lights. */
+float sr_point_cube_face_fov(uint16_t face_size, float border_texels)
+{
+    if (border_texels <= 0.0f || face_size <= 2.0f * border_texels)
+        return JCE_POINT_CUBE_FOV;
+    return 2.0f * atanf((float)face_size / ((float)face_size - 2.0f * border_texels));
+}
+
+/* In the optional snapshot mode, unchanged lights still publish their cached
+ * projection. Only changed tiles clear depth and submit geometry. */
+static uint32_t sr_local_shadow_revision(const JceSceneRenderer *sr, JceEntity light)
+{
+    for (uint32_t i = 0; i < sr->local_revision_count; ++i)
+        if (sr->local_revisions[i].entity == light) return sr->local_revisions[i].revision;
+    return 0;
+}
+
+typedef struct SrLocalShadowProjection {
+    jce_vec3 position, direction;
+    float fov, near_plane, far_plane;
+} SrLocalShadowProjection;
+
 static bool sr_local_shadow_render_tile(JceSceneRenderer *sr, JceScene *scene,
                                         EntityList *list, uint16_t view_id_base,
-                                        const jce_mat4 *vp, uint32_t slot,
+                                        const SrLocalShadowProjection *projection, jce_mat4 *vp,
+                                        uint32_t slot, JceEntity light, uint8_t kind,
                                         const float *ident, bool *cleared,
-                                        uint32_t tiles, uint16_t view_off)
+                                        uint32_t tiles, uint16_t view_off,
+                                        uint16_t atlas_request)
 {
     if (!sr || !scene || !list || !vp || !ident || !cleared) return false;
+    /* Allocate only when a local caster reaches its first actual tile. */
+    if (!*cleared && !sr_ensure_local_atlas(sr, atlas_request)) return false;
+
     uint16_t tx, ty, tsz;
-    if (!jce_local_shadow_atlas_tile(slot, sr->shadow_map_size,
-                                     tiles, &tx, &ty, &tsz))
+    if (!sr_local_shadow_tile_rect(slot, sr->local_atlas_size, tiles,
+                                   sr->local_staggered_rows, &tx, &ty, &tsz))
         return false;
 
-    /* Lazily allocated: the atlas exists only once a frame actually has a
-     * local shadow caster.  Bail rather than bind an invalid framebuffer. */
-    if (!sr_ensure_local_atlas(sr)) return false;
-
-    /* NOT cached across frames, and two attempts prove why it is not simple.
-     *
-     * (1) Skipping the whole pass on an unchanged key also skips the per-frame
-     *     uniform bookkeeping the PBR pass reads (frame_local_vp[],
-     *     frame_local_bias_slot[], frame_point_cube_vp[],
-     *     frame_point_cube_base_slot[] -- the last reset to -1 at the top of
-     *     the pass).  The lit frame fell back to the no-shadow picture while
-     *     the depth was still valid: 0.008% of pixels differing from a build
-     *     with the feature broken, UNDER a 0.025% noise floor.
-     * (2) Keeping the bookkeeping and skipping only the clear + submits still
-     *     produced a visibly different frame -- 5.95% of pixels against a
-     *     0.079% floor -- so the atlas contents are not preserved across a
-     *     frame in which its views are never submitted.  The cascade cache
-     *     works because each cascade owns its own texture and FBO; the local
-     *     tiles share ONE atlas cleared as a whole.
-     *
-     * A working cache has to establish that the shared atlas survives an
-     * untouched frame (or keep touching the views), which is a bgfx-level
-     * question, not a bookkeeping one.  Left unbuilt rather than shipped on a
-     * guess: the pixel gate caught both attempts. */
-
-    if (!*cleared) {
+    const bool partial = sr->local_history_enabled;
+    const uint32_t revision = partial ? sr_local_shadow_revision(sr, light) : 0;
+    const uint16_t bit = (uint16_t)(1u << slot);
+    if (revision && (sr->local_history_valid & bit) &&
+        sr->local_history[slot].entity == light && sr->local_history[slot].kind == kind &&
+        sr->local_history[slot].revision == revision) {
+        *vp = sr->local_history[slot].vp;
+        if (slot < JCE_MAX_LOCAL_SHADOWS) sr->frame_local_vp[slot] = *vp;
+        sr->local_history_visited |= bit;
+        *cleared = true;
+        return true;
+    }
+    *vp = jce_local_shadow_vp(projection->position, projection->direction, projection->fov,
+                              projection->near_plane, projection->far_plane, sr->homogeneous_depth);
+    if (!partial && !*cleared) {
         const uint16_t clear_view = (uint16_t)(view_id_base + view_off);
         bgfx_set_view_rect(clear_view, 0, 0,
-                           sr->shadow_map_size, sr->shadow_map_size);
+                           sr->local_atlas_size, sr->local_atlas_size);
         bgfx_set_view_frame_buffer(clear_view, sr->local_atlas_fbo);
         bgfx_set_view_clear(clear_view, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0, 1.0f, 0);
         bgfx_set_view_transform(clear_view, ident, ident);
         bgfx_touch(clear_view);
-        *cleared = true;
     }
+    *cleared = true;
 
     const uint16_t lv = (uint16_t)(view_id_base + view_off + 1 + slot);
     bgfx_set_view_rect(lv, tx, ty, tsz, tsz);
     bgfx_set_view_frame_buffer(lv, sr->local_atlas_fbo);
-    bgfx_set_view_clear(lv, 0, 0, 1.0f, 0);   /* cleared once above */
+    bgfx_set_view_clear(lv, partial ? BGFX_CLEAR_DEPTH : BGFX_CLEAR_NONE, 0, 1.0f, 0);
     bgfx_set_view_transform(lv, ident, vp->raw[0]);
     bgfx_touch(lv);
 
@@ -2428,16 +2514,19 @@ static bool sr_local_shadow_render_tile(JceSceneRenderer *sr, JceScene *scene,
 
     for (int j = 0; j < list->count; j++) {
         JceEntity ee = list->entities[j];
-        if (!entity_enabled(scene, ee)) continue;
-        if (!sr->ecull[j].casts_shadow) continue;
-        if (tile_cull && sr->ecull[j].has_aabb &&
-            !jce_aabb_in_frustum_fast(tile_planes, tile_absn, sr->ecull[j].wmin,
-                                      sr->ecull[j].wmax))
+        const SrEntityCull *ec = &sr->ecull[j];
+        if (!ec->casts_shadow) continue;
+        if (tile_cull ? !ec->kc_enabled : !entity_enabled(scene, ee)) continue;
+        if (tile_cull && ec->has_aabb &&
+            !jce_aabb_in_frustum_fast(tile_planes, tile_absn, ec->wmin, ec->wmax))
             continue;
-        if (sr_try_submit_bindpose_shadow(sr, scene, ee, j, lv)) continue;
-        if (sr_try_submit_skinned_shadow(sr, scene, ee, j, lv)) continue;
-        if (sr_try_submit_mesh_renderer_model_shadow(sr, scene, ee, j, lv)) continue;
-        if (sr_try_submit_terrain_shadow(sr, scene, ee, lv, NULL)) continue;
+        /* The same entity classification drives the directional shadow pass. */
+        const bool plain_mesh = tile_cull && SR_RK_IS_FAST(ec->render_kind);
+        if (!plain_mesh && sr_try_submit_bindpose_shadow(sr, scene, ee, j, lv)) continue;
+        if (!plain_mesh && sr_try_submit_skinned_shadow(sr, scene, ee, j, lv)) continue;
+        if ((!plain_mesh || ec->render_kind == SR_RK_MODEL) &&
+            sr_try_submit_mesh_renderer_model_shadow(sr, scene, ee, j, lv)) continue;
+        if (!plain_mesh && sr_try_submit_terrain_shadow(sr, scene, ee, lv, NULL)) continue;
         jce_mat4 model;
         JceMesh *mesh = NULL;
         if (!sr_build_entity_model(sr, scene, ee, j, &model, &mesh, NULL)) continue;
@@ -2450,6 +2539,13 @@ static bool sr_local_shadow_render_tile(JceSceneRenderer *sr, JceScene *scene,
        their VP in frame_point_cube_vp via the caller, so guard the OOB write. */
     if (slot < JCE_MAX_LOCAL_SHADOWS)
         sr->frame_local_vp[slot] = *vp;
+    if (revision) {
+        sr->local_history[slot].entity = light;
+        sr->local_history[slot].revision = revision;
+        sr->local_history[slot].kind = kind;
+        sr->local_history[slot].vp = *vp;
+        sr->local_history_visited |= bit;
+    }
     /* A configured, cleared depth tile is valid even with no casters. */
     return true;
 }
@@ -2465,9 +2561,11 @@ static bool sr_local_shadow_render_tile(JceSceneRenderer *sr, JceScene *scene,
  * Reuses the depth submit helpers, so animated casters deform their local
  * shadows too (skinned path). */
 void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
-                                      EntityList *list, uint16_t view_id_base)
+                                      EntityList *list, uint16_t view_id_base,
+                                      uint16_t quality_size)
 {
     sr->frame_local_active = false;
+    sr->frame_local_narrow_filter = false;
     sr->frame_local_count  = 0;
     for (uint32_t i = 0; i < JCE_MAX_SPOT_LIGHTS; i++)
         sr->frame_spot_slot[i] = -1.0f;
@@ -2477,7 +2575,7 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
         sr->frame_local_bias_slot[i] = 0.0015f;   /* per-slot default */
 
     /* #7 omnidirectional point shadows (opt-in). Env gate for now; an editor
-       feature flag / cvar sets it later. When on, the atlas subdivides 6x6 so a
+       feature flag / cvar sets it later. When on, the atlas subdivides 4x4 so a
        point light can claim 6 contiguous cube-face tiles. Default => 2x2, the
        legacy single-downward point tile, byte-identical. */
     sr->point_cube_shadows =
@@ -2493,8 +2591,7 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
      * The atlas became lazily allocated in d2df4f34 ("stop paying for unused
      * shadow targets"), which removed the eager assignment in
      * sr_create_shadow_targets but left this guard behind.  The only writer of
-     * `true` is sr_ensure_local_atlas, whose only caller is
-     * sr_local_shadow_render_tile -- downstream of this very return.  The
+     * `true` is sr_ensure_local_atlas, which is called when a local caster reaches its first tile.  The
      * renderer is JCE_CALLOC'd, so the flag started false, this returned, the
      * allocator was never reached, and the flag stayed false forever: turning
      * on castsShadow for a spot or point light silently did nothing, while the
@@ -2504,10 +2601,26 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
      * The lazy allocation is still lazy -- sr_local_shadow_render_tile calls
      * sr_ensure_local_atlas on the first real tile and bails if that fails, so
      * a frame with no local caster still allocates nothing. */
-    if (!list) return;
-    if (jce_renderer_get_program_shadow(sr->renderer).idx == UINT16_MAX) return;
+    sr->local_staggered_rows = false;
+    if (!list || jce_renderer_get_program_shadow(sr->renderer).idx == UINT16_MAX) {
+        sr->local_history_valid = 0;
+        return;
+    }
+    if (sr->point_cube_shadows && quality_size > sr->shadow_map_size)
+        sr->local_staggered_rows = sr_local_shadow_fits_staggered(sr, scene);
 
-    const bool homog = sr->homogeneous_depth;
+    const uint8_t layout = (uint8_t)(sr->local_tiles * 2u + sr->local_staggered_rows);
+    sr->local_history_enabled = sr->local_revision_count &&
+        sr->local_revision_scene == jce_scene_internal_instance_id(scene);
+    if (!sr->local_history_enabled || sr->local_history_layout != layout ||
+        sr->local_history_view != view_id_base ||
+        sr->local_history_models != sr->model_cache_generation)
+        sr->local_history_valid = 0;
+    sr->local_history_layout = layout;
+    sr->local_history_view = view_id_base;
+    sr->local_history_models = sr->model_cache_generation;
+    sr->local_history_visited = 0;
+
     float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
     uint32_t slot    = 0;   /* shared spot+point atlas slot pool */
     bool     cleared = false;
@@ -2516,6 +2629,8 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
     const uint16_t loff = sr->point_cube_shadows
                         ? (uint16_t)JCE_VIEW_LOCAL_SHADOW_CUBE_OFFSET
                         : (uint16_t)JCE_VIEW_LOCAL_SHADOW_OFFSET;
+    const uint16_t atlas_request = sr->point_cube_shadows
+        ? quality_size : sr->shadow_map_size;
     /* Neither shadow band claims a view range here, and that is correct --
      * I added claims for both and both were false positives.
      *
@@ -2544,6 +2659,8 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
      * a full 150k-entity has_spot_light probe walk EVERY frame (~6ms) inside
      * shadow_gather.  The byte-mirror pre-filter (ecull_light_byte) then skips
      * the non-light bulk cheaply when lights DO exist among many entities. */
+    const JceSceneRenderLook *look = jce_scene_internal_get_render_look(scene);
+    const float spot_near = look ? look->spot_shadow_near : 0.0f;
     uint32_t spot_idx = 0;
     const bool kc_ls = sr->kindcache_on && sr->ecull_light_byte;
     if (jce_scene_count_spot_lights(scene) > 0)
@@ -2572,11 +2689,15 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
         jce_vec3 dir    = sr_light_world_shine_direction(&sl->direction, xf);
         float    radius = sl->radius > 0.0f ? sl->radius : 10.0f;
         float    fov    = 2.0f * acosf(sl->outer_cone_cos);
-        jce_mat4 vp = jce_local_shadow_vp(pos, dir, fov,
-                                          0.05f * radius, radius, homog);
+        float near_plane = spot_near > 0.0f && spot_near < radius
+            ? spot_near : 0.05f * radius;
+        const SrLocalShadowProjection projection = {
+            pos, dir, fov, near_plane, radius
+        };
+        jce_mat4 vp;
         if (!sr_local_shadow_render_tile(sr, scene, list, view_id_base,
-                                        &vp, slot, ident, &cleared,
-                                        sr->local_tiles, loff))
+                                        &projection, &vp, slot, e, 0, ident, &cleared,
+                                        sr->local_tiles, loff, atlas_request))
             continue;
         sr->frame_local_bias_slot[slot] =
             (sl->shadow_bias > 0.0f) ? sl->shadow_bias : 0.0015f;
@@ -2588,6 +2709,10 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
        point_cube_shadows is ON a budgeted point claims 6 contiguous cube-face
        tiles (true omni); otherwise (default) a single wide-FOV downward tile
        (v1 hemisphere approximation) — byte-identical to the legacy path. */
+    const float authored_near = look ? look->point_shadow_near : 0.0f;
+    sr->frame_point_cube_receiver[0] = look ? look->point_shadow_distance_bias : 0.0f;
+    sr->frame_point_cube_receiver[1] = look ? look->point_shadow_normal_bias : 0.0f;
+    sr->frame_point_cube_receiver[2] = sr->frame_point_cube_receiver[3] = 0.0015f;
     uint32_t point_idx   = 0;
     uint32_t cube_budget = 0;
     const uint32_t max_slot = sr->point_cube_shadows
@@ -2614,9 +2739,11 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
         JceTransform *xf = jce_scene_get_transform(scene, e);
         jce_vec3 pos    = xf ? xf->position : pl->position;
         float    radius = pl->radius > 0.0f ? pl->radius : 10.0f;
+        const float near_plane = authored_near > 0.0f && authored_near < radius
+            ? authored_near : 0.05f * radius;
 
         if (sr->point_cube_shadows) {
-            /* Omni: 6 perspective cube faces (FOV=PI/2). FIXED reserved layout so
+            /* Omni: 6 perspective cube faces with a filter guard. Fixed logical slots so
                the shader can map base_slot -> the 6-VP block in u_pointCubeVP:
                slots 0-3 = spots/legacy, 4-9 = cube point 0, 10-15 = cube point 1.
                (Reserving 0-3 even with fewer spots keeps base = 4 + budget*6, so
@@ -2627,30 +2754,43 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
                                 + cube_budget * (uint32_t)JCE_POINT_CUBE_FACES;
             if (base + (uint32_t)JCE_POINT_CUBE_FACES > max_slot)
                 continue;   /* atlas full */
+            /* Resolve allocation first: a smaller fallback has larger texels. */
+            if (!cleared && !sr_ensure_local_atlas(sr, atlas_request)) continue;
+            uint16_t face_size = 0;
+            if (!sr_local_shadow_tile_rect(base, sr->local_atlas_size, sr->local_tiles,
+                                           sr->local_staggered_rows, NULL, NULL, &face_size)) continue;
+            const bool narrow = atlas_request > sr->shadow_map_size &&
+                                sr->local_atlas_size == atlas_request;
+            const float border = narrow ? 0.5f : (sr->shadow_filter_tier >= 0.5f ? 1.0f : 0.0f);
+            const float cube_fov = sr_point_cube_face_fov(face_size, border);
             bool complete = true;
             for (uint32_t f = 0; f < (uint32_t)JCE_POINT_CUBE_FACES; f++) {
                 jce_vec3 d = jce_v3(CUBE_DIRS[f][0], CUBE_DIRS[f][1], CUBE_DIRS[f][2]);
-                jce_mat4 vp = jce_local_shadow_vp(pos, d, JCE_POINT_CUBE_FOV,
-                                                  0.05f * radius, radius, homog);
+                const SrLocalShadowProjection projection = {
+                    pos, d, cube_fov, near_plane, radius
+                };
+                jce_mat4 vp;
                 if (!sr_local_shadow_render_tile(sr, scene, list, view_id_base,
-                                                &vp, base + f, ident, &cleared,
-                                                sr->local_tiles, loff)) {
+                                                &projection, &vp, base + f, e, (uint8_t)(2 + f), ident, &cleared,
+                                                sr->local_tiles, loff, atlas_request)) {
                     complete = false;
                     break;
                 }
                 sr->frame_point_cube_vp[cube_budget * (uint32_t)JCE_POINT_CUBE_FACES + f] = vp;
             }
             if (!complete) continue;
+            sr->frame_point_cube_receiver[2 + cube_budget] = pl->shadow_bias > 0.0f ? pl->shadow_bias : 0.0015f;
             sr->frame_point_cube_base_slot[my_point] = (float)base;
             cube_budget++;
         } else {
             /* Legacy single wide-FOV downward tile (default path; slot < 4). */
-            jce_mat4 vp = jce_local_shadow_vp(pos, jce_v3(0.0f, -1.0f, 0.0f),
-                                              JCE_POINT_SHADOW_FOV,
-                                              0.05f * radius, radius, homog);
+            const SrLocalShadowProjection projection = {
+                pos, jce_v3(0.0f, -1.0f, 0.0f), JCE_POINT_SHADOW_FOV, near_plane, radius
+            };
+            jce_mat4 vp;
             if (!sr_local_shadow_render_tile(sr, scene, list, view_id_base,
-                                            &vp, slot, ident, &cleared,
-                                            sr->local_tiles, loff))
+                                            &projection, &vp, slot, e, 1, ident, &cleared,
+                                            sr->local_tiles, loff, atlas_request))
                 continue;
             sr->frame_local_bias_slot[slot] =
                 (pl->shadow_bias > 0.0f) ? pl->shadow_bias : 0.0015f;
@@ -2668,7 +2808,10 @@ void sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
                           + cube_budget * (uint32_t)JCE_POINT_CUBE_FACES;
         if (cube_end > used) used = cube_end;
     }
+    sr_local_shadow_finish_pass(sr, jce_renderer_get_frame_index(sr->renderer));
     sr->frame_local_count  = used;
     sr->frame_local_active = used > 0;
+    sr->frame_local_narrow_filter = atlas_request > sr->shadow_map_size &&
+                                    sr->local_atlas_size == atlas_request;
     sr->frame_local_bias   = 0.0015f;   /* default depth bias; tune by eye */
 }

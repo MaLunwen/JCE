@@ -1,5 +1,36 @@
 # tools/build — automated build implementation
 
+Web SDK builds query the resolved Conan source cache for the pinned bgfx
+after installing dependencies. The dual provider keeps both ESSL and WGSL.
+Use --webgpu-bgfx-source to require a specific qualified source or set
+JCE_WEBGL_ONLY=1 to skip detection. If the cache has binaries only, report
+the WebGL-only build explicitly. Always clear a stale source override.
+
+webgpu/prepare_bgfx.py applies bgfx-browser-depth.patch after the provider
+and adapter patches. The optional depth and colour pipelines share the
+vertex stage, explicit layout and cache lifetime. A cleared writable D24S8
+pass can lend bit 7 until another stencil user arrives. Each strict-less
+indexed draw marks and consumes its bit immediately, including ties.
+
+Delivery preserves authored project identity independently of catalog Bundle IDs
+and asset paths. The strict bounded explicit project-manifest reader and the
+public Bundle inspector's admitted tuple feed the selected scene owner's plan.
+Unrelated dependency packages cannot choose its namespace. Explicit source and
+selected package IDs must not conflict; missing metadata is not agreement.
+Loose startup scenes retain source authority. The actual selected graph must
+retain that declaration before jce.py writes runtime_boot.json, and the source
+identity is rechecked after packing. Legacy missing IDs keep boot identity
+absent; new declarations require public reader evidence, not filename inference
+or regeneration. test_project_bundle_inputs.py covers command-plan propagation,
+strict input refusal, changed identities and an omitted boot wire. Its counted
+CLI ports do not certify native metadata, Runtime startup or durable storage.
+
+`desktop_registration.py` serves the optional `desktop install|remove --editor PATH`
+command. Windows publishes an HKCU ProgID and shell verb, Linux publishes
+current-user XDG entries, and macOS installs a native Finder application bundle.
+Explicit user defaults remain owned by the OS. Removal checks the source path
+and registration ownership; a new install may update a registered portable path.
+
 `stock_app.py` owns explicit Lua/JS runtime publication and single-file sealing;
 `stock_runtime.py` owns the separate unsealed component producer through this
 driver's public SDK tools, compiler environment, job budget and cache leases.
@@ -58,6 +89,55 @@ configure/cache controls and an omitted-preservation negative exercise this
 policy without native tools; stable selection does not certify shader cache
 hits or recover older compiler provenance.
 
+`app --asset-closure` explicitly admits an embedded native host release/dist
+request before SDK probes or cache ownership. Release reuses the existing
+_dist_prebuilt_assets selected graph/authentication/embed owner without
+--cook-assets, preserving authored representations rather than introducing
+block encoding, resize or model conversion. Its jce.app.asset-receipt.v1 records
+release, embedded and cook_assets=false; it is not Dist certification. Omission
+retains the Release SDK path; Dist retains its cooked graph and receipt. Debug,
+authoring, Web and cross requests with the new flag refuse before mutation.
+The same consumer cache is reused, with no cache migration or compiler recipe.
+AppAssetClosureTests in test_build_driver.py execute counted command/proof
+ports and real disposable files under build/tests; no native graphics claim.
+
+`asset_pack_cache.py` owns final selected PAK/embed reuse under that same app
+cache lease, after fresh public graph admission. A hit requires complete exact
+content sets for selected archives/proofs, stock/boot resources, project/SDK/tool
+metadata, command options, identity and key digest; timestamps never authorize
+reuse. Hash-bound PAK/BOM/embed outputs still require current public authenticated
+deep inspection, semantic TOC agreement with the source-ledger BOM and the
+existing selected-pack/source rechecks. Inspect-only cannot recover secure-index
+source names; it does not replace the bound pack-time ledger. Missing, changed
+or ambiguous proof rebuilds. Known outputs are renamed within their cache for
+transactional rebuild; refusal restores preimages, success retires only the
+transaction's named large backups and retains small previous receipts. No user
+project tree or sealed product is removed. After successful fresh checks, an
+identical linker input can keep its original inode by replacing the verified
+postimage with the byte-matched preimage. The CLI app keeps a generated key TU
+only if it matches the entire canonical source for the persisted project key
+and its original random mask. Invalid or changed key sources receive a fresh
+random mask. Independent cold builds and the stock emitter keep fresh masks.
+Python tool-port controls are not native authentication, warm-build timing,
+SDK or graphical evidence.
+If a later OS rename/cleanup itself fails, the build reports that failure and
+the named transaction directory remains for recovery; rollback does not promise
+success through a second filesystem fault. Cleanup failure after validated
+publication does not invalidate or silently remove the published outputs.
+
+Embedded selected-app loose admission passes the project root to the public
+Bundle packer, which owns Settings/RenderPipeline.rp.json selection and its
+mapping to runtime address settings/render_pipeline.rp.json. Once admitted,
+that graph's RP bytes cannot be replaced by host or cooked data at final PAK
+staging. Declared-Bundle-only requests snapshot Settings first, retaining the
+public canonical-source-only compatibility when Settings is absent; prepared
+cooked RP is never an authored fallback. Existing PAK byte equality owns
+same-address deduplication/conflict refusal, including a Bundle RP differing
+from that snapshot. Present unreadable, invalid-JSON or non-object snapshots
+refuse. Do not migrate, mirror, overwrite or delete user authored/prepared
+files. Other boot settings retain their existing staging policy. These counted
+CPU command ports are separate from native archive bytes and rendering.
+
 jce.py owns platform selection, Conan/CMake ordering, SDK installation and
 consumer builds. scripts/jce.py is a compatibility entry point. Shared command
 helpers and non-desktop recipes are implemented here; they take explicit
@@ -68,6 +148,11 @@ hash-verified cache trees; existing originals are verified and never changed.
 Android host packaging is `android/`. Original SDL Java comes from the
 verified external source cache; no Gradle wrapper or SDL source is tracked.
 Use an installed Gradle 8.14.1 and supply SDK/NDK environment settings.
+
+Embedded editor dependency preparation stays in standalone.py. Its embedded_conan.py
+helper reuses successful Conan generation under the existing cache lease when the
+install inputs, generated metadata and selected package store still match.
+If receipt validation fails, export the local recipes and run the normal install.
 
 Native single-executable editor builds are the default and owned by standalone.py;
 --standalone remains a compatibility alias. Default executables go under
@@ -874,3 +959,52 @@ varying and render defines still belong to actual shader commands.
 owners, temporary files, parser/command ports and ordinary failure controls.
 They do not certify Windows compilation, shader diagnostics in VS Code, IDE
 debugging, native Editor execution or pixels.
+
+Native embedded editor iteration (--iterate) belongs to editor_iteration.py.
+The normal build always invokes Ninja and the final executable verification.
+Successful verified iteration builds record a configuration receipt under the build tree.
+
+prepare_bgfx.py stages jce_webgpu_pacing.h and applies bgfx-browser-pacing.patch
+after the browser depth patch. Track both inputs in JCEWebGPU.cmake. Only
+automatic frame latency may restrict the in-flight count under sustained
+queue pressure. Preserve the resource ring and explicit latency values.
+Use the actual pending submission count at the transition. Contract a
+saturated three-frame queue by one slot per submit instead of draining
+all three at once. The CPU test verifies the policy, not real frame time.
+
+webgpu/jce_webgpu_opaque.h and bgfx-browser-opaque.patch specialize at most
+two additional fragment pipelines per depth-primed PBR pipeline. Keep the
+ordinary zero-feature path for materials with active cascades or wrap lighting.
+The second path also requires positive zero in u_csmSplits.x, u_lookWrap.xzw,
+u_weatherSurface.xy and u_fogParams.x. Other weather and fog lanes stay live.
+Reflect offsets and verify the actual upload on every draw. Keep live light
+counts, atlas settings, shadow samples, layout and stencil unchanged. Reject
+ambiguous WGSL or missing fields. Dynamic shade handles base mismatches.
+Release both optional pipelines with their cache entry. Leave bgfx untouched.
+
+The WebGL fallback stages bgfx-browser-material.patch and jce_webgl_material.h.
+Keep one optional program for canonical ESSL, with u_normalScale dynamic.
+Require positive zero for the specialized material lanes including
+u_weatherSurface.xy and u_fogParams.x. Recheck on every draw.
+Check live Vec4 lanes after rendererUpdateUniforms. Any relevant registry
+replacement invalidates linked locations. Switch attributes, uniforms and
+samplers together, even if the bgfx handle stays unchanged. Release both
+programs and shaders through the existing deferred link lifecycle.
+
+The WebGL 2 provider stages bgfx-browser-bindings.patch after the material
+and shade batch patches. jce_webgl_bindings.h owns bounded VAO admission
+and per-context sampler tracking. Key by the actual linked program and
+retire referenced arrays before releasing buffers, layouts or programs.
+Return to the default array before blits and uncached draws.
+
+WebGPU applies bgfx-browser-shade-batch.patch after material staging. Only collect consecutive
+opaque depth pairs with the same write mask, scissor and view. Replay in
+submission order before any other work. Retain LRU resources until replay.
+Keep the queue bounded and frame-local. Never patch provider sources.
+
+The WebGL 2 provider stages bgfx-browser-gl-depth.patch after the binding
+cache. jce_webgl_depth.inl links the nominated depth fragment with the
+material vertex shader only for opt-in programs. Limit lookahead to 32
+consecutive opaque indexed draws with identical raster and uniform inputs.
+A material, state, scissor, query or view boundary ends the group. Keep the
+ordinary color loop, strict LESS test, VAO ownership and color order intact.

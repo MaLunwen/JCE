@@ -51,6 +51,7 @@ extern "C" void jce_editor_scene_set_scene_dir(const char *dir);
 extern "C" void jce_editor_scene_render_streaming_teardown(void);
 extern "C" void jce_editor_scene_render_streaming_rebuild(void);
 extern "C" void jce_editor_scene_render_cancel_probe_capture(void);
+extern "C" void jce_editor_game_render_release_document_context(void);
 extern "C" struct JceWorldStreamer *jce_editor_get_world_streamer(void);
 
 /* ── Global State Definitions ─────────────────────────────────────── */
@@ -189,6 +190,7 @@ void update_scene_dir_from_path(const char *scene_path)
 
 void clear_scene_entities(void)
 {
+    jce_editor_game_render_release_document_context();
     jce_editor_scene_render_cancel_probe_capture();
     g_entity_order.clear(); g_entity_order_gen++; jce_roots_invalidate();
     g_entity_sidecar.clear();

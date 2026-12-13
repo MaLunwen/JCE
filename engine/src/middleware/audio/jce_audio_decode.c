@@ -17,6 +17,7 @@
 #include <jce/os/core/jce_log.h>
 
 #include "jce_miniaudio_opus_backend.h"
+#include "media/midi/jce_miniaudio_midi_backend.h"
 /* The single fdk-aac wrapper lives in middleware/video; jce_audio links
  * jce_video PRIVATE, and jce_m4a_decode.c already reaches it the same way. */
 #include "middleware/video/jce_aac_decode.h"
@@ -112,6 +113,18 @@ static bool jce_adts_decode_to_pcm(const uint8_t *data, size_t size,
     return ok;
 }
 
+ma_decoder_config jce_audio_decoder_config(ma_format output)
+{
+    static ma_decoding_backend_vtable *backends[] = {
+        (ma_decoding_backend_vtable *)&g_jce_ma_opus_backend_vtable,
+        (ma_decoding_backend_vtable *)&g_jce_ma_midi_backend_vtable
+    };
+    ma_decoder_config config = ma_decoder_config_init(output, 0u, 0u);
+    config.ppCustomBackendVTables = backends;
+    config.customBackendCount = (ma_uint32)(sizeof(backends) / sizeof(backends[0]));
+    return config;
+}
+
 /* See jce_audio_decode.h for the contract. */
 bool jce_audio_decode_pcm_mem(const uint8_t *data, size_t size, const char *path,
                            int16_t **out_pcm, ma_uint64 *out_frames,
@@ -155,19 +168,8 @@ bool jce_audio_decode_pcm_mem(const uint8_t *data, size_t size, const char *path
                  path);
     }
 
-    ma_decoder_config cfg = ma_decoder_config_init(
-        ma_format_s16, 0 /* auto channels */, 0 /* auto sample rate */);
+    ma_decoder_config cfg = jce_audio_decoder_config(ma_format_s16);
     ma_decoder decoder;
-
-    /* Wire our Opus custom backend so .opus / Ogg-Opus is handled
-       transparently (miniaudio probes custom backends before
-       built-ins, so an Ogg page carrying OpusHead routes here). */
-    static const ma_decoding_backend_vtable *jce_custom_backends[] = {
-        &g_jce_ma_opus_backend_vtable,
-    };
-    cfg.ppCustomBackendVTables = (ma_decoding_backend_vtable **)jce_custom_backends;
-    cfg.customBackendCount     = (ma_uint32)(sizeof(jce_custom_backends)
-                                            / sizeof(jce_custom_backends[0]));
 
     /* Hint the encoding format from magic bytes so miniaudio picks
        the correct built-in decoder (dr_mp3, dr_wav, dr_flac, stb_vorbis).

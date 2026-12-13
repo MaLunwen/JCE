@@ -80,7 +80,20 @@ typedef struct {
 const JceModelNode   *jce_model_get_node(const JceModel *model, uint32_t index);
 
 uint32_t              jce_model_material_count(const JceModel *model);
+bool                  jce_model_has_blended_primitives(const JceModel *model);
 const JcePbrMaterial *jce_model_get_material(const JceModel *model, uint32_t index);
+
+/* Scene color routing for a MeshRenderer model. Reuses the model's material,
+ * geometry and uniform submission for the solid subset or one selected primitive. */
+typedef struct {
+    uint32_t node;
+    uint32_t primitive;
+    bool solid_only;
+} JceModelColorSelection;
+
+void jce_model_draw_color_selection(const JceModel *model, const JceRenderer *renderer,
+    uint16_t view_id, const jce_mat4 *transform, JceModelColorSelection selection,
+    const float *tint);
 
 /* jce_model_morph_anim_count / _track moved to the PUBLIC header, which this
  * one includes: they hand back opaque things, and the scene renderer needs

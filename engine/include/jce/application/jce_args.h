@@ -25,6 +25,13 @@
 
 JCE_EXTERN_C_BEGIN
 
+/* Optional one-shot main-thread receiver for positional host documents in the
+ * next jce_args_stash. Called in argv order with complete borrowed UTF-8 paths
+ * before option snapshot limits apply. -- ends engine option processing.
+ * Register from the application descriptor factory; copy any retained path. */
+typedef void (*JceOpenFileArgFn)(const char *path, void *user);
+JCE_API void JCE_CALL jce_args_on_open_file(JceOpenFileArgFn callback, void *user);
+
 /* Called once by the engine entry point before any subsystem init.
  * Safe to call again — last call wins.  Implementation copies into
  * a fixed-size internal table; overflow argv past the cap is

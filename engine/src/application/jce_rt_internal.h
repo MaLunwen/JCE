@@ -567,6 +567,7 @@ struct JceRuntime {
 	JceScene        *scene;       /* not owned */
 	JcePakArchive   *pak;         /* not owned */
 	JceAudio        *audio;       /* not owned */
+	struct JceSceneRenderer *scene_renderer; /* borrowed, generated GLB service */
 
 	uint32_t      (*audio_load_fn)(void *, JceAudio *, const char *);
 	void            *user_data;
@@ -1053,6 +1054,10 @@ struct JceRuntime {
 	bool             desc_disable_auto_physics;
 	float            desc_max_frame_dt;
 	float            desc_gravity2d[2];  /* resolved 2D gravity (X,Y) */
+    /* Opaque, copied once before on_start; scene changes keep product owner. */
+    JceProjectIdentityStatus project_identity_status;
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY];
+    struct JceHostStore *host_store; /* independent identity-bound borrow */
 };
 
 /* Scene-transition phases (FEATURE 9.4). */

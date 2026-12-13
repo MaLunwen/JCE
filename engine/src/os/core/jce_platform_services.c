@@ -86,6 +86,7 @@ typedef struct {
 struct JcePlatformServices {
     JcePlatformBackend be;     /* copied vtable */
     void              *self;   /* backend state */
+    unsigned           capabilities; /* Private admission, never backend.kind. */
 };
 
 /* ── Small string helper ─────────────────────────────────────────────────── */
@@ -303,14 +304,19 @@ static bool local_save_state(PsvcLocal *L)
 
 /* ── LOCAL: cloud-save slot path ─────────────────────────────────────────── */
 
-static bool local_slot_path(PsvcLocal *L, const char *slot, char *out, int cap)
+static bool save_slot_path(const char *directory, const char *slot, char *out, int cap)
 {
     char safe[PSVC_USER_LEN];
     char file[PSVC_USER_LEN + 8];
     if (!slot || !slot[0]) return false;
     psvc_sanitize(safe, sizeof safe, slot);
     snprintf(file, sizeof file, "%s.bin", safe);
-    return jce_path_join(out, (size_t)cap, L->saves_dir, file);
+    return jce_path_join(out, (size_t)cap, directory, file);
+}
+
+static bool local_slot_path(PsvcLocal *L, const char *slot, char *out, int cap)
+{
+    return L && save_slot_path(L->saves_dir, slot, out, cap);
 }
 
 /* ── LOCAL backend vtable implementation ─────────────────────────────────── */
@@ -524,31 +530,52 @@ static int local_lb_query_top(void *self, const char *board, int cap,
     return n;
 }
 
-static bool local_save_write(void *self, const char *slot, const void *data, uint32_t size)
+static bool save_slot_write(const char *directory, const char *slot, const void *data, uint32_t size)
 {
-    PsvcLocal *L = (PsvcLocal *)self;
     char path[PSVC_PATH_LEN];
-    if (!L || !slot || !slot[0]) return false;
-    if (!local_slot_path(L, slot, path, sizeof path)) return false;
+    if (!directory || !slot || !slot[0] || (size && !data)) return false;
+    if (!save_slot_path(directory, slot, path, sizeof path)) return false;
     return jce_fs_host_write_all_atomic(path, data ? data : "", (uint64_t)size);
 }
 
-static bool local_save_read(void *self, const char *slot, void *out, uint32_t cap, uint32_t *out_size)
+static bool save_slot_read(const char *directory, const char *slot, void *out, uint32_t cap, uint32_t *out_size)
 {
-    PsvcLocal *L = (PsvcLocal *)self;
     char path[PSVC_PATH_LEN];
     void *buf;
-    uint64_t sz = 0;
+    uint64_t sz = 0, read_size = 0, total = 0;
+    bool complete;
     if (out_size) *out_size = 0;
-    if (!L || !slot || !slot[0]) return false;
-    if (!local_slot_path(L, slot, path, sizeof path)) return false;
-    buf = jce_fs_host_read_all(path, &sz);
-    if (!buf) return false;
+    if (!directory || !slot || !slot[0]) return false;
+    if (!save_slot_path(directory, slot, path, sizeof path)) return false;
+    /* Size queries and undersized destinations must never load the payload.
+     * Reject unrepresentable files before narrowing or allocating. */
+    if (!jce_fs_host_get_size(path, &sz) || sz > UINT32_MAX) return false;
     if (out_size) *out_size = (uint32_t)sz;
-    if (!out || cap < (uint32_t)sz) { jce_fs_buffer_free(buf); return false; }
-    if (sz > 0) memcpy(out, buf, (size_t)sz);
+    if (!out || cap < sz) return false;
+
+    /* A file may change after metadata admission. Keep that allocation bound
+     * and validate the opened file's size/read before touching caller bytes. */
+    buf = jce_fs_host_read_capped(path, sz, &read_size, &total);
+    if (!buf) return false;
+    if (out_size) *out_size = total <= UINT32_MAX ? (uint32_t)total : 0;
+    complete = total <= UINT32_MAX && total <= cap && read_size == total;
+    if (complete && total > 0) memcpy(out, buf, (size_t)total);
     jce_fs_buffer_free(buf);
-    return true;
+    return complete;
+}
+
+static bool local_save_write(void *self, const char *slot, const void *data, uint32_t size)
+{
+    PsvcLocal *L = (PsvcLocal *)self;
+    return L && save_slot_write(L->saves_dir, slot, data, size);
+}
+
+static bool local_save_read(void *self, const char *slot, void *out,
+                             uint32_t cap, uint32_t *out_size)
+{
+    PsvcLocal *L = (PsvcLocal *)self;
+    if (out_size) *out_size = 0;
+    return L && save_slot_read(L->saves_dir, slot, out, cap, out_size);
 }
 
 static bool local_save_exists(void *self, const char *slot)
@@ -641,6 +668,43 @@ static const JcePlatformBackend k_local_backend = {
     local_flush
 };
 
+/* Save-only context deliberately excludes services.json and all fixed tables. */
+typedef struct PsvcSaveLocal { char directory[PSVC_PATH_LEN]; } PsvcSaveLocal;
+#define PSVC_CAP_TEXT_SAVES 1u
+static void *saves_create(const char *config)
+{
+    char directory[PSVC_PATH_LEN];
+    PsvcSaveLocal *state;
+    if (!config || !jce_path_normalize_host_absolute(directory, sizeof(directory), config))
+        return NULL;
+    state = (PsvcSaveLocal *)jce_malloc(sizeof(*state));
+    if (!state) return NULL;
+    if (!jce_path_join(state->directory, sizeof(state->directory), directory, "cloudsaves") ||
+        !jce_fs_host_create_directory(directory) ||
+        !jce_fs_host_create_directory(state->directory)) {
+        jce_free(state);
+        return NULL;
+    }
+    return state;
+}
+static bool saves_write(void *self, const char *slot, const void *data, uint32_t size)
+{
+    PsvcSaveLocal *state = (PsvcSaveLocal *)self;
+    return state && save_slot_write(state->directory, slot, data, size);
+}
+static bool saves_read(void *self, const char *slot, void *out, uint32_t cap, uint32_t *out_size)
+{
+    PsvcSaveLocal *state = (PsvcSaveLocal *)self;
+    if (out_size) *out_size = 0;
+    return state && save_slot_read(state->directory, slot, out, cap, out_size);
+}
+static bool saves_flush(void *self) { return self != NULL; } /* No pending tables. */
+static const JcePlatformBackend k_saves_backend = {
+    .kind = JCE_PLATFORM_BACKEND_LOCAL, .name = "local-saves",
+    .create = saves_create, .destroy = local_destroy,
+    .save_write = saves_write, .save_read = saves_read, .flush = saves_flush
+};
+
 /* ── Facade ──────────────────────────────────────────────────────────────── */
 
 JcePlatformServices *jce_platform_init_backend(const JcePlatformBackend *backend,
@@ -650,6 +714,7 @@ JcePlatformServices *jce_platform_init_backend(const JcePlatformBackend *backend
     if (!backend || !backend->create) return NULL;
     svc = (JcePlatformServices *)jce_malloc(sizeof *svc);
     if (!svc) return NULL;
+    svc->capabilities = 0;
     svc->be   = *backend;
     svc->self = backend->create(config);
     if (!svc->self) {
@@ -662,6 +727,13 @@ JcePlatformServices *jce_platform_init_backend(const JcePlatformBackend *backend
 JcePlatformServices *jce_platform_init_local(const char *data_dir)
 {
     return jce_platform_init_backend(&k_local_backend, data_dir);
+}
+
+JcePlatformServices *JCE_CALL jce_platform_init_local_saves(const char *absolute_data_dir)
+{
+    JcePlatformServices *svc = jce_platform_init_backend(&k_saves_backend, absolute_data_dir);
+    if (svc) svc->capabilities = PSVC_CAP_TEXT_SAVES;
+    return svc;
 }
 
 void jce_platform_shutdown(JcePlatformServices *svc)
@@ -756,7 +828,7 @@ int jce_platform_lb_query_top(JcePlatformServices *svc, const char *board, int c
 
 bool jce_platform_save_write(JcePlatformServices *svc, const char *slot, const void *data, uint32_t size)
 {
-    if (!svc || !svc->be.save_write) return false;
+    if (!svc || !svc->be.save_write || (size && !data)) return false;
     return svc->be.save_write(svc->self, slot, data, size);
 }
 
@@ -782,4 +854,106 @@ int jce_platform_save_list(JcePlatformServices *svc, char *out_names, int cap, i
 {
     if (!svc || !svc->be.save_list) return 0;
     return svc->be.save_list(svc->self, out_names, cap, name_stride);
+}
+
+
+/* Text policy wraps the one LOCAL blob authority, not a second store. */
+static PsvcSaveLocal *text_saves_state(JcePlatformServices *svc)
+{
+    return svc && (svc->capabilities & PSVC_CAP_TEXT_SAVES) && svc->self
+        ? (PsvcSaveLocal *)svc->self : NULL;
+}
+static bool text_slot_key(const char *key, size_t size, char out[70])
+{
+    size_t i;
+    if (!key || !size || size > JCE_PLATFORM_TEXT_KEY_MAX_BYTES) return false;
+    for (i=0;i<size;++i) {
+        unsigned char c=(unsigned char)key[i];
+        if (!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_' || c=='-'))
+            return false;
+    }
+    memcpy(out,"text-",5);memcpy(out+5,key,size);out[5+size]='\0';
+    return true;
+}
+static bool text_utf8_valid(const char *text, size_t size)
+{
+    size_t i=0;
+    while (i<size) {
+        unsigned char c=(unsigned char)text[i++], first;
+        size_t count, j;
+        if (!c) return false;
+        if (c<0x80u) continue;
+        if (c>=0xC2u && c<=0xDFu) count=1;
+        else if (c>=0xE0u && c<=0xEFu) count=2;
+        else if (c>=0xF0u && c<=0xF4u) count=3;
+        else return false;
+        if (size-i<count) return false;
+        first=(unsigned char)text[i];
+        if ((c==0xE0u && first<0xA0u) || (c==0xEDu && first>=0xA0u) ||
+            (c==0xF0u && first<0x90u) || (c==0xF4u && first>=0x90u)) return false;
+        for (j=0;j<count;++j) if (((unsigned char)text[i+j]&0xC0u)!=0x80u) return false;
+        i+=count;
+    }
+    return true;
+}
+JcePlatformTextStatus JCE_CALL jce_platform_save_text_read(
+    JcePlatformServices *svc, const char *key, size_t key_size,
+    char **out_text, size_t *out_size)
+{
+    PsvcSaveLocal *state;
+    char slot[70], path[PSVC_PATH_LEN], *text;
+    uint64_t size=0;
+    uint32_t actual=0;
+    JceFsPresence presence;
+    if (out_text) *out_text=NULL;
+    if (out_size) *out_size=0;
+    if (!out_text || !out_size || !text_slot_key(key,key_size,slot))
+        return JCE_PLATFORM_TEXT_INVALID_ARGUMENT;
+    state=text_saves_state(svc);
+    if (!state) return JCE_PLATFORM_TEXT_UNAVAILABLE;
+    if (!save_slot_path(state->directory,slot,path,sizeof(path)))
+        return JCE_PLATFORM_TEXT_INVALID_ARGUMENT;
+    presence=jce_fs_probe_read(path);
+    if (presence==JCE_FS_PRESENCE_ABSENT) return JCE_PLATFORM_TEXT_NOT_FOUND;
+    if (presence!=JCE_FS_PRESENCE_PRESENT || !jce_fs_host_get_size(path,&size))
+        return JCE_PLATFORM_TEXT_IO_ERROR;
+    if (size>JCE_PLATFORM_TEXT_MAX_BYTES) return JCE_PLATFORM_TEXT_TOO_LARGE;
+    text=(char *)jce_malloc((size_t)size+1u);
+    if (!text) return JCE_PLATFORM_TEXT_NO_MEMORY;
+    if (!jce_platform_save_read(svc,slot,text,(uint32_t)size,&actual) || actual>size) {
+        jce_free(text);
+        return JCE_PLATFORM_TEXT_IO_ERROR;
+    }
+    if (!text_utf8_valid(text,actual)) {
+        jce_free(text);
+        return JCE_PLATFORM_TEXT_INVALID_TEXT;
+    }
+    text[actual]='\0';*out_text=text;*out_size=actual;
+    return JCE_PLATFORM_TEXT_OK;
+}
+JcePlatformTextStatus JCE_CALL jce_platform_save_text_write(
+    JcePlatformServices *svc, const char *key, size_t key_size,
+    const char *text, size_t text_size, JcePlatformTextWriteMode mode)
+{
+    PsvcSaveLocal *state;
+    char slot[70], path[PSVC_PATH_LEN];
+    JceFsPresence presence;
+    if (!text_slot_key(key,key_size,slot) || (text_size && !text) ||
+        (mode!=JCE_PLATFORM_TEXT_CREATE_NEW && mode!=JCE_PLATFORM_TEXT_REPLACE))
+        return JCE_PLATFORM_TEXT_INVALID_ARGUMENT;
+    state=text_saves_state(svc);
+    if (!state) return JCE_PLATFORM_TEXT_UNAVAILABLE;
+    if (text_size>JCE_PLATFORM_TEXT_MAX_BYTES) return JCE_PLATFORM_TEXT_TOO_LARGE;
+    if (!text_utf8_valid(text,text_size)) return JCE_PLATFORM_TEXT_INVALID_TEXT;
+    if (!save_slot_path(state->directory,slot,path,sizeof(path)))
+        return JCE_PLATFORM_TEXT_INVALID_ARGUMENT;
+    if (mode==JCE_PLATFORM_TEXT_CREATE_NEW) {
+        presence=jce_fs_probe_read(path);
+        if (presence==JCE_FS_PRESENCE_PRESENT) return JCE_PLATFORM_TEXT_EXISTS;
+        if (presence!=JCE_FS_PRESENCE_ABSENT) return JCE_PLATFORM_TEXT_IO_ERROR;
+        return jce_fs_host_write_new(path,text?text:"",text_size)
+            ? JCE_PLATFORM_TEXT_OK : JCE_PLATFORM_TEXT_IO_ERROR;
+    }
+    return jce_platform_save_write(svc,slot,text?text:"",(uint32_t)text_size)
+        ? JCE_PLATFORM_TEXT_OK : JCE_PLATFORM_TEXT_IO_ERROR;
 }

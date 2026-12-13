@@ -228,6 +228,105 @@ class NativeUnicodeControls(unittest.TestCase):
         self.run_tool("jce_cook", "--convert-model", broken, "--out", rejected, success=False)
         self.assertFalse(rejected.exists())
 
+    def test_glb_conversion_preserves_static_channels(self):
+        directory = self.root/"模型 UV"
+        directory.mkdir()
+        positions = ((0, 0, 0), (1, 0, 0), (0, 1, 0))
+        uvs = ((.125, .25), (.875, .25), (.125, .875))
+        vertices = b"".join(struct.pack("<3f", *p) for p in positions)
+        coordinates = b"".join(struct.pack("<2f", *uv) for uv in uvs)
+        secondary = ((.25, .75), (.75, .625), (.375, .5))
+        tertiary = ((.625, .875), (.375, .125), (.125, .375))
+        colors = ((.25, .5, .75, 1), (1, .75, .5, .25), (.125, 0, .875, .75))
+        optional_channels = (("TEXCOORD_1", secondary, 2), ("TEXCOORD_2", tertiary, 2),
+                             ("COLOR_0", colors, 4))
+
+        def chunk(kind, payload):
+            return struct.pack(">I", len(payload)) + kind + payload + struct.pack(
+                ">I", zlib.crc32(kind + payload) & 0xffffffff)
+
+        # Two contrasting rows make V orientation meaningful.
+        png = (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 2, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0\0\0\0\xff"))
+            + chunk(b"IEND", b""))
+
+        def write_source(path, textured, extended):
+            material = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+            views = [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(vertices)},
+                {"buffer": 0, "byteOffset": len(vertices), "byteLength": len(coordinates)},
+            ]
+            primitive = {"attributes": {"POSITION": 0, "TEXCOORD_0": 1}}
+            binary = vertices + coordinates
+            document = {
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [primitive]}],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "type": "VEC3",
+                     "count": 3, "min": [0, 0, 0], "max": [1, 1, 0]},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC2", "count": 3},
+                ],
+                "bufferViews": views,
+            }
+            if extended:
+                for name, values, components in optional_channels:
+                    packed = b"".join(struct.pack(f"<{components}f", *value) for value in values)
+                    primitive["attributes"][name] = len(document["accessors"])
+                    document["accessors"].append({"bufferView": len(views), "componentType": 5126,
+                                                  "type": f"VEC{components}", "count": 3})
+                    views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(packed)})
+                    binary += packed
+            if textured:
+                primitive["material"] = 0
+                image_view = len(views)
+                views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(png)})
+                document.update(materials=[material], textures=[{"source": 0}],
+                                images=[{"bufferView": image_view, "mimeType": "image/png"}])
+                binary += png
+            document["buffers"] = [{"byteLength": len(binary)}]
+            encoded = json.dumps(document, separators=(",", ":")).encode("utf-8")
+            encoded += b" " * (-len(encoded) % 4)
+            binary += b"\0" * (-len(binary) % 4)
+            path.write_bytes(struct.pack("<4sII", b"glTF", 2, 28 + len(encoded) + len(binary))
+                + struct.pack("<I4s", len(encoded), b"JSON") + encoded
+                + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+        cases = (("内嵌纹理", True, True), ("扩展布局", False, True), ("普通网格", False, False))
+        for label, textured, extended in cases:
+            with self.subTest(textured=textured, extended=extended):
+                source, output = directory/(label+".glb"), directory/(label+" 输出.glb")
+                write_source(source, textured, extended)
+                self.run_tool("jce_cook", "--convert-model", source, "--out", output)
+                data = output.read_bytes()
+                length, kind = struct.unpack_from("<I4s", data, 12)
+                self.assertEqual(kind, b"JSON")
+                document = json.loads(data[20:20+length])
+                self.assertEqual(bool(document.get("images")), textured)
+                primitive = document["meshes"][0]["primitives"][0]
+
+                def read(name, components):
+                    accessor = document["accessors"][primitive["attributes"][name]]
+                    view = document["bufferViews"][accessor["bufferView"]]
+                    offset = 28 + length + view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+                    stride = view.get("byteStride", components * 4)
+                    return [struct.unpack_from("<%df" % components, data, offset + i * stride)
+                            for i in range(accessor["count"])]
+
+                actual_positions = read("POSITION", 3)
+                self.assertEqual(dict(zip(actual_positions, read("TEXCOORD_0", 2))),
+                                 dict(zip(positions, uvs)))
+                for name, values, components in optional_channels:
+                    if extended:
+                        self.assertIn(name, primitive["attributes"])
+                        self.assertEqual(dict(zip(actual_positions, read(name, components))),
+                                         dict(zip(positions, values)))
+                    else:
+                        self.assertNotIn(name, primitive["attributes"])
+
     def test_binary_architectures_and_asm(self):
         directory = self.root/"二进制 Ω"
         directory.mkdir()

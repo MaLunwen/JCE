@@ -528,7 +528,7 @@ void draw_comp_ragdoll(JceRagdollComponent *r)
                      &r->joint_limit_scale, 0.01f, -1.0f, 4.0f, "%.2f");
     insp_track_edit();
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", jce_editor_i18n_id(
+        ImGui::SetTooltip("%s", jce_editor_i18n_text(
             "inspector.ragdoll.jointLimitHint",
             "Scales each bone's angular limit, taken from its humanoid role. "
             "0 = the engine default (1.0); below 1 is stiffer, above 1 looser. "

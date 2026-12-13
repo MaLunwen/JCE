@@ -37,6 +37,7 @@ JCE_SASSERT((int)JCE_ATTRIB_TYPE_UINT8 == (int)BGFX_ATTRIB_TYPE_UINT8);
 
 JCE_SASSERT((uint64_t)JCE_STATE_WRITE_RGB == (uint64_t)BGFX_STATE_WRITE_RGB);
 JCE_SASSERT((uint64_t)JCE_STATE_WRITE_A   == (uint64_t)BGFX_STATE_WRITE_A);
+JCE_SASSERT((uint64_t)JCE_STATE_CULL_CW   == (uint64_t)BGFX_STATE_CULL_CW);
 JCE_SASSERT((uint64_t)JCE_STATE_MSAA      == (uint64_t)BGFX_STATE_MSAA);
 JCE_SASSERT((uint64_t)JCE_STATE_DEPTH_TEST_LESS   == (uint64_t)BGFX_STATE_DEPTH_TEST_LESS);
 JCE_SASSERT((uint64_t)JCE_STATE_DEPTH_TEST_LEQUAL == (uint64_t)BGFX_STATE_DEPTH_TEST_LEQUAL);
@@ -107,6 +108,20 @@ void jce_set_transient_index_buffer(const JceTransientIndexBuffer *tib,
 {
     bgfx_set_transient_index_buffer((const bgfx_transient_index_buffer_t *)tib,
                                     first_index, num_indices);
+}
+
+uint8_t *jce_bind_transient_instance_data(uint32_t count, uint16_t stride)
+{
+    const bgfx_caps_t *caps = bgfx_get_caps();
+    if (!count || !stride || stride % 16u || !caps ||
+        !(caps->supported & BGFX_CAPS_INSTANCING) ||
+        count > UINT32_MAX / stride ||
+        bgfx_get_avail_instance_data_buffer(count, stride) != count)
+        return NULL;
+    bgfx_instance_data_buffer_t buffer;
+    bgfx_alloc_instance_data_buffer(&buffer, count, stride);
+    bgfx_set_instance_data_buffer(&buffer, 0, count);
+    return buffer.data;
 }
 
 /* ── Uniform / texture / program lifetime ───────────────────────── */

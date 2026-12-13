@@ -94,7 +94,7 @@ class BuildDriverTests(unittest.TestCase):
 
     def dist_tool_port(self, command, **kwargs):
         """Compiler-free outputs: tests consumption, never claims real archive bytes."""
-        if '--cook-assets' in command:
+        if '--scene' in command:
             output = Path(command[command.index('--out') + 1])
             output.mkdir(parents=True, exist_ok=True)
             startup = 'scenes/start.scene.json'
@@ -719,6 +719,61 @@ class BuildDriverTests(unittest.TestCase):
                 self.assertEqual(env.get("CMAKE_BUILD_PARALLEL_LEVEL"), raw)
                 self.assertEqual(driver.build_jobs(env), expected)
 
+    def test_web_conan_install_honors_explicit_output_folder(self):
+        driver = self.driver("jce_web_conan_output_owner")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output_dir = root / "build/web/wasm/conan/platform"
+            em = {
+                "cc": str(root / "emcc.bat"),
+                "cxx": str(root / "em++.bat"),
+                "toolchain": str(root / "Emscripten.cmake"),
+            }
+            target = {"host": "windows", "profile": "wasm",
+                      "arch": "wasm32", "emscripten": True}
+            with patch.object(driver, "ROOT", root), \
+                    patch.object(driver, "DRY_RUN", True), \
+                    patch.object(driver, "emscripten_paths", return_value=em), \
+                    patch.object(driver, "web_toolchain_conan_args",
+                                 return_value=["-pr:h", "fixture-wasm"]), \
+                    patch.object(driver, "toolchain_path",
+                                 side_effect=AssertionError("default SDK path used")), \
+                    patch.object(driver, "graphics_api_tier", return_value="stable"), \
+                    patch.object(driver, "sync_conan_hooks"), \
+                    patch.object(driver, "export_conan_recipes"), \
+                    patch.object(driver, "stamp_graphics_tier"), \
+                    patch.object(driver, "host_build_profile", return_value="windows-x64"), \
+                    patch.object(driver, "bgfx_graphics_conan_args", return_value=[]), \
+                    patch.object(driver, "system_package_conan_args", return_value=[]), \
+                    patch.object(driver, "conan_jobs_args", return_value=[]), \
+                    patch.object(driver, "run") as run:
+                tc = driver.conan_install(
+                    target, "Release", {}, output_dir=output_dir
+                )
+
+            expected_tc = (
+                output_dir / "build/Release/generators/conan_toolchain.cmake"
+            )
+            self.assertEqual(tc, expected_tc)
+            command = run.call_args.args[0]
+            self.assertIn(str(output_dir), command)
+            self.assertIn("--output-folder", command)
+            self.assertNotIn(str(driver.conan_dir(target)), command)
+
+    def test_web_conan_command_routes_to_platform_owner(self):
+        driver = self.driver("jce_web_conan_command_owner")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            expected = root / "build/web/wasm/conan/platform"
+            tc = expected / "build/Release/generators/conan_toolchain.cmake"
+            with patch.object(driver, "ROOT", root), \
+                    patch.object(driver, "HOST", "windows"), \
+                    patch.object(driver, "conan_install", return_value=tc) as install:
+                driver.cmd_web_conan(SimpleNamespace())
+            args = install.call_args
+            self.assertEqual(args.args[0]["profile"], "wasm")
+            self.assertEqual(args.kwargs["output_dir"], expected)
+
     def test_failed_conan_refresh_cannot_leave_a_success_stamp(self):
         driver = self.driver("jce_conan_failed_fingerprint_test")
         with tempfile.TemporaryDirectory() as tmp:
@@ -778,7 +833,7 @@ class BuildDriverTests(unittest.TestCase):
             driver._stage_runtime_boot_settings(project, cooked, boot)
             self.assertFalse(output.exists())
 
-    def test_runtime_boot_settings_sync_authored_pipeline_before_prebuilt_pack(self):
+    def test_runtime_boot_settings_snapshot_authored_pipeline_without_cache_writes(self):
         driver = self.driver("jce_boot_authored_pipeline")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -791,50 +846,128 @@ class BuildDriverTests(unittest.TestCase):
             canonical.write_bytes(b'{"post_quality":"low"}\n')
             user = cooked / "user-data.bin"
             user.write_bytes(b"preserve independent cooked data")
+            output = boot / "settings/render_pipeline.rp.json"
+            original = canonical.read_bytes(), canonical.stat().st_mtime_ns
             driver._stage_runtime_boot_settings(project, cooked, boot)
-            self.assertEqual(canonical.read_bytes(), source.read_bytes())
-            self.assertFalse((boot / "settings/render_pipeline.rp.json").exists())
-            original_mtime = canonical.stat().st_mtime_ns
-            os.utime(canonical, ns=(original_mtime - 1000000000, original_mtime - 1000000000))
-            pinned_mtime = canonical.stat().st_mtime_ns
-            driver._stage_runtime_boot_settings(project, cooked, boot)
-            self.assertEqual(canonical.stat().st_mtime_ns, pinned_mtime)
+            self.assertEqual(output.read_bytes(), source.read_bytes())
             source.write_bytes(b'{"post_quality":"high","custom":9}\n')
             driver._stage_runtime_boot_settings(project, cooked, boot)
-            self.assertEqual(canonical.read_bytes(), source.read_bytes())
+            self.assertEqual(output.read_bytes(), source.read_bytes())
             source.unlink()
-            preserved = canonical.read_bytes()
             driver._stage_runtime_boot_settings(project, cooked, boot)
-            self.assertEqual(canonical.read_bytes(), preserved)
+            self.assertFalse(output.exists())
+            self.assertEqual((canonical.read_bytes(), canonical.stat().st_mtime_ns), original)
             self.assertEqual(user.read_bytes(), b"preserve independent cooked data")
 
-    def test_dist_pipeline_stage_reaches_both_actual_pack_commands(self):
-        driver = self.driver("jce_dist_pipeline_stage_order")
-        with tempfile.TemporaryDirectory() as temporary:
+    def test_runtime_boot_pipeline_uses_canonical_source_without_rewriting_prepared(self):
+        driver = self.driver("jce_boot_canonical_pipeline")
+        workspace = ROOT / "build/tests/runtime-boot-source"
+        workspace.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=workspace) as temporary:
+            project = Path(temporary)
+            resources, cooked, boot = project / "authored-assets", project / "_cooked", project / "boot"
+            source = resources / "settings/render_pipeline.rp.json"
+            stale = cooked / "settings/render_pipeline.rp.json"
+            source.parent.mkdir(parents=True)
+            stale.parent.mkdir(parents=True)
+            source.write_bytes(b'{"render_scale":1.0,"enable_csm":true}\n')
+            stale.write_bytes(b'{"render_scale":0.5,"enable_csm":false}\n')
+            old = stale.read_bytes()
+            selected = driver._stage_runtime_boot_settings(project, cooked, boot, resources)
+            self.assertEqual(selected, source)
+            self.assertEqual(stale.read_bytes(), old)
+            self.assertEqual((boot / "settings/render_pipeline.rp.json").read_bytes(), source.read_bytes())
+            authored = project / "Settings/RenderPipeline.rp.json"
+            authored.parent.mkdir(); authored.write_bytes(b'{"enable_csm":false}\n')
+            self.assertEqual(driver._stage_runtime_boot_settings(project, cooked, boot, resources), authored)
+            self.assertEqual((boot / "settings/render_pipeline.rp.json").read_bytes(), authored.read_bytes())
+            self.assertEqual(stale.read_bytes(), old)
+
+    def test_runtime_boot_pipeline_only_prepared_and_missing_policy_are_explicit(self):
+        driver = self.driver("jce_boot_pipeline_fallback")
+        workspace = ROOT / "build/tests/runtime-boot-source"
+        workspace.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=workspace) as temporary:
+            project = Path(temporary)
+            resources, cooked, boot = project / "assets", project / "_cooked", project / "boot"
+            self.assertIsNone(driver._stage_runtime_boot_settings(project, cooked, boot, resources))
+            stale = cooked / "settings/render_pipeline.rp.json"
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b'{"post_quality":"mid"}\n')
+            self.assertIsNone(driver._stage_runtime_boot_settings(project, cooked, boot, resources))
+            self.assertFalse((boot / "settings/render_pipeline.rp.json").exists())
+            self.assertEqual(stale.read_bytes(), b'{"post_quality":"mid"}\n')
+
+    def test_bad_canonical_pipeline_never_falls_back_or_mutates_prepared(self):
+        driver = self.driver("jce_boot_invalid_canonical_pipeline")
+        workspace = ROOT / "build/tests/runtime-boot-source"
+        workspace.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=workspace) as temporary:
+            project = Path(temporary)
+            resources, cooked, boot = project / "assets", project / "_cooked", project / "boot"
+            source = resources / "settings/render_pipeline.rp.json"
+            stale = cooked / "settings/render_pipeline.rp.json"
+            source.parent.mkdir(parents=True)
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b'{"post_quality":"low"}\n')
+            for invalid in (b'{', b'[]', b'null', b'\xff'):
+                with self.subTest(invalid=invalid), contextlib.redirect_stderr(io.StringIO()):
+                    source.write_bytes(invalid)
+                    with self.assertRaises(SystemExit):
+                        driver._stage_runtime_boot_settings(project, cooked, boot, resources)
+                    self.assertEqual(stale.read_bytes(), b'{"post_quality":"low"}\n')
+                    self.assertFalse(boot.exists())
+            source.unlink()
+            source.mkdir()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                driver._stage_runtime_boot_settings(project, cooked, boot, resources)
+
+    def test_canonical_pipeline_survives_both_selected_pack_stages(self):
+        driver = self.driver("jce_selected_pipeline_source_order")
+        workspace = ROOT / "build/tests/runtime-boot-source"
+        workspace.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=workspace) as temporary:
             root = Path(temporary)
             project, manifest, tools = self.dist_fixture(root)
-            source = project / "Settings/RenderPipeline.rp.json"
             canonical = project / "resources/_cooked/settings/render_pipeline.rp.json"
-            source.parent.mkdir(parents=True)
             canonical.parent.mkdir(parents=True)
-            source.write_bytes(b'{"post_quality":"mid"}\n')
-            for web in (True, False):
-                canonical.write_bytes(b'{"post_quality":"low"}\n')
-                commands = []
-                def observed_tool(command, **kwargs):
-                    self.assertEqual(canonical.read_bytes(), source.read_bytes())
-                    commands.append(command)
-                    self.dist_tool_port(command, **kwargs)
-                    if '--selected-archive' in command:
-                        policy = project / "build/jce_generated/runtime_boot/settings/render_pipeline.rp.json"
-                        self.assertEqual(policy.read_bytes(), source.read_bytes())
-                        self.assertNotIn(str(project/'resources/_cooked'), command)
-                with patch.object(driver, "_project_pak_key", return_value=bytes(32)), \
-                        patch.object(driver, "_write_pak_key_shares_c"), \
-                        patch.object(driver, "run", side_effect=observed_tool):
-                    driver._dist_prebuilt_assets(project, {"emscripten":web,"arch":"x64","host":"windows"},
-                        project / "build", manifest, {}, root / "sdk", sdk_tools=tools)
-                self.assertEqual(len(commands), 2)
+            old = b'{"post_quality":"low","render_scale":0.5}\n'
+            locations = ("Settings/RenderPipeline.rp.json", "resources/settings/render_pipeline.rp.json")
+            for variant in ("release", "dist"):
+                for web, location in ((w, p) for w in (False, True) for p in locations):
+                    with self.subTest(variant=variant, web=web, location=location):
+                        source = project / location
+                        for previous in locations:
+                            (project / previous).unlink(missing_ok=True)
+                        source.parent.mkdir(parents=True, exist_ok=True)
+                        source.write_bytes(b'{"post_quality":"high","render_scale":1.0}\n')
+                        canonical.write_bytes(old)
+                        commands = []
+                        def observed_tool(command, **kwargs):
+                            self.assertEqual(canonical.read_bytes(), old)
+                            commands.append(command)
+                            if "--scene" in command:
+                                self.assertEqual(command[command.index("--project") + 1], str(project))
+                            self.dist_tool_port(command, **kwargs)
+                            if "--scene" in command:
+                                output = Path(command[command.index("--out") + 1])
+                                row = dict(path="settings/render_pipeline.rp.json", address="settings/render_pipeline.rp.json",
+                                    asset_id="0000000000000003", content_id="0000000000000301",
+                                    size=len(source.read_bytes()), dependencies=[], type="render_pipeline", representation="json")
+                                for name in ("admission.jbundle.json", "bundle_graph.json"):
+                                    path = output / name; document = json.loads(path.read_text())
+                                    document["assets"].append(row); path.write_text(json.dumps(document))
+                                source.write_bytes(b'{"post_quality":"low","render_scale":0.25}\n')
+                            if "--selected-archive" in command:
+                                policy = project / "build/jce_generated/runtime_boot/settings/render_pipeline.rp.json"
+                                self.assertFalse(policy.exists(), "loose admission's selected RP must not be restaged from host/cooked")
+                        with patch.object(driver, "_project_pak_key", return_value=bytes(32)), \
+                                patch.object(driver, "_write_pak_key_shares_c"), \
+                                patch.object(driver, "run", side_effect=observed_tool):
+                            driver._dist_prebuilt_assets(project, {"emscripten":web,"arch":"x64","host":"windows"},
+                                project / "build", manifest, {}, root / "sdk", sdk_tools=tools,
+                                variant=variant)
+                        self.assertEqual(len(commands), 2)
 
     def test_tests_can_configure_debug_and_repeat_selected_ctest_without_cooker(self):
         driver = self.driver("jce_fresh_test_driver_test")
@@ -1728,6 +1861,191 @@ class ConanMsvcControls(unittest.TestCase):
         self.paths = {key: Path(str(value).replace("selected VS", "selected $VS"))
                       for key, value in self.paths.items()}
         with self.assertRaisesRegex(ValueError, "cannot be represented"): self.invoke()
+
+
+class AppAssetClosureTests(unittest.TestCase):
+    """Real driver/graph ownership with counted tools; no native pack or compiler."""
+    driver = BuildDriverTests.driver
+    dist_fixture = BuildDriverTests.dist_fixture
+    dist_tool_port = BuildDriverTests.dist_tool_port
+
+    def setUp(self):
+        workspace = (ROOT / "build/tests/app-asset-closure").resolve()
+        if not workspace.is_relative_to(ROOT.resolve()):
+            raise ValueError("fixture workspace escaped the repository")
+        workspace.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=workspace, prefix="case-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.subject = self.driver("jce_asset_closure_" + self._testMethodName)
+        self.project, self.manifest, self.tools = self.dist_fixture(self.root)
+        self.sdk = self.root / "sdk"
+        config = self.sdk / "lib/cmake/JCE/JCEConfig.cmake"
+        config.parent.mkdir(parents=True)
+        config.write_text("fixture", encoding="ascii")
+        self.target = dict(host="windows", arch="x64", eng_arch="x64",
+                           key="windows-x64", cross=False)
+        self.args = SimpleNamespace(project=str(self.project), arch="x64", variant="release",
+            delivery_profile="embedded", sdk=self.sdk, target="App", exe="App.exe",
+            registry_proof=None, configure_only=True, clean=False, asset_closure=True)
+        self.commands = []
+
+    def invoke(self, *, changed_proof=False, tool_port=None):
+        driver = self.subject
+        delivery = driver._delivery_module()
+        def tool(command, **kwargs):
+            self.commands.append(command)
+            if command[0] == "cmake":
+                return
+            (tool_port or self.dist_tool_port)(command, **kwargs)
+            if changed_proof and "--selected-archive" in command:
+                Path(command[command.index("--selected-archive") + 1]).write_bytes(b"changed")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(driver.sys.modules, {driver.__name__: driver}))
+            for name, value in (("HOST", "windows"), ("_delivery_module", Mock(return_value=delivery)),
+                                ("resolve_target", Mock(return_value=self.target)),
+                                ("resolve_sdk", Mock(return_value=self.sdk)),
+                                ("read_manifest", Mock(return_value=self.manifest)),
+                                ("_confirmed_app_sdk_tools", Mock(return_value=self.tools)),
+                                ("msvc_env", Mock(return_value={"CMAKE_BUILD_PARALLEL_LEVEL": "2"})),
+                                ("run", Mock(side_effect=tool)),
+                                ("_project_pak_key", Mock(return_value=bytes(32))),
+                                ("_write_pak_key_shares_c", Mock())):
+                stack.enter_context(patch.object(driver, name, value))
+            stack.enter_context(patch.object(delivery, "admit_project", return_value=[]))
+            stack.enter_context(patch.object(delivery, "require_embedded_sdk"))
+            driver.cmd_app.__wrapped__(self.args)
+
+    def receipt(self):
+        return json.loads((self.subject._app_build_dir(self.project, self.target, self.args.variant) /
+                           "jce_generated/project_assets.receipt.json").read_text(encoding="utf-8"))
+
+    def test_parser_flag_is_explicit_and_not_an_editor_build_flag(self):
+        parser = self.subject.build_parser()
+        self.assertTrue(parser.parse_args(["app", str(self.project), "--asset-closure"]).asset_closure)
+        self.assertFalse(parser.parse_args(["app", str(self.project)]).asset_closure)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["build-project", str(self.project), "--asset-closure"])
+
+    def test_invalid_requests_refuse_before_sdk_probes_and_cache_ownership(self):
+        driver = self.subject
+        cases = [("debug", "embedded", dict(self.target)),
+                 ("release", "authoring", dict(self.target)),
+                 ("release", "embedded", dict(self.target, cross=True)),
+                 ("release", "embedded", dict(self.target, emscripten=True)),
+                 ("release", "embedded", dict(self.target, host="foreign"))]
+        for variant, profile, target in cases:
+            self.args.variant, self.args.delivery_profile = variant, profile
+            with self.subTest(variant=variant, profile=profile, target=target), \
+                    patch.object(driver, "HOST", "windows"), \
+                    patch.object(driver, "resolve_target", return_value=target), \
+                    patch.object(driver, "resolve_sdk") as sdk, \
+                    patch.object(driver, "_sdk_host_tools") as probes, \
+                    patch.object(driver, "_cache_scope") as lease, \
+                    patch.object(driver, "run") as run, \
+                    self.assertRaises(SystemExit):
+                driver.cmd_app(self.args)
+            sdk.assert_not_called(); probes.assert_not_called()
+            lease.assert_not_called(); run.assert_not_called()
+        self.assertFalse((self.project / "build").exists())
+
+    def test_release_selects_authored_graph_in_the_existing_cache(self):
+        self.invoke()
+        resolver, packer, configure = self.commands
+        self.assertIn("--scene", resolver); self.assertNotIn("--cook-assets", resolver)
+        self.assertIn("--project", resolver)
+        self.assertEqual(resolver[resolver.index("--project") + 1], str(self.project))
+        self.assertIn("--selected-archive", packer); self.assertIn("--encrypt-key-file", packer)
+        self.assertNotIn(str(self.project / "resources/_cooked"), packer)
+        build = self.project / "build/desktop/windows-x64/release"
+        self.assertEqual(configure[configure.index("-B") + 1], str(build))
+        self.assertIn("-DJCE_BUILD_VARIANT=release", configure)
+        self.assertIn(f"-DJCE_PROJECT_PREBUILT_ASSETS_OBJ={build / 'jce_generated/project_assets.obj'}", configure)
+        self.assertIn(f"-DJCE_PROJECT_PREBUILT_PAK_KEY_C={build / 'jce_generated/jce_pak_key.c'}", configure)
+        self.assertIn("-DJCE_PROJECT_STAGE_LOOSE_ASSETS=OFF", configure)
+        receipt = self.receipt()
+        self.assertEqual(receipt["schema"], "jce.app.asset-receipt.v1")
+        self.assertEqual(receipt["variant"], "release")
+        self.assertFalse(receipt["cook_assets"])
+        self.assertEqual(receipt["project_assets"], "selected-authored-graph")
+        self.assertEqual(receipt["selected_count"], 2)
+        self.assertEqual(receipt["runtime_parity"], "NOT VERIFIED")
+        self.assertEqual((self.project / "resources/_cooked/unused.bin").read_bytes(),
+                         b"must not be implicitly packed")
+
+    def test_omitted_release_flag_keeps_the_existing_sdk_pack_path(self):
+        self.args.asset_closure = False
+        with patch.object(self.subject, "_dist_prebuilt_assets") as selected:
+            self.invoke()
+        selected.assert_not_called()
+        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(self.commands[0][0], "cmake")
+        self.assertFalse((self.project / "build/desktop/windows-x64/release/jce_generated").exists())
+
+    def test_dist_keeps_cooking_and_its_existing_receipt(self):
+        self.args.variant, self.args.asset_closure = "dist", False
+        self.invoke()
+        self.assertIn("--cook-assets", self.commands[0])
+        receipt = self.receipt()
+        self.assertEqual(receipt["schema"], "jce.dist.asset-receipt.v1")
+        self.assertEqual(receipt["project_assets"], "selected-cooked-graph")
+        self.assertNotIn("variant", receipt)
+        self.assertNotIn("cook_assets", receipt)
+
+    def test_changed_release_graph_refuses_before_cmake(self):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+            self.invoke(changed_proof=True)
+        self.assertIn("selected content proof changed during packing", errors.getvalue())
+        self.assertEqual(len(self.commands), 2)
+        self.assertFalse(any(command[0] == "cmake" for command in self.commands))
+        self.assertFalse((self.project / "build/desktop/windows-x64/release/jce_generated/project_assets.receipt.json").exists())
+
+    def test_unknown_variant_refuses_before_tools_or_output(self):
+        with patch.object(self.subject, "_sdk_host_tools") as probes, \
+                self.assertRaises(SystemExit):
+            self.subject._dist_prebuilt_assets(self.project, self.target,
+                self.project / "build", self.manifest, {}, self.sdk, variant="debug")
+        probes.assert_not_called()
+        self.assertFalse((self.project / "build").exists())
+
+    def test_declared_bundle_policy_conflict_reaches_pak_and_stops_before_cmake(self):
+        # Counted native-tool boundary; these are typed ports, not real JPAKs.
+        output = self.root / "declared"
+        self.dist_tool_port(["graph", "--scene", "fixture", "--out", str(output)])
+        archive = output / "admission.jbundle"
+        sidecar = Path(str(archive) + ".json")
+        metadata = json.loads(sidecar.read_text())
+        metadata["assets"].append(dict(path="settings/render_pipeline.rp.json",
+            asset_id="0000000000000003", content_id="0000000000000301", size=21,
+            dependencies=[], type="render_pipeline", representation="json"))
+        sidecar.write_text(json.dumps(metadata))
+        self.args._bundle_admission = dict(startup_scene=self.manifest["startup_scene"],
+            source_project_identity={"status":"absent","id":None},
+            project_identity={"status":"absent","id":None},
+            use_loose_scene=False, bundles=[dict(path=str(archive), size=archive.stat().st_size,
+                content_id=metadata["content_hash"], assets=metadata["assets"],
+                sha256=self.subject._sha256(archive), sidecar_sha256=self.subject._sha256(sidecar),
+                sidecar_verified=True, sidecar_compatible=True,
+                inspection_path=str(sidecar), inspection_sha256=self.subject._sha256(sidecar))])
+        authored = self.project / "Settings/RenderPipeline.rp.json"
+        canonical = self.project / "resources/settings/render_pipeline.rp.json"
+        for path, data in ((authored, b'{"enable_csm":true}\n'),
+                           (canonical, b'{"enable_csm":false}\n')):
+            path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(data)
+        def refusing_pak(command, **kwargs):
+            self.assertIn("--selected-archive", command)
+            boot = self.subject._app_build_dir(self.project, self.target, "release") / "jce_generated/runtime_boot"
+            self.assertEqual((boot / "settings/render_pipeline.rp.json").read_bytes(), authored.read_bytes())
+            raise self.subject.subprocess.CalledProcessError(1, command,
+                output="logical address conflict: settings/render_pipeline.rp.json")
+        with self.assertRaises(self.subject.subprocess.CalledProcessError) as failure:
+            self.invoke(tool_port=refusing_pak)
+        self.assertIn("logical address conflict", failure.exception.output)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(any(command[0] == "cmake" for command in self.commands))
+        self.assertFalse((self.subject._app_build_dir(self.project, self.target, "release") /
+                          "jce_generated/project_assets.receipt.json").exists())
 
 
 if __name__ == "__main__":

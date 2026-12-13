@@ -933,18 +933,29 @@ void draw_brush_section()
 
     if (ImGui::CollapsingHeader(jce_editor_i18n("terrain.brush.header"), ImGuiTreeNodeFlags_DefaultOpen)) {
         int tool = (int)s.tool;
-        if (ImGui::Combo(jce_editor_i18n("terrain.brush.tool"), &tool, "Sculpt\0Splat\0Holes\0\0")) {
+        static const char *const tools[] = {
+            "workspace.sculpting",
+            "terrain.brush.splat",
+            "terrain.brush.holes"
+        };
+        if (ImGui::Combo(jce_editor_i18n("terrain.brush.tool"), &tool, jce_editor_i18n_combo(tools, IM_ARRAYSIZE(tools)))) {
             s.tool = (ToolMode)tool;
             jce_editor_ui_state_save_int("brush.terrain.tool", tool);
         }
         if (s.tool == ToolMode::Sculpt) {
+            static const char *const modes[] = {
+                "terrain.brush.raise",
+                "terrain.brush.lower",
+                "terrain.brush.smooth",
+                "terrain.brush.flatten"
+            };
             if (ImGui::Combo(jce_editor_i18n("terrain.brush.mode"), &s.sculpt_mode,
-                             "Raise\0Lower\0Smooth\0Flatten\0\0"))
+                             jce_editor_i18n_combo(modes, IM_ARRAYSIZE(modes))))
                 jce_editor_ui_state_save_int("brush.terrain.sculpt_mode",
                                              s.sculpt_mode);
         } else if (s.tool == ToolMode::Splat) {
             if (ImGui::Combo(jce_editor_i18n("terrain.brush.layer"), &s.splat_layer,
-                             "Layer 0\0Layer 1\0Layer 2\0Layer 3\0\0"))
+                             "0\0" "1\0" "2\0" "3\0"))
                 jce_editor_ui_state_save_int("brush.terrain.layer", s.splat_layer);
         } else {
             if (ImGui::Checkbox(jce_editor_i18n_id(
@@ -952,7 +963,7 @@ void draw_brush_section()
                     &s.hole_erase))
                 jce_editor_ui_state_save_int("brush.terrain.hole_erase",
                                              s.hole_erase ? 1 : 0);
-            ImGui::TextDisabled("%s", jce_editor_i18n_id("terrain.brush.holeHint",
+            ImGui::TextDisabled("%s", jce_editor_i18n_text("terrain.brush.holeHint",
                 "Cuts cells from render + collision (caves, tunnels, interiors)"));
         }
         if (ImGui::SliderFloat(jce_editor_i18n("terrain.brush.radius"),   &s.brush_radius,   0.5f, 64.0f))

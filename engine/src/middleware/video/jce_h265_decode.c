@@ -196,7 +196,7 @@ struct JceH265Decoder {
     uint32_t  out_buf_size;
 
     bool      header_decoded;
-    bool      yuv_output, draining;
+    bool      yuv_output, draining, still_image;
     JceYuv420Frame frame;
     uint32_t input_token, output_token;
     uint32_t timestamp_tags[128];
@@ -429,8 +429,8 @@ static bool hevc_decode_raw(JceH265Decoder *dec,
 
 /* ── Public API ───────────────────────────────────────────────────── */
 
-JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
-                                      uint32_t hvcc_bytes)
+static JceH265Decoder *hevc_open(const void *hvcc, uint32_t hvcc_bytes,
+                                 uint32_t still_w, uint32_t still_h)
 {
     if (!hvcc || hvcc_bytes < 23) {
         LOG_WARN(LOG_TAG, "Invalid hvcC data (too short: %u)", hvcc_bytes);
@@ -439,6 +439,7 @@ JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
 
     JceH265Decoder *dec = (JceH265Decoder *)JCE_CALLOC(1, sizeof(*dec));
     if (!dec) return NULL;
+    dec->still_image = still_w != 0;
     const char *perf_enabled = getenv("JCE_DBG_VIDEO_FRAME_PERF");
     const char *perf_cadence = getenv("JCE_DBG_FILE_PREVIEW_TRACE_MS");
     const int perf_ms = perf_cadence ? atoi(perf_cadence) : 1000;
@@ -453,18 +454,24 @@ JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
 
     if (!dec->param_sets || dec->param_sets_len == 0) {
         LOG_WARN(LOG_TAG, "Failed to parse hvcC parameter sets");
+        JCE_FREE(dec->param_sets);
         JCE_FREE(dec);
         return NULL;
     }
 
-    /* Reuse sleeping codec workers between frames. One core creates no helpers. */
-    JceSysInfo host;
-    jce_sysinfo_init(&host);
-    uint32_t cores = host.cpu_cores > 0 ? (uint32_t)host.cpu_cores : 1u;
-    if (cores > 8u) cores = 8u;
-    cores = jce_hevc_diagnostic_cores(getenv("JCE_DBG_HEVC_THREADS"), cores);
-    const int keep_threads = jce_hevc_diagnostic_keep_threads(
-        getenv("JCE_DBG_HEVC_KEEP_THREADS_ACTIVE"), 1);
+    /* A tile is a single independently coded picture. Starting a pool per
+     * tile would create hundreds of short-lived threads for a phone photo. */
+    uint32_t cores = 1;
+    int keep_threads = 0;
+    if (!still_w) {
+        JceSysInfo host;
+        jce_sysinfo_init(&host);
+        cores = host.cpu_cores > 0 ? (uint32_t)host.cpu_cores : 1u;
+        if (cores > 8u) cores = 8u;
+        cores = jce_hevc_diagnostic_cores(getenv("JCE_DBG_HEVC_THREADS"), cores);
+        keep_threads = jce_hevc_diagnostic_keep_threads(
+            getenv("JCE_DBG_HEVC_KEEP_THREADS_ACTIVE"), 1);
+    }
     /* Create the HEVC decoder instance. */
     {
         ihevcd_cxa_create_ip_t cip;
@@ -523,8 +530,10 @@ JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
         LOG_INFO(LOG_TAG, "HEVC worker cores=%u keep_threads_active=%d processor_arch=%u", cores, keep_threads, dec->processor_arch);
     hevc_set_decode_mode(dec->codec, IVD_DECODE_HEADER);
 
-    /* Allocate initial output buffers. */
-    hevc_alloc_output_bufs(dec);
+    /* A still provides its dimensions through ispe. Defer its output buffers
+     * until the decoder has independently confirmed the coded dimensions. */
+    if (!still_w)
+        hevc_alloc_output_bufs(dec);
 
     /* Feed VPS/SPS/PPS to decode headers. */
     {
@@ -535,6 +544,10 @@ JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
         hevc_decode_raw(dec, dec->param_sets, dec->param_sets_len,
                         &consumed, &w, &h, &has_out, &yuv);
 
+        if (still_w && (w != still_w || h != still_h)) {
+            jce_h265_decoder_close(dec);
+            return NULL;
+        }
         if (w > 0 && h > 0) {
             dec->header_decoded = true;
             /* Re-allocate output buffers now that we know dimensions. */
@@ -545,12 +558,26 @@ JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
     /* Switch to frame decode mode. */
     hevc_set_decode_mode(dec->codec, IVD_DECODE_FRAME);
 
-    LOG_INFO(LOG_TAG, "HEVC decoder opened (nal_length_size=%u, params=%u bytes)",
+    if (!still_w)
+        LOG_INFO(LOG_TAG, "HEVC decoder opened (nal_length_size=%u, params=%u bytes)",
              dec->nal_length_size, dec->param_sets_len);
     return dec;
 }
 
-static JceYuvColor hevc_frame_color(JceH265Decoder *dec)
+JceH265Decoder *jce_h265_decoder_open(const void *hvcc, uint32_t bytes)
+{
+    return hevc_open(hvcc, bytes, 0, 0);
+}
+
+JceH265Decoder *jce_h265_decoder_open_still(const void *hvcc, uint32_t bytes,
+                                            uint32_t width, uint32_t height)
+{
+    if (!width || !height || width > 4096 || height > 4096)
+        return NULL;
+    return hevc_open(hvcc, bytes, width, height);
+}
+
+static JceYuvColor hevc_frame_color(JceH265Decoder *dec, bool *hdr)
 {
     ihevcd_cxa_ctl_get_vui_params_ip_t ip;
     ihevcd_cxa_ctl_get_vui_params_op_t op;
@@ -563,6 +590,8 @@ static JceYuvColor hevc_frame_color(JceH265Decoder *dec)
     if (ihevcd_cxa_api_function(dec->codec, &ip, &op) != IV_SUCCESS
         || !op.u1_video_signal_type_present_flag)
         return jce_yuv_color_from_cicp(2, false);
+    *hdr = op.u1_colour_description_present_flag &&
+           (op.u1_transfer_characteristics == 16 || op.u1_transfer_characteristics == 18);
     return jce_yuv_color_from_cicp(
         op.u1_colour_description_present_flag ? op.u1_matrix_coefficients : 2,
         op.u1_video_full_range_flag != 0);
@@ -575,9 +604,13 @@ static bool hevc_publish_impl(JceH265Decoder *dec, const iv_yuv_buf_t *yuv,
         || !yuv->pv_y_buf || !yuv->pv_u_buf || !yuv->pv_v_buf
         || yuv->u4_y_strd < w || yuv->u4_u_strd < w / 2u
         || yuv->u4_u_strd != yuv->u4_v_strd) return false;
+    bool hdr = false;
+    JceYuvColor color = hevc_frame_color(dec, &hdr);
+    if (dec->still_image && hdr)
+        return false;
     dec->frame = (JceYuv420Frame){yuv->pv_y_buf, yuv->pv_u_buf, yuv->pv_v_buf,
         (int)yuv->u4_y_strd, (int)yuv->u4_u_strd, (int)w, (int)h,
-        hevc_frame_color(dec)};
+        color};
     dec->last_w = w;
     dec->last_h = h;
     if (!dec->yuv_output) {

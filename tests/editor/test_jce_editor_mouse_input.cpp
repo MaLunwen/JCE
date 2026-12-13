@@ -3,13 +3,17 @@
 #include <doctest.h>
 #include "jce_test_imgui_context.h"
 #include "core/jce_editor_game_input_bridge.h"
+#include "core/jce_editor_game_ui_diag.h"
+#include <jce/os/core/jce_log.h>
+#include <jce/os/platform/jce_window.h>
 #include "core/jce_editor_key_event.h"
 #include <cfloat>
 #include <cmath>
 #include <vector>
 
 namespace {
-struct EditorState { bool initialized = true, active = true; } s_editor;
+struct EditorState { const JceWindow *window = nullptr; bool initialized = true, active = true; } s_editor;
+bool jce_editor_external_event(const JceEvent &, const JceWindow *) { return false; }
 struct ButtonEdge { int button; bool down; };
 struct Ports {
     bool captured = false;
@@ -21,6 +25,7 @@ bool jce_editor_pref_touchpad_h_invert = false;
 bool jce_editor_hotkey_diag_enabled() { return false; }
 void jce_editor_hotkey_diag_event(const JceEvent &, int, int, bool, bool) {}
 ImGuiKey jce_key_to_imgui_key(JceKey) { return ImGuiKey_None; }
+void jce_editor_game_view_release_play_input() { ports.captured = false; }
 bool jce_editor_game_render_is_mouse_captured() { return ports.captured; }
 void jce_editor_game_render_push_mouse_delta(float, float) { ++ports.relative_events; }
 void jce_editor_game_render_push_mouse_button(int button, bool down)

@@ -7,6 +7,7 @@
  */
 
 #include "jce_gltf_loader.h"
+#include "jce_gltf_compact_triangles_internal.h"
 
 #include <jce/middleware/animation/jce_morph.h>
 #include <jce/middleware/animation/jce_skeleton.h>
@@ -26,6 +27,7 @@
 #include <jce/middleware/animation/jce_anim_compress.h>  /* opt-in keyframe reduction */
 #include "os/core/jce_memory.h"
 #include "renderer/jce_model_internal.h"
+#include "jce_texture_sampler_mode.h"
 
 #include <cgltf.h>
 #include <SDL3/SDL.h>
@@ -44,10 +46,16 @@
  * the renderer-side JCE_SM_MAX_LOD so a parsed level is always uploadable. */
 #define JCE_GLTF_MAX_LOD 8
 
+typedef enum {
+    JCE_GLTF_VERTICES_PBR,
+    JCE_GLTF_VERTICES_SKINNED,
+    JCE_GLTF_VERTICES_PBR_EXTENDED,
+} JceGltfVertexKind;
+
 /* One primitive's geometry as CPU arrays (no GPU buffers yet). */
 typedef struct {
-    int           kind;        /* 0 = static PBR (JcePbrVertex), 1 = skinned */
-    void         *verts;       /* owned: JcePbrVertex[] or JceSkinnedVertex[] */
+    JceGltfVertexKind kind;
+    void         *verts;       /* owned array, format selected by kind */
     uint32_t      num_verts;
     uint32_t     *indices;     /* owned, may be NULL */
     uint32_t      num_indices;
@@ -279,18 +287,34 @@ static JceTextureCpu *decode_gltf_texture_cpu(void *user, int mode)
     return NULL;
 }
 
+static unsigned gltf_texture_address(cgltf_wrap_mode wrap)
+{
+    switch (wrap) {
+    case cgltf_wrap_mode_clamp_to_edge: return JCE_TEXTURE_ADDRESS_CLAMP;
+    case cgltf_wrap_mode_mirrored_repeat: return JCE_TEXTURE_ADDRESS_MIRROR;
+    default: return JCE_TEXTURE_ADDRESS_REPEAT;
+    }
+}
+
 static uint32_t load_gltf_texture_cpu(const JcePakArchive *pak,
-    const char *path, const cgltf_image *image, const cgltf_data *data,
+    const char *path, const cgltf_texture *texture, const cgltf_data *data,
     bool srgb, JceModelTexturePool *pool)
 {
+    const cgltf_image *image = texture ? texture->image : NULL;
     if (!image || !data || !data->images) return 0;
     /* glTF color space is per slot: color/emissive sRGB; other maps linear.
      * The integer image index survives cgltf_data destruction, unlike a
      * borrowed image pointer. The callback context is used synchronously. */
     uint64_t key = (uint64_t)(image - data->images) + 1u;
     GltfTextureDecode ctx = {pak, path, image};
-    return jce_model_texture_pool_acquire(pool, key,
-        JCE_TEX_WRAP | (srgb ? JCE_TEX_SRGB : 0), decode_gltf_texture_cpu, &ctx);
+    /* Address only: preserve WRAP's mip/size/filter policy and per-slot color.
+     * glTF min/mag filters remain outside this address-consumption fix. */
+    const cgltf_sampler *sampler = texture->sampler;
+    const unsigned u = sampler ? gltf_texture_address(sampler->wrap_s) : JCE_TEXTURE_ADDRESS_REPEAT;
+    const unsigned v = sampler ? gltf_texture_address(sampler->wrap_t) : JCE_TEXTURE_ADDRESS_REPEAT;
+    const int mode = jce_texture_sampler_address_mode(
+        JCE_TEX_WRAP | (srgb ? JCE_TEX_SRGB : 0), u, v);
+    return jce_model_texture_pool_acquire(pool, key, mode, decode_gltf_texture_cpu, &ctx);
 }
 
 /* Find joint index in a skin's joints array for a given node. */
@@ -342,7 +366,7 @@ static void extract_toon_atlas_cpu(const JcePakArchive *pak, const char *path,
                 (joint < 0.0 || (data->skins_count &&
                                   joint < (double)data->skins[0].joints_count))) {
                 out->toon_atlas = load_gltf_texture_cpu(pak, path,
-                    data->textures[(cgltf_size)texture].image, data, false, pool);
+                    &data->textures[(cgltf_size)texture], data, false, pool);
                 out->toon_head_joint = (int16_t)joint;
                 out->toon_hair_caster = joint < 0 &&
                     jce_json_get_bool(spec, "hairCaster", false);
@@ -399,14 +423,14 @@ static JceModelMatCpu *extract_materials_cpu(const JcePakArchive *pak,
             if (pbr->base_color_texture.texture &&
                 pbr->base_color_texture.texture->image) {
                 m->albedo = load_gltf_texture_cpu(
-                    pak, model_path, pbr->base_color_texture.texture->image,
+                    pak, model_path, pbr->base_color_texture.texture,
                     data, /*srgb=*/true, pool);
             }
             if (pbr->metallic_roughness_texture.texture &&
                 pbr->metallic_roughness_texture.texture->image) {
                 m->mr = load_gltf_texture_cpu(
                     pak, model_path,
-                    pbr->metallic_roughness_texture.texture->image,
+                    pbr->metallic_roughness_texture.texture,
                     data, /*srgb=*/false, pool);
             }
         }
@@ -415,7 +439,7 @@ static JceModelMatCpu *extract_materials_cpu(const JcePakArchive *pak,
         if (src->normal_texture.texture &&
             src->normal_texture.texture->image) {
             m->normal = load_gltf_texture_cpu(
-                pak, model_path, src->normal_texture.texture->image,
+                pak, model_path, src->normal_texture.texture,
                 data, /*srgb=*/false, pool);
             dst->normal_scale = src->normal_texture.scale;
             if (dst->normal_scale == 0.0f) dst->normal_scale = 1.0f;
@@ -425,7 +449,7 @@ static JceModelMatCpu *extract_materials_cpu(const JcePakArchive *pak,
         if (src->occlusion_texture.texture &&
             src->occlusion_texture.texture->image) {
             m->ao = load_gltf_texture_cpu(
-                pak, model_path, src->occlusion_texture.texture->image,
+                pak, model_path, src->occlusion_texture.texture,
                 data, /*srgb=*/false, pool);
             dst->ao_strength = src->occlusion_texture.scale;
             if (dst->ao_strength == 0.0f) dst->ao_strength = 1.0f;
@@ -435,7 +459,7 @@ static JceModelMatCpu *extract_materials_cpu(const JcePakArchive *pak,
         if (src->emissive_texture.texture &&
             src->emissive_texture.texture->image) {
             m->emissive = load_gltf_texture_cpu(
-                pak, model_path, src->emissive_texture.texture->image,
+                pak, model_path, src->emissive_texture.texture,
                 data, /*srgb=*/true, pool);
         }
         dst->emissive_factor[0] = src->emissive_factor[0];
@@ -774,8 +798,8 @@ static void flat_face_normal(const float p0[3], const float p1[3],
 
 /* De-index a primitive so every triangle owns its three vertices, then stamp
  * each of them with that triangle's face normal.  The vertex layout arrives as
- * stride + field offsets so one pass serves both JcePbrVertex and
- * JceSkinnedVertex without duplicating the loop.
+ * stride + field offsets so one pass serves all mesh layouts without
+ * duplicating the loop.
  *
  * On success the caller's arrays are replaced (the old ones freed) and the
  * vertex count becomes 3 * triangle_count.  On allocation failure nothing is
@@ -837,6 +861,34 @@ static bool expand_flat_normals(void **io_verts, uint32_t *io_num_verts,
     *io_indices     = new_idx;
     *io_num_indices = new_idx ? new_nv : 0u;
     return true;
+}
+
+/* Scatter one optional glTF channel into the private interleaved layout.
+ * cgltf handles normalized integer components. Its per-element reader
+ * cannot read sparse accessors, so only sparse inputs need scratch storage. */
+static void read_static_vertex_channel(const cgltf_accessor *channel,
+    JcePbrExtendedVertex *verts, size_t attribute_offset)
+{
+    if (!channel) return;
+    const size_t components = cgltf_num_components(channel->type);
+    if (!channel->is_sparse) {
+        for (size_t i = 0; i < channel->count; ++i) {
+            float *dst = (float *)((uint8_t *)&verts[i] + attribute_offset);
+            cgltf_accessor_read_float(channel, i, dst, components);
+        }
+        return;
+    }
+
+    const size_t values = channel->count * components;
+    float *scratch = (float *)JCE_MALLOC(values * sizeof(float));
+    if (!scratch) return;
+    if (cgltf_accessor_unpack_floats(channel, scratch, values) == values) {
+        for (size_t i = 0; i < channel->count; ++i) {
+            uint8_t *dst = (uint8_t *)&verts[i] + attribute_offset;
+            memcpy(dst, scratch + i * components, components * sizeof(float));
+        }
+    }
+    JCE_FREE(scratch);
 }
 
 /* Extract one glTF primitive's geometry into CPU staging arrays (no GPU
@@ -948,7 +1000,7 @@ static void build_primitive_cpu(const cgltf_primitive *prim,
             verts = (JceSkinnedVertex *)vp;
         }
 
-        out->kind        = 1;   /* skinned */
+        out->kind        = JCE_GLTF_VERTICES_SKINNED;
         out->verts       = verts;
         out->num_verts   = num_verts;
         out->indices     = indices;
@@ -956,40 +1008,58 @@ static void build_primitive_cpu(const cgltf_primitive *prim,
         return;   /* ownership of verts+indices transferred to `out` */
     }
 
-    /* ---- Static PBR mesh (with tangent) ---- */
-    JcePbrVertex *verts = (JcePbrVertex *)JCE_CALLOC(num_verts, sizeof(JcePbrVertex));
+    /* Static geometry opts into the wider layout only when needed. */
+    const cgltf_accessor *uv1 = find_attribute(prim, cgltf_attribute_type_texcoord, 1);
+    const cgltf_accessor *uv2 = find_attribute(prim, cgltf_attribute_type_texcoord, 2);
+    const cgltf_accessor *color = find_attribute(prim, cgltf_attribute_type_color, 0);
+    if (uv1 && (uv1->count != num_verts || uv1->type != cgltf_type_vec2))
+        uv1 = NULL;
+    if (uv2 && (uv2->count != num_verts || uv2->type != cgltf_type_vec2))
+        uv2 = NULL;
+    if (color && (color->count != num_verts ||
+        (color->type != cgltf_type_vec3 && color->type != cgltf_type_vec4)))
+        color = NULL;
+    const bool extended = uv1 || uv2 || color;
+    const size_t stride = extended ? sizeof(JcePbrExtendedVertex) : sizeof(JcePbrVertex);
+    if (num_verts > SIZE_MAX / stride) { JCE_FREE(indices); return; }
+    void *verts = JCE_CALLOC(num_verts, stride);
     if (!verts) { JCE_FREE(indices); return; }
 
-    uint32_t vi;
-    for (vi = 0; vi < num_verts; ++vi) {
-        cgltf_accessor_read_float(a_pos, vi, verts[vi].pos, 3);
+    for (uint32_t vi = 0; vi < num_verts; ++vi) {
+        JcePbrVertex *v = (JcePbrVertex *)((uint8_t *)verts + (size_t)vi * stride);
+        cgltf_accessor_read_float(a_pos, vi, v->pos, 3);
 
-        if (a_norm) cgltf_accessor_read_float(a_norm, vi, verts[vi].normal, 3);
-        else { verts[vi].normal[0] = 0; verts[vi].normal[1] = 1; verts[vi].normal[2] = 0; }
+        if (a_norm) cgltf_accessor_read_float(a_norm, vi, v->normal, 3);
+        else v->normal[1] = 1.0f;
 
-        if (a_uv) cgltf_accessor_read_float(a_uv, vi, verts[vi].uv, 2);
+        if (a_uv) cgltf_accessor_read_float(a_uv, vi, v->uv, 2);
 
         if (a_tan) {
-            cgltf_accessor_read_float(a_tan, vi, verts[vi].tangent, 4);
+            cgltf_accessor_read_float(a_tan, vi, v->tangent, 4);
         } else {
-            /* No tangent in source → default +X, handedness +1. */
-            verts[vi].tangent[0] = 1.0f;
-            verts[vi].tangent[1] = 0.0f;
-            verts[vi].tangent[2] = 0.0f;
-            verts[vi].tangent[3] = 1.0f;
+            /* No tangent in source: default +X, handedness +1. */
+            v->tangent[0] = v->tangent[3] = 1.0f;
         }
     }
 
-    if (flat_normals) {
-        void *vp = verts;
-        expand_flat_normals(&vp, &num_verts, &indices, &num_indices,
-                            sizeof(JcePbrVertex),
-                            offsetof(JcePbrVertex, pos),
-                            offsetof(JcePbrVertex, normal));
-        verts = (JcePbrVertex *)vp;
+    if (extended) {
+        JcePbrExtendedVertex *vertices = (JcePbrExtendedVertex *)verts;
+        for (uint32_t i = 0; i < num_verts; ++i) {
+            vertices[i].color[0] = vertices[i].color[1] =
+                vertices[i].color[2] = vertices[i].color[3] = 1.0f;
+        }
+        read_static_vertex_channel(uv1, vertices, offsetof(JcePbrExtendedVertex, uv1));
+        read_static_vertex_channel(uv2, vertices, offsetof(JcePbrExtendedVertex, uv2));
+        read_static_vertex_channel(color, vertices, offsetof(JcePbrExtendedVertex, color));
     }
 
-    out->kind        = 0;   /* static PBR */
+    if (flat_normals) {
+        expand_flat_normals(&verts, &num_verts, &indices, &num_indices, stride,
+                            offsetof(JcePbrVertex, pos),
+                            offsetof(JcePbrVertex, normal));
+    }
+
+    out->kind        = extended ? JCE_GLTF_VERTICES_PBR_EXTENDED : JCE_GLTF_VERTICES_PBR;
     out->verts       = verts;
     out->num_verts   = num_verts;
     out->indices     = indices;
@@ -1607,14 +1677,140 @@ JceModelCpu *jce_gltf_decode_cpu(const JcePakArchive *pak, const char *asset_pat
     return cpu;
 }
 
-JceModelCpu *jce_gltf_decode_cpu_memory(const void *file_data, uint32_t size,
-                                        const char *name)
+/* cgltf_validate also inspects indices in loaded data. Check spans before it
+ * can dereference them, including when cgltf_size arithmetic is 32-bit. */
+static bool static_glb_span(cgltf_size length, cgltf_size offset,
+                           cgltf_size count, cgltf_size stride, cgltf_size element)
+{
+    if (offset > length || element > length - offset || !count || stride < element)
+        return false;
+    return (count - 1) <= (length - offset - element) / stride;
+}
+
+static bool static_glb_payload_valid(const cgltf_data *data)
+{
+    if (!data->bin || data->buffers_count != 1 || data->buffers[0].uri ||
+        data->buffers[0].size > data->bin_size ||
+        data->bin_size - data->buffers[0].size > 3u || data->skins_count ||
+        data->animations_count || data->extensions_required_count)
+        return false;
+
+    const cgltf_buffer *buffer = &data->buffers[0];
+    for (cgltf_size i = 0; i < data->buffer_views_count; ++i) {
+        const cgltf_buffer_view *v = &data->buffer_views[i];
+        if (v->buffer != buffer || v->has_meshopt_compression ||
+            v->offset > buffer->size || v->size > buffer->size - v->offset)
+            return false;
+    }
+    for (cgltf_size i = 0; i < data->images_count; ++i)
+        if (data->images[i].uri || !data->images[i].buffer_view) return false;
+
+    for (cgltf_size i = 0; i < data->accessors_count; ++i) {
+        const cgltf_accessor *a = &data->accessors[i];
+        const cgltf_size element = cgltf_calc_size(a->type, a->component_type);
+        if (!element || !a->count || a->count > UINT32_MAX)
+            return false;
+        if (a->buffer_view &&
+            !static_glb_span(a->buffer_view->size, a->offset, a->count, a->stride, element))
+            return false;
+        if (a->is_sparse) {
+            const cgltf_accessor_sparse *s = &a->sparse;
+            const cgltf_size index_size = cgltf_component_size(s->indices_component_type);
+            if (!s->indices_buffer_view || !s->values_buffer_view ||
+                !index_size || s->count > a->count ||
+                !static_glb_span(s->indices_buffer_view->size, s->indices_byte_offset,
+                                 s->count, index_size, index_size) ||
+                !static_glb_span(s->values_buffer_view->size, s->values_byte_offset,
+                                 s->count, a->stride, element))
+                return false;
+        } else if (!a->buffer_view) {
+            return false;
+        }
+    }
+
+    bool have_mesh_node = false;
+    for (cgltf_size i = 0; i < data->nodes_count; ++i) {
+        const cgltf_node *node = &data->nodes[i];
+        if (node->skin || node->weights_count || node->has_mesh_gpu_instancing)
+            return false;
+        have_mesh_node |= node->mesh != NULL;
+    }
+    for (cgltf_size i = 0; i < data->meshes_count; ++i) {
+        const cgltf_mesh *mesh = &data->meshes[i];
+        if (!mesh->primitives_count || mesh->weights_count) return false;
+        for (cgltf_size j = 0; j < mesh->primitives_count; ++j) {
+            const cgltf_primitive *p = &mesh->primitives[j];
+            if (p->type != cgltf_primitive_type_triangles || p->targets_count ||
+                p->has_draco_mesh_compression) return false;
+            const cgltf_accessor *pos = find_attribute(p, cgltf_attribute_type_position, 0);
+            if (!pos || pos->type != cgltf_type_vec3 || !pos->buffer_view ||
+                pos->count > UINT32_MAX / sizeof(JcePbrExtendedVertex))
+                return false;
+            const cgltf_accessor *indices = p->indices;
+            if (indices && (indices->is_sparse || !indices->buffer_view ||
+                            indices->count > UINT32_MAX / sizeof(JcePbrExtendedVertex)))
+                return false;
+            if ((indices ? indices->count : pos->count) % 3u != 0u) return false;
+        }
+    }
+    return have_mesh_node;
+}
+
+static bool static_glb_geometry_complete(const JceModelCpu *cpu, const cgltf_data *data)
+{
+    if (!cpu->materials || !cpu->nodes || !cpu->num_nodes) return false;
+    uint32_t decoded_node = 0;
+    for (cgltf_size ni = 0; ni < data->nodes_count; ++ni) {
+        const cgltf_mesh *mesh = data->nodes[ni].mesh;
+        if (!mesh) continue;
+        if (decoded_node >= cpu->num_nodes) return false;
+        const JceModelNodeCpu *node = &cpu->nodes[decoded_node++];
+        if (!node->prims || node->num_prims != mesh->primitives_count) return false;
+        for (uint32_t pi = 0; pi < node->num_prims; ++pi) {
+            const JceModelPrimCpu *p = &node->prims[pi];
+            if (!p->verts || !p->num_verts) return false;
+            const cgltf_accessor *indices = mesh->primitives[pi].indices;
+            if (indices && !p->indices && p->num_verts != indices->count)
+                return false;
+        }
+    }
+    return decoded_node == cpu->num_nodes;
+}
+
+static void compact_generated_primitives(JceModelCpu *cpu, const cgltf_data *data)
+{
+    const char *extras = data->asset.extras.data;
+    if (!extras) return;
+    JceJson *options = jce_json_parse_strict(extras, 0);
+    const bool enabled = jce_json_get_bool(options, "jceCompactVertices", false);
+    jce_json_free(options);
+    if (!enabled) return;
+
+    for (uint32_t ni = 0; ni < cpu->num_nodes; ++ni) {
+        JceModelNodeCpu *node = &cpu->nodes[ni];
+        for (uint32_t pi = 0; pi < node->num_prims; ++pi) {
+            JceModelPrimCpu *p = &node->prims[pi];
+            if (p->kind == JCE_GLTF_VERTICES_SKINNED || p->indices || p->num_indices ||
+                p->lod_count || p->ml_count || p->morph)
+                continue;
+            const size_t stride = p->kind == JCE_GLTF_VERTICES_PBR_EXTENDED
+                ? sizeof(JcePbrExtendedVertex) : sizeof(JcePbrVertex);
+            const uint32_t count = p->num_verts;
+            p->indices = jce_gltf_compact_triangles(p->verts, &p->num_verts, stride);
+            if (p->indices) p->num_indices = count;
+        }
+    }
+}
+
+static JceModelCpu *decode_cpu_bytes(const void *file_data, uint32_t size,
+                                     const char *name, bool closed_glb)
 {
     if (!file_data || size == 0) return NULL;
     const char *tag = name ? name : "<memory>";
 
     cgltf_options options;
     memset(&options, 0, sizeof(options));
+    if (closed_glb) options.type = cgltf_file_type_glb;
     cgltf_data *data = NULL;
     cgltf_result result = cgltf_parse(&options, file_data, (cgltf_size)size,
                                       &data);
@@ -1623,10 +1819,16 @@ JceModelCpu *jce_gltf_decode_cpu_memory(const void *file_data, uint32_t size,
         return NULL;
     }
 
+    if (closed_glb && !static_glb_payload_valid(data)) {
+        LOG_ERROR(LOG_TAG, "expected a self-contained static triangle GLB: %s", tag);
+        cgltf_free(data);
+        return NULL;
+    }
+
     /* `name` is the resolved filesystem path when the caller has one (lets
      * cgltf's default reader open a sibling external .bin); for embedded/.glb
      * data it is just a tag and no external read happens. */
-    result = cgltf_load_buffers(&options, data, name);
+    result = cgltf_load_buffers(&options, data, closed_glb ? NULL : name);
     if (result != cgltf_result_success) {
         LOG_ERROR(LOG_TAG, "cgltf_load_buffers failed (%d): %s",
                   (int)result, tag);
@@ -1653,6 +1855,11 @@ JceModelCpu *jce_gltf_decode_cpu_memory(const void *file_data, uint32_t size,
 
     /* No PAK so textures resolve via embedded data / host disk fallback. */
     JceModelCpu *cpu = build_model_cpu(NULL, tag, data);
+    if (closed_glb && cpu && !static_glb_geometry_complete(cpu, data)) {
+        jce_gltf_model_cpu_free(cpu);
+        cpu = NULL;
+    }
+    if (closed_glb && cpu) compact_generated_primitives(cpu, data);
     if (cpu) {
         LOG_DEBUG(LOG_TAG, "decoded %s (memory): %u nodes, %u materials, %u anims%s",
                   tag, cpu->num_nodes, cpu->num_materials,
@@ -1661,6 +1868,18 @@ JceModelCpu *jce_gltf_decode_cpu_memory(const void *file_data, uint32_t size,
 
     cgltf_free(data);
     return cpu;
+}
+
+JceModelCpu *jce_gltf_decode_cpu_memory(const void *file_data, uint32_t size,
+                                        const char *name)
+{
+    return decode_cpu_bytes(file_data, size, name, false);
+}
+
+JceModelCpu *jce_gltf_decode_static_glb_cpu(const void *file_data, uint32_t size,
+                                           const char *name)
+{
+    return decode_cpu_bytes(file_data, size, name, true);
 }
 
 /* ================================================================== */
@@ -1794,11 +2013,13 @@ JceModel *jce_gltf_upload_cpu(JceModelCpu *cpu)
                             }
                             /* Accumulate this primitive's vertex positions
                              * (node-local) transformed by the node's baked world
-                             * matrix into the model-space AABB.  pos[3] is the
-                             * first field of both JcePbrVertex and JceSkinnedVertex. */
+                             * matrix into the model-space AABB. Every layout
+                             * starts with the vertex position. */
+                            const bool skinned = sp->kind == JCE_GLTF_VERTICES_SKINNED;
+                            const bool extended = sp->kind == JCE_GLTF_VERTICES_PBR_EXTENDED;
                             {
-                                size_t vstride = (sp->kind == 1)
-                                    ? sizeof(JceSkinnedVertex) : sizeof(JcePbrVertex);
+                                const size_t vstride = skinned ? sizeof(JceSkinnedVertex)
+                                    : extended ? sizeof(JcePbrExtendedVertex) : sizeof(JcePbrVertex);
                                 const char *vb = (const char *)sp->verts;
                                 for (uint32_t k = 0; k < sp->num_verts; ++k) {
                                     const float *pp =
@@ -1820,9 +2041,13 @@ JceModel *jce_gltf_upload_cpu(JceModelCpu *cpu)
                              * dynamic VB.  Non-morph prims keep retain=false =>
                              * zero RAM regression for ordinary characters. */
                             bool retain_morph = (dp->morph != NULL);
-                            if (sp->kind == 1)
+                            if (skinned)
                                 dp->skinned_mesh = jce_skinned_mesh_create(
                                     (const JceSkinnedVertex *)sp->verts, sp->num_verts,
+                                    sp->indices, sp->num_indices, retain_morph);
+                            else if (extended)
+                                dp->skinned_mesh = jce_pbr_mesh_create_extended(
+                                    (const JcePbrExtendedVertex *)sp->verts, sp->num_verts,
                                     sp->indices, sp->num_indices, retain_morph);
                             else
                                 dp->skinned_mesh = jce_pbr_mesh_create(
@@ -1832,13 +2057,18 @@ JceModel *jce_gltf_upload_cpu(JceModelCpu *cpu)
                                 failure = "required_mesh_upload";
                                 goto failed;
                             }
+                            if (!model->has_blended_primitives &&
+                                dp->material_index < model->num_materials &&
+                                model->materials[dp->material_index].alpha_mode == JCE_ALPHA_BLEND)
+                                model->has_blended_primitives = true;
+
                             /* In-asset auto-LOD (P1 #6): upload each parsed
                              * reduced index set as an alternate IBO sharing this
                              * mesh's vertex buffer.  Only the static (non-
                              * skinned) path carries LODs — skinned rigs keep full
-                             * detail (sp->kind == 0 prims are the only ones whose
-                             * JCE_lod the cook emits).  No-op when lod_count==0. */
-                            if (dp->skinned_mesh && sp->kind == 0) {
+                             * detail. No-op when the static primitive has no
+                             * JCE_lod data. */
+                            if (!skinned) {
                                 for (uint32_t li = 0; li < sp->lod_count; ++li)
                                     jce_skinned_mesh_add_lod(
                                         dp->skinned_mesh,
@@ -2004,14 +2234,14 @@ const JceAnimClip *jce_gltf_cpu_anim_clip(const JceModelCpu *cpu, uint32_t index
     return cpu->anim_clips[index];
 }
 
-/* Is (node, prim) a skinned primitive?  (kind == 1) */
+/* Is (node, prim) a skinned primitive? */
 bool jce_gltf_cpu_prim_is_skinned(const JceModelCpu *cpu,
                                   uint32_t node, uint32_t prim)
 {
     if (!cpu || node >= cpu->num_nodes || !cpu->nodes) return false;
     const JceModelNodeCpu *nd = &cpu->nodes[node];
     if (prim >= nd->num_prims || !nd->prims) return false;
-    return nd->prims[prim].kind == 1;
+    return nd->prims[prim].kind == JCE_GLTF_VERTICES_SKINNED;
 }
 
 uint32_t jce_gltf_cpu_prim_vertex_count(const JceModelCpu *cpu,
@@ -2021,6 +2251,16 @@ uint32_t jce_gltf_cpu_prim_vertex_count(const JceModelCpu *cpu,
     const JceModelNodeCpu *nd = &cpu->nodes[node];
     if (prim >= nd->num_prims || !nd->prims) return 0;
     return nd->prims[prim].num_verts;
+}
+
+const JcePbrExtendedVertex *jce_gltf_cpu_prim_extended_vertices(
+    const JceModelCpu *cpu, uint32_t node, uint32_t prim)
+{
+    if (!cpu || node >= cpu->num_nodes || !cpu->nodes) return NULL;
+    const JceModelNodeCpu *nd = &cpu->nodes[node];
+    if (prim >= nd->num_prims || !nd->prims) return NULL;
+    const JceModelPrimCpu *p = &nd->prims[prim];
+    return p->kind == JCE_GLTF_VERTICES_PBR_EXTENDED ? p->verts : NULL;
 }
 
 /* Read the bone weights of skinned vertex `vtx` of (node, prim) into out_w[4].
@@ -2033,7 +2273,7 @@ bool jce_gltf_cpu_prim_skinned_weights(const JceModelCpu *cpu,
     const JceModelNodeCpu *nd = &cpu->nodes[node];
     if (prim >= nd->num_prims || !nd->prims) return false;
     const JceModelPrimCpu *p = &nd->prims[prim];
-    if (p->kind != 1 || !p->verts || vtx >= p->num_verts) return false;
+    if (p->kind != JCE_GLTF_VERTICES_SKINNED || !p->verts || vtx >= p->num_verts) return false;
     const JceSkinnedVertex *v = &((const JceSkinnedVertex *)p->verts)[vtx];
     out_w[0] = v->weights[0]; out_w[1] = v->weights[1];
     out_w[2] = v->weights[2]; out_w[3] = v->weights[3];
@@ -2109,7 +2349,7 @@ bool jce_model_cpu_builder_set_skinned_node(JceModelCpu *cpu, uint32_t node_inde
     node->num_prims = 1;
 
     JceModelPrimCpu *p = &node->prims[0];
-    p->kind           = 1;   /* skinned */
+    p->kind           = JCE_GLTF_VERTICES_SKINNED;
     p->material_index = material_index;
 
     JceSkinnedVertex *vcopy =
@@ -2164,7 +2404,7 @@ bool jce_model_cpu_builder_set_static_node(JceModelCpu *cpu, uint32_t node_index
     node->num_prims = 1;
 
     JceModelPrimCpu *p = &node->prims[0];
-    p->kind           = 0;   /* static PBR */
+    p->kind           = JCE_GLTF_VERTICES_PBR;
     p->material_index = material_index;
 
     JcePbrVertex *vcopy =

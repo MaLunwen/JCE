@@ -173,6 +173,17 @@ Existing partial-field, construction failure and nested-array controls remain.
 These CPU allocation counts do not establish whole-frame or GPU improvement.
 
 
+test_jce_additive_snapshot.c compares the additive loader with the live
+query after removals and repeated loads. It covers handle reuse, ordering,
+empty output requests and invalid input through the public API.
+
+The component fixture also compares all seven numeric MeshRenderer color
+channels against the generic merge and linked production entry. It checks
+shadow-only state, equal-value OnSet events, signed zero, JSON allocations and
+fallback for ambiguous inputs or noncanonical storage. The mesh_generic
+control must fail the construction-count assertion. Rendering patch tests
+explicitly initialize the rendering block after checking fresh scene absence.
+
 The same component fixture includes the complete private LineRenderer color
 owner. Real 0/14/64-point Scene values, all eight individual keys, registry alias,
 signed zero, material/inactive storage and equal/changed real Flecs OnSet writes
@@ -466,3 +477,19 @@ test_jce_model_cull_override exercises the private cull state and restoration
 scope. The fcluster binding fixture additionally checks night-to-unlit draws.
 These helpers do not substitute for a complete native SDK build, shader
 compilation, visible cave/foliage captures or measured whole-frame performance.
+
+`tools/tests/test_model_upload_budget.py` consumes the complete actual async
+poll and aggregate-log owners through counted CPU resource/task/clock ports.
+Default one-handoff behavior, opt-in shared-view hard count, soft time/byte
+ceilings and overshoot, zero charges, terminal failure/cancel cleanup, frame
+wrap/context stamp reset, saturating aggregates and bounded report cadence keep
+ordinary assertions. Ignored candidate, missing shared-round admission and
+missing charge variants must compile and fail the unchanged assertions.
+The numeric header also compiles as C with rewind/overflow clock controls;
+uint64 monotonic clock ports cannot represent NaN. These tests prove CPU
+admission/ownership only, not actual worker concurrency, GPU staging, completion,
+model pixels or native frame-time improvements. The collect-layout fixture's
+new aggregate-report port admits only the disabled diagnostic case.
+
+test_jce_plain_root_mesh.c exercises the private read path across component
+changes, parent changes, light and rigid body attachment and entity removal.

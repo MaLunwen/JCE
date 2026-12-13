@@ -1236,6 +1236,136 @@ static void mk_viewport_size(void *user, float out_wh[2])
     out_wh[1] = 11.5f;
 }
 
+static bool mk_save_available(void *user)
+{
+    (void)user;
+    jce_java_diff_tracef("save_available");
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static char * mk_save_read(void *user, const char *key)
+{
+    (void)user;
+    jce_java_diff_tracef("save_read");
+    jce_java_diff_tracef("|%s", key ? key : "(null)");
+    jce_java_diff_tracef("\n");
+    return mk_strdup("save_read_json");
+}
+
+static char * mk_save_write(void *user, const char *key, const char *text, bool create_new)
+{
+    (void)user;
+    jce_java_diff_tracef("save_write");
+    jce_java_diff_tracef("|%s", key ? key : "(null)");
+    jce_java_diff_tracef("|%s", text ? text : "(null)");
+    jce_java_diff_tracef("|%d", create_new ? 1 : 0);
+    jce_java_diff_tracef("\n");
+    return mk_strdup("save_write_json");
+}
+
+static char * mk_save_poll(void *user, const char *request)
+{
+    (void)user;
+    jce_java_diff_tracef("save_poll");
+    jce_java_diff_tracef("|%s", request ? request : "(null)");
+    jce_java_diff_tracef("\n");
+    return mk_strdup("save_poll_json");
+}
+
+static bool mk_save_cancel(void *user, const char *request)
+{
+    (void)user;
+    jce_java_diff_tracef("save_cancel");
+    jce_java_diff_tracef("|%s", request ? request : "(null)");
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static bool mk_save_release(void *user, const char *request)
+{
+    (void)user;
+    jce_java_diff_tracef("save_release");
+    jce_java_diff_tracef("|%s", request ? request : "(null)");
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static void mk_save_text_free(void *user, char *text)
+{
+    (void)user;
+    jce_java_diff_tracef("save_text_free|%s\n", text ? text : "(null)");
+    free(text);
+}
+
+static bool mk_register_generated_glb(void *user, const char *path, const uint8_t *bytes, uint32_t size)
+{
+    (void)user;
+    jce_java_diff_tracef("register_generated_glb");
+    jce_java_diff_tracef("|%s", path ? path : "(null)");
+    jce_java_diff_tracef("|%lld", (long long)bytes);
+    jce_java_diff_tracef("|%lld", (long long)size);
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static int mk_request_generated_glb(void *user, const char *path)
+{
+    (void)user;
+    jce_java_diff_tracef("request_generated_glb");
+    jce_java_diff_tracef("|%s", path ? path : "(null)");
+    jce_java_diff_tracef("\n");
+    return 39;
+}
+
+static bool mk_release_generated_glb(void *user, const char *path)
+{
+    (void)user;
+    jce_java_diff_tracef("release_generated_glb");
+    jce_java_diff_tracef("|%s", path ? path : "(null)");
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static bool mk_set_local_trs(void *user, JceScriptEntity e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz)
+{
+    (void)user;
+    jce_java_diff_tracef("set_local_trs");
+    jce_java_diff_tracef("|%lld", (long long)e);
+    jce_java_diff_tracef("|%g", (double)px);
+    jce_java_diff_tracef("|%g", (double)py);
+    jce_java_diff_tracef("|%g", (double)pz);
+    jce_java_diff_tracef("|%g", (double)rx);
+    jce_java_diff_tracef("|%g", (double)ry);
+    jce_java_diff_tracef("|%g", (double)rz);
+    jce_java_diff_tracef("|%g", (double)sx);
+    jce_java_diff_tracef("|%g", (double)sy);
+    jce_java_diff_tracef("|%g", (double)sz);
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
+static bool mk_set_local_affine(void *user, JceScriptEntity e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz)
+{
+    (void)user;
+    jce_java_diff_tracef("set_local_affine");
+    jce_java_diff_tracef("|%lld", (long long)e);
+    jce_java_diff_tracef("|%g", (double)xx);
+    jce_java_diff_tracef("|%g", (double)xy);
+    jce_java_diff_tracef("|%g", (double)xz);
+    jce_java_diff_tracef("|%g", (double)yx);
+    jce_java_diff_tracef("|%g", (double)yy);
+    jce_java_diff_tracef("|%g", (double)yz);
+    jce_java_diff_tracef("|%g", (double)zx);
+    jce_java_diff_tracef("|%g", (double)zy);
+    jce_java_diff_tracef("|%g", (double)zz);
+    jce_java_diff_tracef("|%g", (double)px);
+    jce_java_diff_tracef("|%g", (double)py);
+    jce_java_diff_tracef("|%g", (double)pz);
+    jce_java_diff_tracef("\n");
+    return true;
+}
+
 static JceScriptHost g_full;
 static JceScriptHost g_partial;
 static int g_ready;
@@ -1362,6 +1492,18 @@ static void build(void)
     g_full.stat_get = mk_stat_get;
     g_full.stat_flush = mk_stat_flush;
     g_full.viewport_size = mk_viewport_size;
+    g_full.save_available = mk_save_available;
+    g_full.save_read = mk_save_read;
+    g_full.save_write = mk_save_write;
+    g_full.save_poll = mk_save_poll;
+    g_full.save_cancel = mk_save_cancel;
+    g_full.save_release = mk_save_release;
+    g_full.save_text_free = mk_save_text_free;
+    g_full.register_generated_glb = mk_register_generated_glb;
+    g_full.request_generated_glb = mk_request_generated_glb;
+    g_full.release_generated_glb = mk_release_generated_glb;
+    g_full.set_local_trs = mk_set_local_trs;
+    g_full.set_local_affine = mk_set_local_affine;
 }
 
 const JceScriptHost *jce_java_diff_host_full(void)
@@ -1505,6 +1647,15 @@ static const char *const g_case_labels[] = {
     "stat_get",
     "stat_flush",
     "get_viewport_size",
+    "save_available",
+    "save_read",
+    "save_write",
+    "save_write [strict create_new]",
+    "save_poll",
+    "save_cancel",
+    "save_release",
+    "set_local_trs",
+    "set_local_affine",
     "get_position [no host]",
     "set_position [no host]",
     "get_rotation [no host]",
@@ -1614,6 +1765,14 @@ static const char *const g_case_labels[] = {
     "stat_get [no host]",
     "stat_flush [no host]",
     "get_viewport_size [no host]",
+    "save_available [no host]",
+    "save_read [no host]",
+    "save_write [no host]",
+    "save_poll [no host]",
+    "save_cancel [no host]",
+    "save_release [no host]",
+    "set_local_trs [no host]",
+    "set_local_affine [no host]",
 };
 
 int jce_java_diff_case_count(void)

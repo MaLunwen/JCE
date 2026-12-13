@@ -17,6 +17,7 @@
 #include "jce_build_manager.h"
 #include "jce_build_log.h"
 #include "jce_project_build_target.h"
+#include "jce_project_build_cache_guard.h"
 #include "jce_build_tool_paths.h"
 #include "jce_build_tool_probe.h"
 #include "jce_build_process_outcome.h"
@@ -529,7 +530,7 @@ bool run_dist_audit(const std::string &exe, const char *package_dir)
 }
 
 /* Export before collecting PAK inputs, so a quality change reaches this build. */
-void export_project_runtime_configs(const std::string &project_root,
+bool export_project_runtime_configs(const std::string &project_root,
                                     const std::string &cooked_src)
 {
     /* Top 4 — export the project's authored physics layer collision matrix into
@@ -541,8 +542,18 @@ void export_project_runtime_configs(const std::string &project_root,
      * up.  NOTE: loose-tree only — an encrypted/embedded-PAK package
      * (stage_loose=false) does not carry it yet (needs a PAK-aware matrix
      * loader; tracked as follow-up). */
-    if (!cooked_src.empty() &&
-        jce_fs_host_exists_dir(cooked_src.c_str())) {
+    /* Any consumer project may start with only source_assets. The prepared
+     * tree holds generated quality/physics configurations even when the game
+     * asset payload is derived directly from the public dependency graph. */
+    if (cooked_src.empty())
+        return true;
+    if (!jce_fs_host_exists_dir(cooked_src.c_str()) &&
+        !jce_fs_host_create_directory(cooked_src.c_str())) {
+        log_line(JCE_CONSOLE_ERROR,
+                 "[build] cannot prepare runtime configuration directory: " + cooked_src);
+        return false;
+    }
+    {
         JceProjectSettings ps_local;
         const JceProjectSettings *ps = jce_project_settings_current();
         if (!ps) { jce_project_settings_load(&ps_local); ps = &ps_local; }
@@ -557,9 +568,11 @@ void export_project_runtime_configs(const std::string &project_root,
                          "physics_layers.json";
         if (jce_physics_layer_matrix_save_json(lp.c_str()))
             log_line(JCE_CONSOLE_INFO, "[build] physics layer matrix -> " + lp);
-        else
-            log_line(JCE_CONSOLE_WARNING,
+        else {
+            log_line(JCE_CONSOLE_ERROR,
                      "[build] failed to write physics layer matrix: " + lp);
+            return false;
+        }
 
         /* Top 5 — export the active quality level's render settings so the
          * shipped game's app_init applies the authored shadow tier + lod bias
@@ -615,9 +628,11 @@ void export_project_runtime_configs(const std::string &project_root,
                          "render_settings.json";
         if (jce_render_settings_save_json(rp.c_str(), &rs))
             log_line(JCE_CONSOLE_INFO, "[build] render settings -> " + rp);
-        else
-            log_line(JCE_CONSOLE_WARNING,
+        else {
+            log_line(JCE_CONSOLE_ERROR,
                      "[build] failed to write render settings: " + rp);
+            return false;
+        }
 
         /* Settings S2 — export the authored render-pipeline asset into the
          * cooked tree (PAK key settings/render_pipeline.rp.json); the runtime
@@ -637,10 +652,12 @@ void export_project_runtime_configs(const std::string &project_root,
                 if (jce_fs_host_copy_file(rp_src.c_str(), rp_dst.c_str()))
                     log_line(JCE_CONSOLE_INFO,
                              "[build] render pipeline asset -> " + rp_dst);
-                else
-                    log_line(JCE_CONSOLE_WARNING,
+                else {
+                    log_line(JCE_CONSOLE_ERROR,
                              "[build] failed to stage render pipeline asset: " +
                              rp_src);
+                    return false;
+                }
             }
 
             /* Mirror the authored audio-mixer routing into the same cooked
@@ -661,14 +678,16 @@ void export_project_runtime_configs(const std::string &project_root,
                 if (jce_fs_host_copy_file(mx_src.c_str(), mx_dst.c_str()))
                     log_line(JCE_CONSOLE_INFO,
                              "[build] audio mixer config (cooked) -> " + mx_dst);
-                else
-                    log_line(JCE_CONSOLE_WARNING,
+                else {
+                    log_line(JCE_CONSOLE_ERROR,
                              "[build] failed to stage audio mixer config: " +
                              mx_src);
+                    return false;
+                }
             }
         }
     }
-
+    return true;
 }
 
 /* Post-pipeline finish: verify the build artifact and, when requested,
@@ -1432,11 +1451,11 @@ bool shader_profile_unreachable(const std::string &vpath)
 #if JCE_PLATFORM_WINDOWS
     return essl || essl1 || mtl;
 #elif JCE_PLATFORM_MACOS
-    return dx11 || glsl || essl || essl1;
+    return dx11 || essl || essl1;
 #elif JCE_PLATFORM_WEB
     return dx11 || spv || glsl || essl1 || mtl;
-#elif JCE_PLATFORM_ANDROID
-    return dx11 || glsl || essl1 || mtl;
+#elif JCE_PLATFORM_ANDROID || JCE_PLATFORM_IOS
+    return dx11 || glsl || essl1 || (mtl && JCE_PLATFORM_ANDROID);
 #else
     return dx11 || essl || essl1 || mtl;
 #endif
@@ -1557,6 +1576,19 @@ bool append_runtime_boot_asset(const std::string &project,
         error = "project startup_scene is not a valid runtime virtual path";
         return false;
     }
+    /* Fail the build BEFORE compiling an exe that cannot load its declared
+     * entry scene. Checks the actual virtual addresses selected for THIS
+     * project, not an engine fixture or a hard-coded game path. */
+    const bool startup_packed = std::any_of(
+        items.begin(), items.end(), [&parsed](const ProjectAssetInput &a) {
+            return a.vpath == parsed.startup_scene;
+        });
+    if (!startup_packed) {
+        error = std::string("declared startup scene absent from packaged "
+                            "asset inputs: ") + parsed.startup_scene;
+        jce_json_free_string(text);
+        return false;
+    }
 
     ProjectAssetInput item;
     item.abs_path = project + PATH_SEP_CHR_LOCAL + "jce_project.json";
@@ -1573,6 +1605,12 @@ bool append_runtime_input_actions_asset(
     std::vector<ProjectAssetInput> &items,
     std::string &error)
 {
+    /* The source dependency graph may already have resolved this project
+     * configuration through the same public prepared-asset channel. */
+    if (std::any_of(items.begin(), items.end(), [](const ProjectAssetInput &a) {
+            return a.vpath == "settings/input_actions.json";
+        }))
+        return true;
     const std::string path = project + PATH_SEP_CHR_LOCAL + ".jce" +
                              PATH_SEP_CHR_LOCAL + "input_actions.json";
     uint64_t size = 0;
@@ -1640,7 +1678,7 @@ bool append_dist_bundle_graph(const std::string &project,
     }
     graph_snapshot = std::move(graph.snapshot_path);
     log_line(JCE_CONSOLE_INFO,
-             "[build] Dist consumes Bundle graph: " +
+             "[build] project source dependency graph: " +
              std::to_string(graph_assets.size()) +
              " cooked asset(s), snapshot=" + graph_snapshot);
     return true;
@@ -2023,7 +2061,27 @@ bool prepare_project_generated_assets(const std::string &project,
         set_error("assets: " + error);
         return false;
     }
-    if (variant == "dist") {
+    /* Source-backed consumer projects use the same public Bundle dependency
+     * graph for Release/Debug as for Dist. Previously those variants read ONLY
+     * cooked_assets; a newly created source-only project silently shipped an
+     * engine-only PAK while the editor Play read the real source scene.
+     *
+     * Keep the cooked-only legacy path when no source scene is authored.
+     * Dynamic resources must be named through bundle_roots.json / .deps.json;
+     * this is a project-authored contract, not a game-specific allow-list. */
+    bool use_source_graph = variant == "dist";
+    if (!use_source_graph) {
+        JceProject *asset_project = jce_project_load(project.c_str());
+        if (!asset_project) {
+            set_error("assets: cannot load project manifest: " + project);
+            return false;
+        }
+        use_source_graph = asset_project->source_assets &&
+            asset_project->source_assets[0] &&
+            asset_project->startup_scene && asset_project->startup_scene[0];
+        jce_project_free(asset_project);
+    }
+    if (use_source_graph) {
         if (!append_dist_bundle_graph(project, sdk, gen_dir, reports_dir, items,
                                       out_graph_assets,
                                       out_graph_snapshot, error, cooked)) {
@@ -2341,15 +2399,9 @@ std::string find_msvc_c_compiler(const std::string &vs_root,
 bool is_generated_project_build_dir(const std::string &project,
                                     const std::string &build_dir)
 {
-    std::string prefix = project;
-    if (!prefix.empty() &&
-        prefix.back() != PATH_SEP_CHR_LOCAL)
-        prefix += PATH_SEP_CHR_LOCAL;
-    prefix += "build";
-    prefix += PATH_SEP_CHR_LOCAL;
-
-    return build_dir.rfind(prefix, 0) == 0 &&
-           build_dir.size() > prefix.size();
+    // Normalize mixed Windows/native path separators and verify physical
+    // CMake cache ownership before admitting a recursive cache clean.
+    return jce_project_build_cache_guard::owns(project, build_dir);
 }
 
 bool remove_project_build_cache(const std::string &project,
@@ -2958,9 +3010,12 @@ bool jce_build_manager_start_project_build(const JceBuildProjectConfig *cfg)
     p.app_version = (cfg->app_version && cfg->app_version[0])
                         ? cfg->app_version : "";
 
-    export_project_runtime_configs(p.project,
-        p.cooked.empty() ? std::string() :
-        p.project + PATH_SEP_CHR_LOCAL + join_norm_sep(p.cooked));
+    if (!export_project_runtime_configs(p.project,
+            p.cooked.empty() ? std::string() :
+            p.project + PATH_SEP_CHR_LOCAL + join_norm_sep(p.cooked))) {
+        set_error("failed to prepare project runtime configuration assets");
+        return false;
+    }
 
     p.active = true;
 

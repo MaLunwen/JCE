@@ -18,6 +18,7 @@
 #include <jce/os/core/jce_filesystem.h> /* jce_fs_host_read_all (LUT host loader) */
 
 #include "jce_texture_mips.h"
+#include "jce_texture_sampler_mode.h"
 #include "jce_texture_internal.h"      /* jce_lut_strip_to_volume decl */
 #include "jce_texture_diagnostics_internal.h"
 #include "os/core/jce_memory.h"
@@ -256,15 +257,27 @@ static uint64_t sampler_flags(int mode)
     /* GAMMA mode decodes nothing: the request is honoured only in linear. */
     const uint64_t srgb = (s_colour_space_linear && (mode & JCE_TEX_SRGB))
                         ? BGFX_TEXTURE_SRGB : 0u;
-    mode &= ~JCE_TEX_SRGB;
-    switch (mode) {
+    const int policy = jce_texture_sampler_policy(mode) & ~JCE_TEX_SRGB;
+    uint64_t flags;
+    switch (policy) {
     case JCE_TEX_WRAP:
-        return aniso | srgb; /* default wrap behavior */
+        flags = aniso | srgb; break;
     case JCE_TEX_MIRROR:
-        return BGFX_SAMPLER_U_MIRROR | BGFX_SAMPLER_V_MIRROR | aniso | srgb;
+        flags = BGFX_SAMPLER_U_MIRROR | BGFX_SAMPLER_V_MIRROR | aniso | srgb; break;
     default: /* JCE_TEX_CLAMP (UI/sprite — no aniso) */
-        return BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | srgb;
+        flags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | srgb; break;
     }
+    if (mode & JCE_TEXTURE_ADDRESS_TAG) {
+        /* Imported addresses do not select legacy UI/quality/filter policy. */
+        flags &= ~(uint64_t)(BGFX_SAMPLER_U_MASK | BGFX_SAMPLER_V_MASK);
+        const unsigned u = jce_texture_sampler_address_u(mode);
+        const unsigned v = jce_texture_sampler_address_v(mode);
+        if (u == JCE_TEXTURE_ADDRESS_CLAMP) flags |= BGFX_SAMPLER_U_CLAMP;
+        else if (u == JCE_TEXTURE_ADDRESS_MIRROR) flags |= BGFX_SAMPLER_U_MIRROR;
+        if (v == JCE_TEXTURE_ADDRESS_CLAMP) flags |= BGFX_SAMPLER_V_CLAMP;
+        else if (v == JCE_TEXTURE_ADDRESS_MIRROR) flags |= BGFX_SAMPLER_V_MIRROR;
+    }
+    return flags;
 }
 
 /* Does this format have an sRGB view ON THIS DEVICE?
@@ -331,7 +344,7 @@ static JceTexture texture_from_rgba8_ex(const uint8_t *src_pixels, uint32_t w, u
      * `shrunk` is tightly packed; the mip-0 copy below consumes it in place
      * of the surface and frees it after the bgfx blob is filled. */
     uint8_t *shrunk = NULL;
-    if (mode != JCE_TEX_CLAMP) {
+    if (jce_texture_sampler_policy(mode) != JCE_TEX_CLAMP) {
         JceRenderRecommendation lrec = jce_renderer_get_recommendation();
         uint32_t cap = lrec.max_texture_size;
         if (cap >= 256u && (w > cap || h > cap)) {
@@ -454,7 +467,7 @@ static JceTexture texture_from_cooked_request(const JceAssetTexInfo *info,
     const void *pixels,size_t pixel_bytes,int sampler_mode,JceTextureRequestIdentity identity);
 
 static JceTextureCpu *texture_decode_owned(void *buf, size_t n,
-                                           int sampler_mode, const char *asset_path);
+    int sampler_mode, const char *asset_path, uint32_t max_dimension, uint64_t max_pixels);
 
 JceTextureCpu *jce_texture_decode_cpu(const JcePakArchive *pak,
                                       const char *asset_path,
@@ -504,13 +517,13 @@ JceTextureCpu *jce_texture_decode_cpu(const JcePakArchive *pak,
         return NULL;
     }
 
-    return texture_decode_owned(buf, n, sampler_mode, asset_path);
+    return texture_decode_owned(buf, n, sampler_mode, asset_path, 0, 0);
 }
 
 /* Both PAK and borrowed-memory/VFS paths accept cooked bytes. This owns buf
  * and releases it on every path, using the actual decompressed byte count. */
 static JceTextureCpu *texture_decode_owned(void *buf, size_t n,
-                                           int sampler_mode, const char *asset_path)
+    int sampler_mode, const char *asset_path, uint32_t max_dimension, uint64_t max_pixels)
 {
     JceTextureRequestIdentity identity=texture_identity(asset_path);
     /* ── Cooked path: .jceasset ── */
@@ -548,6 +561,11 @@ static JceTextureCpu *texture_decode_owned(void *buf, size_t n,
                 BGFX_TEXTURE_FORMAT_COUNT,NULL,-1);
             JCE_FREE(buf);return NULL;
         }
+        if (max_pixels && (info_chunk->original_size > 4096u ||
+            pixel_chunk->original_size > max_pixels * 8u)) {
+            LOG_WARN(LOG_TAG, "bounded cooked metadata/payload exceeds budget");
+            JCE_FREE(buf); return NULL;
+        }
         /* Read texture info (info chunk may include mip offsets after the struct). */
         void *info_buf = JCE_MALLOC((size_t)info_chunk->original_size);
         if (!info_buf) {
@@ -569,6 +587,12 @@ static JceTextureCpu *texture_decode_owned(void *buf, size_t n,
         memcpy(&tex_info, info_buf, sizeof(tex_info));
         JCE_FREE(info_buf);
 
+        if (max_pixels && (!tex_info.width || !tex_info.height ||
+            tex_info.width > max_dimension || tex_info.height > max_dimension ||
+            (uint64_t)tex_info.width * tex_info.height > max_pixels)) {
+            LOG_WARN(LOG_TAG, "bounded cooked dimensions/pixels exceed budget");
+            JCE_FREE(buf); return NULL;
+        }
         /* Read pixel data (RGBA8 or block-compressed mip chain). */
         size_t pixel_bytes = (size_t)pixel_chunk->original_size;
         void *tex_data = JCE_MALLOC(pixel_bytes);
@@ -606,8 +630,9 @@ static JceTextureCpu *texture_decode_owned(void *buf, size_t n,
 
     /* ── Raw path: PNG/JPG → jce_image → RGBA8 ── */
     int img_w = 0, img_h = 0;
-    uint8_t *rgba8 = jce_image_load_rgba8_from_memory(buf, (uint64_t)n,
-                                                      &img_w, &img_h);
+    uint8_t *rgba8 = max_pixels ? jce_image_load_rgba8_from_memory_bounded(buf,
+        (uint64_t)n, max_dimension, max_pixels, &img_w, &img_h) :
+        jce_image_load_rgba8_from_memory(buf, (uint64_t)n, &img_w, &img_h);
     JCE_FREE(buf);
 
     if (!rgba8) {
@@ -648,7 +673,19 @@ JceTextureCpu *jce_texture_decode_cpu_mem(const void *encoded, size_t size,
     void *owned = JCE_MALLOC(size);
     if (!owned) return NULL;
     memcpy(owned, encoded, size);
-    return texture_decode_owned(owned, size, sampler_mode, "(memory)");
+    return texture_decode_owned(owned, size, sampler_mode, "(memory)", 0, 0);
+}
+
+JceTextureCpu *jce_texture_decode_cpu_mem_bounded(const void *encoded, size_t size,
+    int sampler_mode, uint32_t max_dimension, uint64_t max_pixels)
+{
+    if (!encoded || !size || !max_dimension || !max_pixels || max_pixels > SIZE_MAX / 8u)
+        return NULL;
+    void *owned = JCE_MALLOC(size);
+    if (!owned) return NULL;
+    memcpy(owned, encoded, size);
+    return texture_decode_owned(owned, size, sampler_mode, "(bounded memory)",
+                                max_dimension, max_pixels);
 }
 
 bool jce_texture_decode_cooked_rgba8(const void *encoded, size_t size,
@@ -727,7 +764,7 @@ JceTexture jce_texture_upload_cpu(JceTextureCpu *c)
     } else if (c->rgba8) {
         uint32_t w = c->rgba8_w, h = c->rgba8_h;
         uint32_t cap = 0;
-        if (c->sampler_mode != JCE_TEX_CLAMP) {
+        if (jce_texture_sampler_policy(c->sampler_mode) != JCE_TEX_CLAMP) {
             JceRenderRecommendation recommendation = jce_renderer_get_recommendation();
             if (recommendation.max_texture_size >= 256u) cap = recommendation.max_texture_size;
         }

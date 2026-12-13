@@ -84,6 +84,7 @@
 [absolute-bands]
 # Bands that are NOT base-relative.
 1-1      morph-deform  ONE compute dispatch per morph-bearing primitive, writing the vertex buffer the colour pass draws. Below every scene base ON PURPOSE: bgfx runs views in ascending id order, so any id above a base would execute AFTER the draw that reads its output and the mesh would be one frame behind its own animation. 1 is the free id between the renderer's direct-to-backbuffer pair (0 = JCE_VIEW_MAIN_3D, 2 = JCE_VIEW_DEBUG) and the lowest scene base (editor Scene View, 3). One id serves every primitive and instance -- a dispatch carries its own bindings and reads no view state
+150-165  runtime-project-postfx  ALIAS: standalone runtime only, excluded from editor hosts. After the runtime scene span (30..146), separate from stock 100..120, before UI. Editor-only modal baking and viewport passes do not share this runtime.
 127-228  impostor-bake  MODAL: overlaps the game-view span by necessity (1 + gridN^2 + 1 contiguous ids do not exist once two viewport bases are placed in 256 views), so both editor viewports yield while jce_impostor_bake_in_flight()
 232-236  RETIRED  init-clear band, reclaimed; had no consumer in the tree
 237-237  probe-capture-blit  the blit that copies one finished cube face into the read-back staging texture. It must sort AFTER a full scene render, and the highest viewport base (game view, 120) claims through 236, so this is the first id past every base-relative claim. RECLAIMED from the retired init-clear band above, which had no consumer

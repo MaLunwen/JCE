@@ -834,6 +834,41 @@ typedef struct JceScriptHost {
      * zero dimensions mean unavailable. Same units as Canvas/pointer_position.
      * Main-thread; absent sized-host callbacks return two zeros. */
     void (*viewport_size)(void *user, float out_wh[2]);
+    /* APPENDED independent asynchronous text store. Main/host-owner thread.
+     * Missing callbacks mean unavailable. These producers return owned JSON,
+     * freed exactly once by save_text_free, even if a VM copy fails. Poll does
+     * not consume a result; release invalidates its token. Fixed16lowerhex token
+     * strings preserve all64bits in every language (never a floating number).
+     * Submit status accepted is not committed IO; poll completed carries the
+     * actual Core result. Cancel is best-effort; only cancelled outcome proves
+     * Core IO did not begin. Unknown/read failure never means a fresh session.
+     * Writes use exact UTF8/noNUL <=1MiB; keys1..64lowerASCII[a-z0-9_-].
+     * create_new=true never replaces; false explicitly chooses atomic upsert,
+     * not compare-and-swap/fsync. Availability alone promises no IO success. */
+    bool (*save_available)(void *user);
+    char *(*save_read)(void *user, const char *key);
+    char *(*save_write)(void *user, const char *key, const char *text, bool create_new);
+    char *(*save_poll)(void *user, const char *request);
+    bool (*save_cancel)(void *user, const char *request);
+    bool (*save_release)(void *user, const char *request);
+    void (*save_text_free)(void *user, char *text);
+
+    /* APPENDED. Binary view is borrowed during the call. The host copies
+     * successful input before returning. Request resolves 0=missing,
+     * 1=pending, 2=ready, 3=failed. Release follows entity retirement. */
+    bool (*register_generated_glb)(void *user, const char *path,
+                                   const uint8_t *bytes, uint32_t size);
+    int (*request_generated_glb)(void *user, const char *path);
+    bool (*release_generated_glb)(void *user, const char *path);
+    /* Write all local TRS fields together using the same degree Euler angles
+     * as set_rotation. False for a missing transform or an unavailable host. */
+    bool (*set_local_trs)(void *user, JceScriptEntity e, float px, float py, float pz,
+                          float rx, float ry, float rz, float sx, float sy, float sz);
+    /* Columns of a local affine transform. Reject shear or a singular axis
+     * without changing the entity. Signed scale is retained for reflections. */
+    bool (*set_local_affine)(void *user, JceScriptEntity e,
+                             float xx, float xy, float xz, float yx, float yy, float yz,
+                             float zx, float zy, float zz, float px, float py, float pz);
 } JceScriptHost;
 
 typedef struct JceScript JceScript;

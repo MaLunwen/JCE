@@ -176,6 +176,15 @@ static const char *const g_calls[] = {
     "jce.stat_get('stat_get_id', 1784.25)",
     "jce.stat_flush()",
     "jce.get_viewport_size()",
+    "jce.save_available()",
+    "jce.save_read('save_read_key')",
+    "jce.save_write('save_write_key', 'save_write_text', false)",
+    NULL,
+    "jce.save_poll('save_poll_request')",
+    "jce.save_cancel('save_cancel_request')",
+    "jce.save_release('save_release_request')",
+    "jce.set_local_trs(13, 1204.125, 863.25, 352.5, 510.5, 2375.0, 1041.125, 1736.5, 1125.25, 1235.5)",
+    "jce.set_local_affine(52, 1005.375, 2055.125, 2249.125, 721.75, 669.75, 2473.0, 1307.375, 158.25, 2243.25, 510.125, 368.5, 1136.875)",
     "jce.get_position(78)",
     "jce.set_position(80, 106.375, 1674.125, 2181.125)",
     "jce.get_rotation(89)",
@@ -285,6 +294,14 @@ static const char *const g_calls[] = {
     "jce.stat_get('stat_get_id', 1784.25)",
     "jce.stat_flush()",
     "jce.get_viewport_size()",
+    "jce.save_available()",
+    "jce.save_read('save_read_key')",
+    "jce.save_write('save_write_key', 'save_write_text', false)",
+    "jce.save_poll('save_poll_request')",
+    "jce.save_cancel('save_cancel_request')",
+    "jce.save_release('save_release_request')",
+    "jce.set_local_trs(13, 1204.125, 863.25, 352.5, 510.5, 2375.0, 1041.125, 1736.5, 1125.25, 1235.5)",
+    "jce.set_local_affine(52, 1005.375, 2055.125, 2249.125, 721.75, 669.75, 2473.0, 1307.375, 158.25, 2243.25, 510.125, 368.5, 1136.875)",
 };
 
 static const char *const g_skips[] = {
@@ -413,6 +430,23 @@ static const char *const g_skips[] = {
     NULL,
     NULL,
     NULL,
+    "strict-create_new-is-a-compile-error-in-java",
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
     NULL,
     NULL,
     NULL,
@@ -522,7 +556,7 @@ static const char *const g_skips[] = {
 };
 
 static const int g_partial[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 };
 
 

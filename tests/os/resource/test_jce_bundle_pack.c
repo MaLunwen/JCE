@@ -39,6 +39,7 @@
 static char g_root[1024];
 static int  g_error_count;
 static int  g_warning_count;
+static int  g_reused_count;
 static char g_last_error[512];
 
 void setUp(void)
@@ -57,6 +58,7 @@ void setUp(void)
     TEST_ASSERT_TRUE(jce_fs_host_create_directory(g_root));
     g_error_count = 0;
     g_warning_count = 0;
+    g_reused_count = 0;
     g_last_error[0] = '\0';
 }
 
@@ -75,6 +77,7 @@ static void join_path(char *out, size_t cap, const char *leaf)
 static void log_sink(JceBundlePackLogLevel level, const char *msg, void *user)
 {
     (void)user;
+    if (msg && strncmp(msg, "reused ", 7) == 0) ++g_reused_count;
     if (level == JCE_BUNDLE_PACK_LOG_ERROR) {
         ++g_error_count;
         snprintf(g_last_error, sizeof(g_last_error), "%s", msg ? msg : "");
@@ -1433,9 +1436,181 @@ static void test_catalog_threshold_preserves_local_assets_and_shared_boot_policy
     TEST_ASSERT_EQUAL_INT(0, g_error_count);
 }
 
+
+static void write_project_identity(const char *id)
+{
+    char path[1200], json[256];
+    join_path(path, sizeof(path), "jce_project.json");
+    if (id) snprintf(json, sizeof(json),
+        "{\"project_id\":\"%s\",\"unrelated\":{\"retained\":true}}", id);
+    else snprintf(json, sizeof(json), "{\"unrelated\":{\"retained\":true}}");
+    TEST_ASSERT_TRUE(jce_fs_host_write_all(path, json, strlen(json)));
+}
+
+static void packed_identity_path(const char *out, char *path, size_t capacity)
+{
+    char catalog_path[1400];
+    snprintf(catalog_path, sizeof(catalog_path), "%s/bundle_catalog.json", out);
+    JceFileSystem *fs = jce_fs_create(); TEST_ASSERT_NOT_NULL(fs);
+    JceBundleCatalog *catalog = jce_bundle_catalog_open(fs, catalog_path);
+    TEST_ASSERT_NOT_NULL(catalog);
+    const char *file = jce_bundle_catalog_file(catalog, "identity");
+    TEST_ASSERT_NOT_NULL(file);
+    snprintf(path, capacity, "%s/%s", out, file);
+    jce_bundle_catalog_close(catalog); jce_fs_destroy(fs);
+}
+
+static void check_packed_identity(const char *out, const char *id)
+{
+    char path[1400], value[JCE_PROJECT_IDENTITY_CAPACITY];
+    const JceProjectIdentityStatus expected = id ? JCE_PROJECT_IDENTITY_VALID
+                                               : JCE_PROJECT_IDENTITY_ABSENT;
+    packed_identity_path(out, path, sizeof(path));
+    JceFileSystem *fs = jce_fs_create(); TEST_ASSERT_NOT_NULL(fs);
+    JceBundleFile *file = jce_bundle_file_open(fs, path, NULL);
+    TEST_ASSERT_NOT_NULL(file);
+    memset(value, 'x', sizeof(value));
+    TEST_ASSERT_EQUAL_INT(expected, jce_bundle_file_project_identity(
+        file, value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING(id ? id : "", value);
+    jce_bundle_file_close(file);
+    size_t path_size = strlen(path);
+    TEST_ASSERT_TRUE(path_size + 5u < sizeof(path));
+    memcpy(path + path_size, ".json", 6);
+    uint64_t size = 0; void *bytes = jce_fs_host_read_all(path, &size);
+    TEST_ASSERT_NOT_NULL(bytes);
+    TEST_ASSERT_EQUAL_INT(expected, jce_project_identity_parse_json(
+        bytes, (size_t)size, value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING(id ? id : "", value);
+    jce_fs_buffer_free(bytes);
+    snprintf(path, sizeof(path), "%s/bundle_catalog.json", out);
+    JceBundleCatalog *catalog = jce_bundle_catalog_open(fs, path);
+    TEST_ASSERT_NOT_NULL(catalog);
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_bundle_catalog_project_identity(catalog, "identity", value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING("", value);
+    TEST_ASSERT_TRUE(jce_bundle_mount(catalog, "identity"));
+    TEST_ASSERT_EQUAL_INT(expected, jce_bundle_catalog_project_identity(
+        catalog, "identity", value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING(id ? id : "", value);
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_bundle_catalog_project_identity(catalog, "missing", value, sizeof(value)));
+    TEST_ASSERT_TRUE(jce_bundle_unmount(catalog, "identity"));
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_bundle_catalog_project_identity(catalog, "identity", value, sizeof(value)));
+    jce_bundle_catalog_close(catalog); jce_fs_destroy(fs);
+}
+
+static void test_authored_identity_travels_and_id_only_changes_bust_reuse(void)
+{
+    static const char a[] = "0123456789abcdef0123456789abcdef";
+    static const char b[] = "1123456789abcdef0123456789abcdef";
+    const char *ids[] = {a, a, b, NULL, NULL};
+    const int reuse[] = {0, 1, 0, 0, 1};
+    char scene[1200], out[1200], previous[1400] = "";
+    char prior_build_hash[17] = "";
+    join_path(scene, sizeof(scene), "identity.scene");
+    static const char json[] = "{\"entities\":[]}";
+    TEST_ASSERT_TRUE(jce_fs_host_write_all(scene, json, sizeof(json)-1));
+    const char *files[] = {scene}; JceBundlePackOptions opts;
+    init_single_file_opts(&opts, scene, out, files);
+    opts.single_file_mode = false; opts.project_root = g_root;
+    for (unsigned i = 0; i < 5; ++i) {
+        snprintf(out, sizeof(out), "%s/out%u", g_root, i);
+        write_project_identity(ids[i]); opts.prev_catalog = i ? previous : NULL;
+        g_reused_count = 0;
+        TEST_ASSERT_EQUAL_INT(0, jce_bundle_pack_run(&opts, log_sink, NULL));
+        TEST_ASSERT_EQUAL_INT(reuse[i], g_reused_count);
+        check_packed_identity(out, ids[i]);
+        char sidecar[1400]; uint64_t metadata_size = 0;
+        char artifact[1300]; packed_identity_path(out, artifact, sizeof(artifact));
+        snprintf(sidecar, sizeof(sidecar), "%s.json", artifact);
+        void *metadata = jce_fs_host_read_all(sidecar, &metadata_size);
+        TEST_ASSERT_NOT_NULL(metadata);
+        cJSON *root = cJSON_ParseWithLength(metadata, (size_t)metadata_size);
+        TEST_ASSERT_NOT_NULL(root);
+        const cJSON *hash = cJSON_GetObjectItemCaseSensitive(root, "build_hash");
+        TEST_ASSERT_TRUE(cJSON_IsString(hash));
+        if (i == 1 || i == 4) TEST_ASSERT_EQUAL_STRING(prior_build_hash, hash->valuestring);
+        if (i == 2 || i == 3) TEST_ASSERT_NOT_EQUAL(0, strcmp(prior_build_hash, hash->valuestring));
+        snprintf(prior_build_hash, sizeof(prior_build_hash), "%s", hash->valuestring);
+        cJSON_Delete(root); jce_fs_buffer_free(metadata);
+        snprintf(previous, sizeof(previous), "%s/bundle_catalog.json", out);
+    }
+    /* A matching catalog hash cannot attest a carrier replaced with B. */
+    char source[1400], destination[1400]; uint64_t size = 0;
+    char source_out[1200], destination_out[1200];
+    snprintf(source_out, sizeof(source_out), "%s/out2", g_root);
+    packed_identity_path(source_out, source, sizeof(source));
+    void *bytes = jce_fs_host_read_all(source, &size); TEST_ASSERT_NOT_NULL(bytes);
+    snprintf(destination_out, sizeof(destination_out), "%s/out1", g_root);
+    packed_identity_path(destination_out, destination, sizeof(destination));
+    TEST_ASSERT_TRUE(jce_fs_host_write_all(destination, bytes, size));
+    jce_fs_buffer_free(bytes);
+    write_project_identity(a);
+    snprintf(previous, sizeof(previous), "%s/out1/bundle_catalog.json", g_root);
+    snprintf(out, sizeof(out), "%s/out5", g_root); opts.prev_catalog = previous;
+    g_reused_count = 0;
+    TEST_ASSERT_EQUAL_INT(0, jce_bundle_pack_run(&opts, log_sink, NULL));
+    TEST_ASSERT_EQUAL_INT(0, g_reused_count); check_packed_identity(out, a);
+    /* The actual A carrier alone cannot attest stale sidecar metadata. */
+    snprintf(source_out, sizeof(source_out), "%s/out0", g_root);
+    packed_identity_path(source_out, source, sizeof(source));
+    char sidecar[1500]; snprintf(sidecar, sizeof(sidecar), "%s.json", source);
+    uint64_t metadata_size = 0;
+    void *metadata = jce_fs_host_read_all(sidecar, &metadata_size);
+    TEST_ASSERT_NOT_NULL(metadata);
+    for (unsigned i = 0; i < 3; ++i) {
+        cJSON *root = cJSON_ParseWithLength(metadata, (size_t)metadata_size);
+        TEST_ASSERT_NOT_NULL(root); cJSON_DeleteItemFromObjectCaseSensitive(root, "project_id");
+        if (i == 1) TEST_ASSERT_NOT_NULL(cJSON_AddStringToObject(root,"project_id",b));
+        char *text = cJSON_PrintUnformatted(root); TEST_ASSERT_NOT_NULL(text);
+        if (i == 2) TEST_ASSERT_TRUE(jce_fs_host_remove_file(sidecar));
+        else TEST_ASSERT_TRUE(jce_fs_host_write_all(sidecar,text,strlen(text)));
+        cJSON_free(text); cJSON_Delete(root);
+        snprintf(previous,sizeof(previous),"%s/out0/bundle_catalog.json",g_root);
+        snprintf(out,sizeof(out),"%s/out%u",g_root,i+6); opts.prev_catalog=previous;
+        g_reused_count=0;
+        TEST_ASSERT_EQUAL_INT(0,jce_bundle_pack_run(&opts,log_sink,NULL));
+        TEST_ASSERT_EQUAL_INT(0,g_reused_count); check_packed_identity(out,a);
+    }
+    jce_fs_buffer_free(metadata);
+}
+
+static void test_invalid_explicit_project_identity_refuses_publication(void)
+{
+    char scene[1200], out[1200], manifest[1200], bundle[1400];
+    join_path(scene, sizeof(scene), "identity.scene");
+    join_path(out, sizeof(out), "out");
+    join_path(manifest, sizeof(manifest), "jce_project.json");
+    TEST_ASSERT_TRUE(jce_fs_host_write_all(scene, "{\"entities\":[]}", 15));
+    const char *files[] = {scene}; JceBundlePackOptions opts;
+    init_single_file_opts(&opts, scene, out, files); opts.project_root = g_root;
+    const char *bad[] = {
+        "{\"project_id\":\"bad\"}",
+        "{\"project_id\":\"0123456789abcdef0123456789abcdef\",\"project_\\u0069d\":\"1123456789abcdef0123456789abcdef\"}",
+        "{\"project_id\":\"0123456789abcdef0123456789abcdef\\u0000\"}",
+        "{\"project_id\":\"0123456789abcdef0123456789abcdef\"}junk"
+    };
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); ++i) {
+        TEST_ASSERT_TRUE(jce_fs_host_write_all(manifest, bad[i], strlen(bad[i])));
+        TEST_ASSERT_NOT_EQUAL(0, jce_bundle_pack_run(&opts, log_sink, NULL));
+        snprintf(bundle, sizeof(bundle), "%s/identity.jbundle", out);
+        TEST_ASSERT_FALSE(jce_fs_host_exists_file(bundle));
+    }
+    size_t huge_size = JCE_PROJECT_IDENTITY_JSON_MAX_BYTES + 1u;
+    char *huge = jce_malloc(huge_size); TEST_ASSERT_NOT_NULL(huge);
+    memset(huge, ' ', huge_size); memcpy(huge, "{}", 2);
+    TEST_ASSERT_TRUE(jce_fs_host_write_all(manifest, huge, huge_size)); jce_free(huge);
+    TEST_ASSERT_NOT_EQUAL(0, jce_bundle_pack_run(&opts, log_sink, NULL));
+    TEST_ASSERT_FALSE(jce_fs_host_exists_file(bundle));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_authored_identity_travels_and_id_only_changes_bust_reuse);
+    RUN_TEST(test_invalid_explicit_project_identity_refuses_publication);
     RUN_TEST(test_small_bc_texture_keeps_pixels_and_memory_decode);
     RUN_TEST(test_cooked_texture_decodes_to_rgba);
     RUN_TEST(test_single_file_scene_only_succeeds);

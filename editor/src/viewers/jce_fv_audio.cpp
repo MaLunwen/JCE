@@ -2,10 +2,11 @@
  * jce_fv_audio.cpp  Audio file viewer — play/pause, seek, waveform.
  *
  * Creates a standalone JceAudio instance for previewing audio files
- * in the file viewer.  Supports WAV, OGG, MP3, and FLAC.
+ * in the file viewer. MIDI notes follow the same consumed-PCM transport.
  */
 
 #include "jce_fv_common.h"
+#include "jce_fv_midi_roll.h"
 #include <jce/api_audio.h>
 #include <jce/api_core.h>
 
@@ -32,6 +33,10 @@ struct AudioState {
     float waveform_progress;
     uint64_t trace_next_ms;
     uint8_t waveform_peaks[JCE_AUDIO_FILE_WAVEFORM_BINS];
+    JceMidiRollStatus midi_status;
+    JceMidiRollInfo midi_info;
+    FvMidiRollView midi_view;
+    bool midi_loop;
 
     /* Scrub control: avoid per-frame seek noise while dragging. */
     bool           scrubbing;
@@ -45,6 +50,7 @@ enum {
     AUDIO_SCRUB_NONE = 0,
     AUDIO_SCRUB_SLIDER,
     AUDIO_SCRUB_WAVEFORM,
+    AUDIO_SCRUB_MIDI,
 };
 static AudioState s_audio[AUDIO_STATE_MAX];
 
@@ -253,6 +259,7 @@ static AudioState *ensure_loaded(FvTab *tab)
     double duration=0.0;
     jce_audio_file_format(st->file,&st->channels,&st->samplerate,&duration);
     st->duration=(float)duration;
+    st->midi_status = jce_audio_file_midi_roll(st->file, &st->midi_info);
     st->loaded   = true;
 
     /* A restored or merely selected tab must remain silent until Play. */
@@ -357,6 +364,10 @@ void fv_render_audio(FvTab *tab)
     if (ImGui::Button(" |< ")) {
         seek_state(st,0.0,st->playing);
     }
+    if (st->midi_status != JCE_MIDI_ROLL_NOT_MIDI) {
+        ImGui::SameLine();
+        ImGui::Checkbox(jce_editor_i18n("animationEditor.field.loop"), &st->midi_loop);
+    }
     ImGui::SameLine();
     ImGui::Text("%.2fs / %.2fs", cur, dur);
 
@@ -370,7 +381,7 @@ void fv_render_audio(FvTab *tab)
             update_scrub(st, AUDIO_SCRUB_SLIDER, cur);
     } else if (st->scrubbing && st->scrub_owner == AUDIO_SCRUB_SLIDER) {
         finish_scrub(st, AUDIO_SCRUB_SLIDER);
-    } else if (seek_changed && st->voice != JCE_VOICE_INVALID) {
+    } else if (seek_changed) {
         seek_state(st,cur,st->playing);
     }
     ImGui::PopItemWidth();
@@ -380,9 +391,10 @@ void fv_render_audio(FvTab *tab)
     /* Waveform. */
     ImVec2 avail = ImGui::GetContentRegionAvail();
     float wf_h = avail.y > 120.0f ? 120.0f : avail.y;
+    if (st->midi_status == JCE_MIDI_ROLL_READY) wf_h = ImGui::GetFontSize() * 2.5f;
     if (wf_h < 40.0f) wf_h = 40.0f;
     ImVec2 wf_pos = ImGui::GetCursorScreenPos();
-    ImVec2 wf_size = ImVec2(avail.x, wf_h);
+    ImVec2 wf_size = ImVec2(avail.x > 1.0f ? avail.x : 1.0f, wf_h);
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     draw_waveform(dl, wf_pos, wf_size, st, frac);
@@ -400,16 +412,33 @@ void fv_render_audio(FvTab *tab)
         finish_scrub(st, AUDIO_SCRUB_WAVEFORM);
     }
 
-    /* Auto-stop when playback reaches the end. */
+    if (st->midi_status == JCE_MIDI_ROLL_READY) {
+        ImGui::TextUnformatted(jce_editor_i18n("viewer.midi.pianoRoll"));
+        const double roll_time = st->scrubbing ? st->pending_seek : jce_audio_file_time(st->file);
+        const auto seek = fv_draw_midi_roll(st->midi_view, st->file, st->midi_info, roll_time, st->duration);
+        if (seek.dragging) {
+            begin_scrub(st, AUDIO_SCRUB_MIDI, (float)seek.seconds);
+        } else {
+            finish_scrub(st, AUDIO_SCRUB_MIDI);
+        }
+    } else if (st->midi_status == JCE_MIDI_ROLL_UNAVAILABLE) {
+        ImGui::TextDisabled("%s", jce_editor_i18n("viewer.midi.unavailable"));
+    }
+
+    /* MIDI preview looping restarts the same stream after its final consumed frame. */
     if (st->playing && st->voice != JCE_VOICE_INVALID &&
         jce_audio_file_eof(st->file)) {
-        jce_audio_stop(st->audio, st->voice);
-        st->voice = JCE_VOICE_INVALID;
-        st->playing = false;
+        if (st->midi_loop) {
+            seek_state(st, 0.0, true);
+        } else {
+            jce_audio_stop(st->audio, st->voice);
+            st->voice = JCE_VOICE_INVALID;
+            st->playing = false;
+        }
     }
 
     /* Space key toggles play/pause when the file viewer is focused. */
-    if (ui_focused && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+    if (ui_focused && !st->scrubbing && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
         if (!st->playing) {
             stop_other_playback(tab->path);
             if (st->voice == JCE_VOICE_INVALID)

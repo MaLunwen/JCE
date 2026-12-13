@@ -27,7 +27,7 @@ static void *copy_payload(const char *text, uint64_t *out_size)
 
 static void *make_node_limit_payload(uint64_t *out_size)
 {
-	const int count = 16385;
+	const int count = 16384; /* Root plus leaves is one past the node limit. */
 	size_t cap = (size_t)count * 2u + 3u;
 	char *text = (char *)jce_malloc(cap);
 	size_t at = 0;
@@ -38,6 +38,32 @@ static void *make_node_limit_payload(uint64_t *out_size)
 		if (i)
 			text[at++] = ',';
 		text[at++] = '0';
+	}
+	text[at++] = ']';
+	text[at] = '\0';
+	*out_size = (uint64_t)at;
+	return text;
+}
+
+static void *make_wide_array_payload(uint64_t *out_size)
+{
+	/* Root plus 16383 leaves exactly fills the existing node budget. The
+	 * mixed values also expose skipped, duplicated or nil array entries. */
+	static const char *const values[] = {"17", "null", "false", "true"};
+	const int count = 16383;
+	char *text = (char *)jce_malloc((size_t)count * 6u + 2u);
+	size_t at = 0;
+
+	TEST_ASSERT_NOT_NULL(text);
+	text[at++] = '[';
+	for (int i = 0; i < count; ++i) {
+		const char *value = values[i % 4];
+		size_t size = strlen(value);
+
+		if (i)
+			text[at++] = ',';
+		memcpy(text + at, value, size);
+		at += size;
 	}
 	text[at++] = ']';
 	text[at] = '\0';
@@ -69,6 +95,10 @@ static void *mock_read_file(void *user, const char *path, uint64_t *out_size)
 	}
 	if (strcmp(path, "data/many.json") == 0)
 		return make_node_limit_payload(out_size);
+	if (strcmp(path, "data/wide.json") == 0)
+		return make_wide_array_payload(out_size);
+	if (strcmp(path, "data/nested.json") == 0)
+		return copy_payload("[[],[null,false,[],[17,true]],{}]", out_size);
 	if (strcmp(path, "data/scalar.json") == 0)
 		return copy_payload("42", out_size);
 	if (strcmp(path, "data/oversize.json") == 0) {
@@ -110,6 +140,34 @@ static void test_asset_read_json_converts_structured_values_and_null(void)
 	jce_script_destroy(vm);
 }
 
+static void test_asset_read_json_preserves_wide_and_nested_arrays(void)
+{
+	JceScriptHost host = {0};
+	JceScript *vm;
+	JceScriptInstance inst;
+
+	host.user = &g_rec;
+	host.read_file = mock_read_file;
+	vm = jce_script_create(&host);
+	TEST_ASSERT_NOT_NULL(vm);
+	inst = jce_script_instantiate_source(vm, "@asset_json_arrays",
+		"local d, err = jce.asset_read_json('data/wide.json')\n"
+		"assert(err == nil and #d == 16383)\n"
+		"local expected = {17, jce.json_null, false, true}\n"
+		"for i = 1, #d do assert(d[i] == expected[(i - 1) % 4 + 1]) end\n"
+		"assert(d[16384] == nil)\n"
+		"local n, nested_err = jce.asset_read_json('data/nested.json')\n"
+		"assert(nested_err == nil and #n == 3 and #n[1] == 0)\n"
+		"assert(#n[2] == 4 and n[2][1] == jce.json_null)\n"
+		"assert(n[2][2] == false and #n[2][3] == 0)\n"
+		"assert(#n[2][4] == 2 and n[2][4][1] == 17 and n[2][4][2])\n"
+		"assert(type(n[3]) == 'table' and next(n[3]) == nil)\n"
+		"return {}\n", 1);
+	TEST_ASSERT_NOT_EQUAL(0, inst);
+	TEST_ASSERT_EQUAL_INT(2, g_rec.calls);
+	jce_script_destroy(vm);
+}
+
 static void test_asset_read_json_returns_stable_failure_codes(void)
 {
 	JceScriptHost host = {0};
@@ -133,6 +191,8 @@ static void test_asset_read_json_returns_stable_failure_codes(void)
 		"expect('data/many.json', 'node_limit')\n"
 		"expect('data/scalar.json', 'invalid_root')\n"
 		"expect('data/oversize.json', 'too_large')\n"
+		"local valid, err = jce.asset_read_json('data/valid.json')\n"
+		"assert(err == nil and valid.values[2] == jce.json_null)\n"
 		"return {}\n", 1);
 	TEST_ASSERT_NOT_EQUAL(0, inst);
 	jce_script_destroy(vm);
@@ -142,6 +202,7 @@ int main(void)
 {
 	UNITY_BEGIN();
 	RUN_TEST(test_asset_read_json_converts_structured_values_and_null);
+	RUN_TEST(test_asset_read_json_preserves_wide_and_nested_arrays);
 	RUN_TEST(test_asset_read_json_returns_stable_failure_codes);
 	return UNITY_END();
 }

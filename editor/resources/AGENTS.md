@@ -8,23 +8,25 @@
 - `JCE_icon.png`            — editor window icon.
 - Shared defaults in `engine/ui/fonts/` supply stock Latin and CJK fallbacks.
   Installed fonts and explicit overrides retain priority.
-- `assets/i18n/`            — `<lang>.json` translation tables (loaded by `editor/src/core/jce_editor_i18n.cpp`).
+- `assets/i18n/<locale>.json` holds complete editor catalogs. `en.json` provides the source keys.
+- `assets/i18n/preview/<locale>.json` holds partial catalogs. Missing entries fall back at lookup. Keep the source text for Arabic in logical Unicode order.
+- `assets/locale-fonts/` contains editor-only fallback faces and their redistribution notices.
 
 ## Rules
 1. **Editor-only** — never mounted by the game runtime.
 2. **Fonts must include CJK ranges** (zh/ja/ko) — baseline ImGui Latin is not enough.
-3. **i18n JSON**: flat `"key": "translated"` pairs; key canonical order enforced by `scripts/tools sort_i18n.py`.
-4. **Add a new language** → drop `<lang>.json` here → register lang code in `jce_editor_config`.
+3. Use flat JSON key/value pairs and UTF-8 with LF. Keep printf arguments, template placeholders and literal command-line options intact.
+4. Use a stable locale code as the filename and set `_meta.nativeName` to the native language name. The editor discovers locales from its PAK and saves the code in preferences.
 5. **License**: every font's license note goes into `THIRD_PARTY_LICENSES.md`.
 
 ## Common tasks
 - **Edit translations** → modify `assets/i18n/<lang>.json` → run `python tools/sort_i18n.py` → commit.
-- **Add UI string** → add key in EN base; missing-key audit fires via `tools/lint/i18n_audit.py`.
+- Add new UI strings to English and all complete catalogs. Run `python tools/sort_i18n.py --check --strict` and `python tools/lint/i18n_audit.py`. Move a preview to the complete catalog directory after reviewing its translations, checking key parity, and testing menus, text layout and input in the editor.
 
-Cadence help distinguishes automatic authoring background (5 FPS) from unfocused
-Play (15 FPS). An explicit background preference overrides both through the
-existing cadence policy; displayed authoring defaults are not a Play throughput
-claim. Keep all locale defaults synchronized with that owner.
+Cadence help follows the shared editor preferences. Active and Play preview default
+to 60 FPS. Idle, pause and background add no cap until the user selects one.
+Positive project and editor bounds compose by the minimum. Keep all locales
+synchronized with the cadence owner.
 
 Build Profiles help in every locale distinguishes SDK-native CMake/Ninja builds
 from engine-workspace scripts/Conan, build-cache executable from Pack destination,

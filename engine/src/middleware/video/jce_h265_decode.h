@@ -25,6 +25,13 @@ typedef struct JceH265Decoder JceH265Decoder;
 JceH265Decoder *jce_h265_decoder_open(const void *hvcc,
                                       uint32_t hvcc_bytes);
 
+/* One independently coded HEIF tile. Confirm ispe against the SPS before
+ * allocating display planes, with one decoding thread per tile. */
+#if defined(JCE_ENABLE_PATENTED_CODECS) && JCE_ENABLE_PATENTED_CODECS
+JceH265Decoder *jce_h265_decoder_open_still(const void *hvcc, uint32_t bytes,
+                                            uint32_t width, uint32_t height);
+#endif
+
 /* Decode one access unit.  |hvcc_sample| is the raw MP4 sample in HVCC
  * format (length-prefixed NAL units).  |nal_length_size| is 1, 2, or 4
  * (from hvcC lengthSizeMinusOne + 1).

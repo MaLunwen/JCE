@@ -316,15 +316,18 @@ TEST_CASE_FIXTURE(GlobalCaptureFixture,
     const size_t before_shutdown = recorded().size();
     jce_editor_kpi_game_capture_global_disable();
     messages = recorded();
-    REQUIRE(messages.size() == before_shutdown + 1);
-    CHECK(messages.back() ==
+    REQUIRE(messages.size() == before_shutdown + 2);
+    CHECK(messages[before_shutdown] ==
         "Game View capture schedule ended reason=shutdown elapsed_seconds=0.100000000");
+    CHECK(messages.back() ==
+        "Game View capture unresolved reason=shutdown source_frame=6 submit_frame=7 "
+        "path=C:/tmp/first image.png");
     CHECK_FALSE(jce_editor_kpi_game_capture_global_active());
     CHECK_FALSE(jce_editor_kpi_game_capture_global_in_flight());
 }
 
 TEST_CASE_FIXTURE(GlobalCaptureFixture,
-                  "default and numeric capture retain deterministic size focus and restart")
+                  "default and numeric capture retain size and focus without rearming paths")
 {
     const char *sizes[] = {nullptr, "", "640x360"};
     for (const char *size : sizes) {
@@ -345,11 +348,101 @@ TEST_CASE_FIXTURE(GlobalCaptureFixture,
         jce_editor_kpi_game_capture_global_mark_complete(true);
         jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
         jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
-        REQUIRE(jce_editor_kpi_game_capture_global_due_path() != nullptr);
-        CHECK(std::strcmp(jce_editor_kpi_game_capture_global_due_path(),
-                          "C:/tmp/first image.png") == 0);
+        CHECK(jce_editor_kpi_game_capture_global_due_path() == nullptr);
+        CHECK_FALSE(jce_editor_kpi_game_capture_global_needs_focus());
     }
     CHECK_FALSE(configure("natural "));
     CHECK_FALSE(jce_editor_kpi_game_capture_global_active());
     CHECK_FALSE(jce_editor_kpi_game_capture_global_forces_render());
+}
+
+TEST_CASE_FIXTURE(GlobalCaptureFixture,
+                  "all global capture sizes retain first Play ownership through Stop")
+{
+    const char *sizes[] = {nullptr, "", "640x360", "natural"};
+    for (const char *size : sizes) {
+        CAPTURE(size ? size : "default");
+        REQUIRE(configure(size));
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.05);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
+        for (int i = 0; i < 3; ++i)
+            jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        CHECK(jce_editor_kpi_game_capture_global_due_path() == nullptr);
+        CHECK_FALSE(jce_editor_kpi_game_capture_global_needs_focus());
+        jce_editor_kpi_game_capture_global_mark_submitted(300, 301);
+        CHECK_FALSE(jce_editor_kpi_game_capture_global_in_flight());
+    }
+}
+
+TEST_CASE_FIXTURE(GlobalCaptureFixture,
+                  "all global capture sizes preserve admitted readback across rePlay")
+{
+    const char *sizes[] = {nullptr, "", "640x360", "natural"};
+    for (const char *size : sizes) {
+        CAPTURE(size ? size : "default");
+        REQUIRE(configure(size));
+        const size_t before = recorded().size();
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        jce_editor_kpi_game_capture_global_mark_submitted(17, 18);
+        REQUIRE(jce_editor_kpi_game_capture_global_in_flight());
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        CHECK(jce_editor_kpi_game_capture_global_in_flight());
+        CHECK(jce_editor_kpi_game_capture_global_due_path() == nullptr);
+        jce_editor_kpi_game_capture_global_mark_submitted(90, 91);
+        jce_editor_kpi_game_capture_global_mark_complete(true);
+        CHECK_FALSE(jce_editor_kpi_game_capture_global_in_flight());
+        CHECK(jce_editor_kpi_game_capture_global_due_path() == nullptr);
+        const auto messages = recorded();
+        REQUIRE(messages.size() == before + 3);
+        CHECK(messages[before + 2].find(
+            "Game View capture terminal success=1 source_frame=17 submit_frame=18 ") == 0);
+    }
+}
+
+TEST_CASE_FIXTURE(GlobalCaptureFixture,
+                  "all capture modes retain failure and ignore completion without admission")
+{
+    const char *sizes[] = {nullptr, "", "640x360", "natural"};
+    for (const char *size : sizes) {
+        REQUIRE(configure(size));
+        const size_t before = recorded().size();
+        jce_editor_kpi_game_capture_global_mark_complete(true);
+        CHECK(recorded().size() == before);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        jce_editor_kpi_game_capture_global_mark_submitted(21, 22);
+        jce_editor_kpi_game_capture_global_mark_complete(false);
+        CHECK_FALSE(jce_editor_kpi_game_capture_global_in_flight());
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        CHECK(jce_editor_kpi_game_capture_global_due_path() == nullptr);
+        jce_editor_kpi_game_capture_global_mark_complete(true);
+        const auto messages = recorded();
+        REQUIRE(messages.size() == before + 3);
+        CHECK(messages[before + 1].find(
+            "Game View capture terminal success=0 source_frame=21 submit_frame=22 ") == 0);
+    }
+}
+
+TEST_CASE_FIXTURE(GlobalCaptureFixture,
+                  "capture shutdown reports pending identity after Stop without success")
+{
+    const char *sizes[] = {nullptr, "", "640x360", "natural"};
+    for (const char *size : sizes) {
+        REQUIRE(configure(size));
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_PLAYING, 0.1);
+        jce_editor_kpi_game_capture_global_mark_submitted(23, 24);
+        jce_editor_kpi_game_capture_global_tick(JCE_EDITOR_KPI_PLAY_STOPPED, 1.0);
+        const size_t before_shutdown = recorded().size();
+        jce_editor_kpi_game_capture_global_disable();
+        jce_editor_kpi_game_capture_global_mark_complete(true);
+        const auto messages = recorded();
+        REQUIRE(messages.size() == before_shutdown + 1);
+        CHECK(messages.back() ==
+            "Game View capture unresolved reason=shutdown source_frame=23 submit_frame=24 "
+            "path=C:/tmp/first image.png");
+        jce_editor_kpi_game_capture_global_disable();
+        CHECK(recorded().size() == messages.size());
+    }
 }

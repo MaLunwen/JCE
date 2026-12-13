@@ -116,14 +116,10 @@ echo === Step 3: Locate host shaderc ===
 call "%~dp0jce_build_common.bat" shaderc require || goto :error
 set "HOST_SHADERC=%SHADERC_EXE%"
 
-:: -- Step 4: Conan install (skip if toolchain exists) --
+:: -- Step 4: Conan install through the shared compiler/ABI owner --
 echo === Step 4: Conan install (wasm) ===
-if exist "%TOOLCHAIN%" (
-    echo   Toolchain exists, skipping. Use --clean to force.
-) else (
-    conan install . -pr:b conan/profiles/windows-x64 -pr:h conan/profiles/wasm -c "tools.cmake.cmaketoolchain:user_toolchain=['%EMSCRIPTEN_CMAKE_UNIX%']" -c "tools.build:compiler_executables={'c': '%EMCC_UNIX%', 'cpp': '%EMPP_UNIX%'}" --output-folder=%CONAN_DIR% --build=missing
-    if errorlevel 1 goto :error
-)
+py -3 "%~dp0jce.py" web-conan
+if errorlevel 1 goto :error
 
 if not exist "%TOOLCHAIN%" (
     echo ERROR: Conan toolchain not found: %TOOLCHAIN%

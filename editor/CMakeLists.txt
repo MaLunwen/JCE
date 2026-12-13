@@ -13,18 +13,44 @@ endif()
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
+# This provider needs both embedded archives. Select it below when host packing supports it.
+list(REMOVE_ITEM EDITOR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/core/jce_editor_stock_provider.cpp")
 add_executable(JCE_Editor ${EDITOR_SOURCES})
 
+# Optional statically linked project Play code. No DLL, no second JCE runtime,
+# no project files copied beside the editor exe. The default distribution is
+# project-agnostic; only an explicit developer opt-in compiles Cinderwatch.
+option(JCE_EDITOR_LINK_CINDERWATCH
+    "Compile the local Cinderwatch native game callbacks into this editor" OFF)
+# The verified one-command installer explicitly opts into this persistently;
+# a normal editor build without the environment retains the cached choice.
+if("$ENV{JCE_EDITOR_LINK_CINDERWATCH}" STREQUAL "1")
+    set(JCE_EDITOR_LINK_CINDERWATCH ON CACHE BOOL
+        "Compile the local Cinderwatch native game callbacks into this editor" FORCE)
+endif()
+if(JCE_EDITOR_LINK_CINDERWATCH)
+    set(_cw_src "${PROJECT_SOURCE_DIR}/tests/consumers/cinderwatch/src/main.c")
+    if(NOT EXISTS "${_cw_src}")
+        message(FATAL_ERROR "Cinderwatch project src/main.c missing")
+    endif()
+    target_sources(JCE_Editor PRIVATE "${_cw_src}")
+    set_source_files_properties("${_cw_src}" PROPERTIES
+        COMPILE_DEFINITIONS "CINDERWATCH_EDITOR_HOST=1;JCE_APP_AUTHORED_CAMERA_ONLY=1")
+    target_compile_definitions(JCE_Editor PRIVATE JCE_EDITOR_LINK_CINDERWATCH=1)
+    target_include_directories(JCE_Editor PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/consumers/cinderwatch/src")
+endif()
+
 # Optional linker map for the binary-size report (tools/gen_binsize_report.py).
-if(COMMAND jce_emit_link_map)
+if(MSVC)
+	jce_emit_link_map(JCE_Editor REQUIRED)
+else()
 	jce_emit_link_map(JCE_Editor)
 endif()
 # Verify the symbols selected by the linker: bimg embeds a slower dav1d with
 # the same names. Keep the editor a JCE-only consumer and fail wrong bindings.
 if(MSVC)
-    set(_codec_map "${CMAKE_BINARY_DIR}/reports/JCE_Editor.map")
-    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/reports")
-    target_link_options(JCE_Editor PRIVATE "/MAP:${_codec_map}")
+    get_target_property(_codec_map JCE_Editor JCE_BINARY_MAP)
     add_custom_command(TARGET JCE_Editor POST_BUILD
         COMMAND "${CMAKE_COMMAND}" "-DMAP_FILE=${_codec_map}"
             -P "${PROJECT_SOURCE_DIR}/engine/cmake/JCEVerifyCodecLink.cmake"
@@ -228,11 +254,36 @@ else()
 	               "${_EDITOR_ASM_EMBED}" @ONLY)
 	enable_language(ASM)
 	set_source_files_properties("${_EDITOR_ASM_EMBED}"
-		PROPERTIES LANGUAGE ASM GENERATED TRUE)
+		PROPERTIES LANGUAGE ASM GENERATED TRUE OBJECT_DEPENDS "${EDITOR_PAK_FILE}")
 	target_sources(JCE_Editor PRIVATE "${_EDITOR_ASM_EMBED}")
 endif()
 
 add_dependencies(JCE_Editor PackEditorAssets)
+
+if(JCE_EMBED_ENGINE_SHADERS)
+	# A cross SDK may bring an older host packer. Such builds keep using the
+	# ordinary standalone stock archive until a matching host tool is supplied.
+	set(_editor_stock_supported TRUE)
+	if(CMAKE_CROSSCOMPILING)
+		execute_process(COMMAND "${JCE_PAK_EXECUTABLE}" --supports-editor-stock
+			RESULT_VARIABLE _probe OUTPUT_QUIET ERROR_QUIET TIMEOUT 5)
+		if(NOT "${_probe}" STREQUAL "0")
+			set(_editor_stock_supported FALSE)
+			message(STATUS "Host packer lacks editor stock delta support; embedding full stock")
+		endif()
+	endif()
+	if(_editor_stock_supported)
+		set(_editor_stock_payload "${CMAKE_BINARY_DIR}/editor_stock_payload.bin")
+		add_custom_command(OUTPUT "${_editor_stock_payload}"
+			COMMAND $<TARGET_FILE:jce_pak> --make-editor-stock
+				"${EDITOR_PAK_FILE}" "${JCE_ENGSH_PAK_FILE}" "${_editor_stock_payload}"
+			DEPENDS jce_pak "${EDITOR_PAK_FILE}" "${JCE_ENGSH_PAK_FILE}"
+			COMMENT "Building and verifying editor stock shader payload" VERBATIM)
+		add_dependencies(JCE_Editor PackEngineShaders)
+		target_sources(JCE_Editor PRIVATE src/core/jce_editor_stock_provider.cpp)
+		jce_target_embed_stock(JCE_Editor "${_editor_stock_payload}" jce_editor_stock_payload)
+	endif()
+endif()
 
 # ── Compiler warnings ──
 jce_target_warnings(JCE_Editor)

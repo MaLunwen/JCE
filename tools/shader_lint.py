@@ -48,10 +48,11 @@ Usage:
 Exit code 0 = clean, 1 = findings, 2 = usage error.
 """
 
+import sys
+sys.dont_write_bytecode = True  # SDK consumer must not write __pycache__.
 import argparse
 import os
 import re
-import sys
 
 SHADER_EXTS = (".sc", ".sh")
 SUPPRESS_TAG = "shader-lint: allow"

@@ -528,9 +528,56 @@ static void test_offline_inspection_exact_target_preserves_runtime_admission(voi
     jce_fs_destroy(fs); jce_fs_buffer_free(data);
 }
 
+
+static void test_standalone_identity_is_bounded_and_never_inferred(void)
+{
+    const char *extensions[] = {
+        "", ",\"project_id\":\"0123456789abcdef0123456789abcdef\"",
+        ",\"project_id\":\"bad\"",
+        ",\"project_id\":\"0123456789abcdef0123456789abcdef\",\"project_\\u0069d\":\"1123456789abcdef0123456789abcdef\"",
+        ",\"project_id\":\"0123456789abcdef0123456789abcdef\\u0000\""
+    };
+    const JceProjectIdentityStatus expected[] = {
+        JCE_PROJECT_IDENTITY_ABSENT, JCE_PROJECT_IDENTITY_VALID,
+        JCE_PROJECT_IDENTITY_INVALID, JCE_PROJECT_IDENTITY_INVALID,
+        JCE_PROJECT_IDENTITY_INVALID
+    };
+    JceFileSystem *fs = jce_fs_create(); TEST_ASSERT_NOT_NULL(fs);
+    for (size_t i = 0; i <= 5; ++i) {
+        size_t capacity = i == 5 ? JCE_PROJECT_IDENTITY_JSON_MAX_BYTES + 512u : 1024u;
+        char *json = jce_malloc(capacity); TEST_ASSERT_NOT_NULL(json);
+        int n = snprintf(json, capacity,
+            "{\"contract\":{\"name\":\"jce.bundle\",\"major\":1,\"minor\":0},"
+            "\"id\":\"0123456789abcdef0123456789abcdef\",\"kind\":\"shared\","
+            "\"assets\":[],\"depends_on\":[]%s}", i == 5 ? "" : extensions[i]);
+        size_t size = (size_t)n;
+        if (i == 5) { memset(json + size, ' ', capacity-size); size = capacity; }
+        JceCookInput input = {JCE_BUNDLE_MANIFEST_VPATH, json, size};
+        JceCookConfig config = {0}; void *blob = NULL; size_t blob_size = 0;
+        TEST_ASSERT_TRUE(jce_archive_cook(&input, 1, &config, &blob, &blob_size, NULL));
+        jce_free(json);
+        JceBundleFile *file = jce_bundle_file_open_memory(fs, blob, blob_size, "selected");
+        TEST_ASSERT_NOT_NULL(file);
+        char id[JCE_PROJECT_IDENTITY_CAPACITY]; memset(id, 'x', sizeof(id));
+        const JceProjectIdentityStatus status = i == 5 ? JCE_PROJECT_IDENTITY_INVALID : expected[i];
+        TEST_ASSERT_EQUAL_INT(status, jce_bundle_file_project_identity(file, id, sizeof(id)));
+        TEST_ASSERT_EQUAL_STRING(status == JCE_PROJECT_IDENTITY_VALID
+            ? "0123456789abcdef0123456789abcdef" : "", id);
+        TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+            jce_bundle_file_project_identity(file, id, sizeof(id)-1));
+        TEST_ASSERT_EQUAL_STRING("", id);
+        jce_bundle_file_close(file); jce_free(blob);
+    }
+    char id[33] = "poison";
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_bundle_file_project_identity(NULL, id, sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("", id); jce_fs_destroy(fs);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_standalone_identity_is_bounded_and_never_inferred);
     RUN_TEST(test_catalog_requires_contract);
     RUN_TEST(test_catalog_rejects_incompatible_content_abi);
     RUN_TEST(test_catalog_rejects_incompatible_target_profile);

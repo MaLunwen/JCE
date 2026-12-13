@@ -2,14 +2,6 @@
 #define JCE_FV_VIDEO_POLICY_H
 #include <cmath>
 
-/* Both the interpolated video deadline and consumed PCM constrain admission. */
-static inline bool fv_video_picture_ready(double video, double pcm,
-                                         double pts, double interval)
-{
-    return std::isfinite(video) && std::isfinite(pcm) && std::isfinite(pts)
-        && std::isfinite(interval) && interval > 0.0
-        && (video > pcm ? video : pcm) <= pts + interval;
-}
 /* Presentation may catch up only to PCM already consumed by the device.
  * Never predict the next PCM block or advance more than one picture interval. */
 static inline double fv_video_consumed_settle_delta(double video, double pcm,

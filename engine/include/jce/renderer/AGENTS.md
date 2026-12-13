@@ -1,5 +1,17 @@
 # engine/include/jce/renderer/ — Renderer Public API
 
+jce_depth_priming.h exposes the optional concrete program hint for solid
+PBR geometry. Its contract covers both program lifetimes, invariant vertices,
+stock fade and alpha semantics and a binding-free shadow fragment. A zero
+result keeps the ordinary draw path available.
+
+The additive jce_image_load_rgba8_from_memory_bounded and
+jce_texture_decode_cpu_mem_bounded entries accept explicit positive dimension
+and base-pixel budgets. Existing decoder signatures/layouts are unchanged.
+Unknown raw metadata formats refuse without fallback; codec choice remains in
+the existing image service. Cooked limits apply before pixel allocation. A
+successful CPU decode is not texture upload, rendering or a memory-peak proof.
+
 The public `JCE_GRAPHICS_API_TIER_COMPATIBILITY` policy is appended at value 4.
 Stable, modern, current and the legacy COUNT sentinel retain values 0/1/2/3.
 COUNT remains invalid for name and floor lookup. `JceRendererApiInfo` retains
@@ -46,6 +58,15 @@ restores both output flags after all returns. It skips PBR display gamma and
 dither, while other passes still follow config and callers own composition.
 Reflection-probe capture consumes this entry with reduced-pass config; enabling
 authored PostFX is not a substitute for choosing a linear capture output.
+
+## Custom rigid-model material parameters
+
+`jce_renderer_set_custom_model_params` adds a copied, per-renderer block of
+16 vec4s for app-owned inputs to `u_customMaterialParams[16]` in custom rigid
+PBR model programs. Update it on the renderer owner before encoding starts.
+Supply zero vectors to clear it. Partial blocks pad the tail with zeroes,
+invalid requests preserve the previous values, and stock submits leave the
+block untouched. The public renderer and material struct layouts are unchanged.
 
 ## Caps tiering (`jce_renderer_caps.h`)
 
@@ -170,3 +191,7 @@ its source and remains valid after source destruction; callers release it with
 helper over existing public enums. It adds no exported symbol or ABI field and
 certifies no hardware capability. Middleware consumes observed ApiInfo; the
 private renderer adapter delegates after mapping its actual bgfx backend.
+
+The scene renderer copies optional per-scene local light revision lists. Omitted lights keep continuous updates. Retained slots own both a depth region and its matching projection. Replacing the target, layout, view, or scene invalidates that ownership.
+
+The group shader acquire API takes renderer-thread PAK stage pairs; each result owns one reference even if equal handles occur. Invalid pairs do not cancel their neighbours.

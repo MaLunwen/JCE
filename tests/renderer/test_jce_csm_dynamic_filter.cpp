@@ -31,6 +31,7 @@ static float mod(float a, float b) { return std::fmod(a,b); }
 static float min(float a, float b) { return std::min(a,b); }
 struct vec4 { float x,y,z,w; };
 static vec4 u_csmDynParams, u_shadowQuality;
+#include "../../engine/shaders/pbr/shadow_sampler.sh"
 using sampler2D = int;
 static const sampler2D s_shadowMap = 5;
 

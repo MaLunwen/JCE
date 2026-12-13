@@ -112,6 +112,7 @@ uint32_t jce_bullet_character_create(JceBulletWorld *bw,
     f->ground_normal = btVector3(0, 1, 0);
     f->ground_body   = nullptr;
     f->platform_vel  = btVector3(0, 0, 0);
+    f->idle_support_force = btVector3(0, 0, 0);
 
     return idx;
 }
@@ -241,6 +242,76 @@ static bool char_ground_probe(JceBulletWorld *bw, uint32_t idx)
     return grounded;
 }
 
+/* A ground ray is only proximity: require a current, load-bearing contact
+ * with that same support before cancelling tangential gravity. Reconstruct
+ * separation from current poses so a cached manifold cannot hold a body
+ * whose transform or support has since moved away. */
+static bool char_support_normal(JceBulletWorld *bw, btRigidBody *body,
+                                const JceBulletCharFeel *f, btVector3 *normal)
+{
+    const btCollisionObject *support = f->ground_body;
+    if (!support || !support->hasContactResponse() ||
+        !body->getBroadphaseHandle() || !support->getBroadphaseHandle()) return false;
+    /* Bullet's read-only pair lookup has a mutable proxy signature. */
+    btBroadphasePair *pair = bw->world->getPairCache()->findPair(
+        body->getBroadphaseHandle(),
+        const_cast<btBroadphaseProxy *>(support->getBroadphaseHandle()));
+    if (!pair || !pair->m_algorithm) return false;
+    btManifoldArray contacts;
+    pair->m_algorithm->getAllContactManifolds(contacts);
+    bool found = false;
+    btScalar best_y = btScalar(f->max_slope_cos);
+    for (int i = 0; i < contacts.size(); ++i) {
+        const btPersistentManifold *m = contacts[i];
+        if (m->getBody0() != body && m->getBody1() != body) continue;
+        bool body_a = m->getBody0() == body;
+        if ((body_a ? m->getBody1() : m->getBody0()) != support) continue;
+        for (int j = 0; j < m->getNumContacts(); ++j) {
+            const btManifoldPoint &p = m->getContactPoint(j);
+            btVector3 n = body_a ? p.m_normalWorldOnB : -p.m_normalWorldOnB;
+            btVector3 here = body->getWorldTransform() *
+                (body_a ? p.m_localPointA : p.m_localPointB);
+            btVector3 there = support->getWorldTransform() *
+                (body_a ? p.m_localPointB : p.m_localPointA);
+            btVector3 delta = here - there;
+            btScalar separation = n.dot(delta);
+            btVector3 tangent = delta - n * separation;
+            btScalar breaking = m->getContactBreakingThreshold();
+            /* A cached anchor can be close to the same infinite plane while
+             * lying far outside the support's current finite face. */
+            if (n.y() >= best_y && separation <= btScalar(0.001) &&
+                tangent.length2() <= breaking * breaking) {
+                best_y = n.y();
+                *normal = n;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+static void char_withdraw_idle_force(btRigidBody *body, JceBulletCharFeel *f)
+{
+    body->applyCentralForce(-f->idle_support_force);
+    f->idle_support_force.setZero();
+}
+
+void jce_bullet_character_invalidate_support(JceBulletWorld *bw,
+                                            const btCollisionObject *support)
+{
+    if (!bw || !support) return;
+    for (uint32_t i = 0; i < bw->char_capacity; ++i) {
+        if (!bw->char_alive[i] || !bw->char_bodies[i]) continue;
+        JceBulletCharFeel *f = &bw->char_feel[i];
+        if (f->ground_body != support) continue;
+        char_withdraw_idle_force(bw->char_bodies[i], f);
+        f->ground_body = nullptr;
+        f->platform_vel.setZero();
+        f->grounded = false;
+        f->probe_valid = false;
+    }
+}
+
 /* `walk_dir` is the desired planar VELOCITY (m/s).  The horizontal
  * velocity ACCELERATES toward it (accel on ground, accel*air_control
  * airborne) for natural starts/stops; the solver-owned vertical velocity
@@ -260,6 +331,7 @@ void jce_bullet_character_move(JceBulletWorld *bw, uint32_t idx,
     if (dt <= 0.0f) dt = 1.0f / 60.0f;
 
     JceBulletCharFeel *f = &bw->char_feel[idx];
+    char_withdraw_idle_force(b, f);
     auto *cap = static_cast<btCapsuleShape *>(bw->char_shapes[idx]);
     btScalar half   = cap->getHalfHeight() + cap->getRadius();
     btScalar radius = cap->getRadius();
@@ -349,6 +421,22 @@ void jce_bullet_character_move(JceBulletWorld *bw, uint32_t idx,
     b->setLinearVelocity(v);
     b->activate();
 
+    /* Resetting X/Z before the solver does not hold a frictionless capsule:
+     * normal contact turns gravity into downhill velocity again every tick.
+     * At rest relative to walkable support, cancel only tangential gravity.
+     * Keep normal gravity, external impulses and platform velocity intact. */
+    if (walk_dir.x == 0.0f && walk_dir.z == 0.0f &&
+        f->grounded && !f->jumping && b->getInvMass() > btScalar(0.0)) {
+        btVector3 n;
+        if (char_support_normal(bw, b, f, &n) &&
+            (v - f->platform_vel).dot(n) <= btScalar(0.1)) {
+            btVector3 gravity = b->getGravity();
+            f->idle_support_force =
+                -(gravity - n * gravity.dot(n)) / b->getInvMass();
+            b->applyCentralForce(f->idle_support_force);
+        }
+    }
+
     /* Step-up assist: pushing into a low blocker while grounded. */
     btVector3 dir = target;
     btScalar  sp  = dir.length();
@@ -426,6 +514,7 @@ bool jce_bullet_character_jump(JceBulletWorld *bw, uint32_t idx)
     if (!b) return false;
     JceBulletCharFeel *f = &bw->char_feel[idx];
     if (f->jumping) return false;   /* already mid-jump */
+    char_withdraw_idle_force(b, f);
     btVector3 v = b->getLinearVelocity();
     v.setY(static_cast<btScalar>(bw->char_jump[idx]));
     b->setLinearVelocity(v);
@@ -450,6 +539,7 @@ void jce_bullet_character_set_position(JceBulletWorld *bw, uint32_t idx,
     if (!bw || idx >= bw->char_capacity || !bw->char_alive[idx]) return;
     btRigidBody *b = bw->char_bodies[idx];
     if (!b) return;
+    char_withdraw_idle_force(b, &bw->char_feel[idx]);
     btTransform xf = b->getWorldTransform();
     xf.setOrigin(to_bt(pos));
     b->setWorldTransform(xf);

@@ -1,0 +1,7 @@
+{
+  "amalgamated.cpp": "97a12e67dcd85d151ea860bcce210bcca77428d6ceaabfc8f28cafd30e3bb7e9",
+  "renderer_webgpu.cpp": "c8729abbd4485343eb6ab0e36a7c69be2e64c8614d8857869f7d8ee610348afc",
+  "renderer_webgpu.h": "d7fe2b9f79ff8b5665177936931c0db8f49023567cd4109f82deebb06c8b489c",
+  "renderer_gl.cpp": "97557f48a1f90a63e2265f848eecc17d89d83b09595ae292514341e560a55b16",
+  "glcontext_html5.cpp": "530dc9fd4a3f72a393d92579592cf42f57eff9089be67a464f0116bca16df5ed"
+}

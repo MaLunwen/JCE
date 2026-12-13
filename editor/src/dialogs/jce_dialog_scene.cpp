@@ -290,8 +290,10 @@ void jce_editor_dialog_unsaved_changes(bool *p_open, int *result)
                       ImGuiWindowFlags_NoCollapse
                     | ImGuiWindowFlags_NoDocking
                     | ImGuiWindowFlags_NoResize)) {
+        if (!*p_open && result) *result = 3;
         return;
     }
+    if (!*p_open && result) *result = 3;
 
     ImGui::Spacing();
     ImGui::TextColored(JCE_COLOR_CONSOLE_WARN, " ? ");

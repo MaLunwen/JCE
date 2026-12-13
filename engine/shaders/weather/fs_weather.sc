@@ -83,5 +83,6 @@ void main()
 
 	a = clamp(a * intensity * u_weather_color.a, 0.0, 1.0);
 	col = u_weather_color.rgb;
-	gl_FragColor = vec4(col * a, a);
+	/* The overlay uses SRC_ALPHA blending. */
+	gl_FragColor = vec4(col, a);
 }

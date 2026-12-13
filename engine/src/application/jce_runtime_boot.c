@@ -144,3 +144,31 @@ bool JCE_CALL jce_runtime_boot_manifest_load_pak(
     jce_free(json);
     return ok;
 }
+
+JceProjectIdentityStatus JCE_CALL jce_runtime_boot_project_identity_load_pak(
+    const JcePakArchive *pak, char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY || !pak)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    const JcePakAsset *asset = jce_pak_find(pak, JCE_RUNTIME_BOOT_MANIFEST_PATH);
+    if (!asset) return JCE_PROJECT_IDENTITY_ABSENT;
+    if (!asset->original_size ||
+        asset->original_size > JCE_PROJECT_IDENTITY_JSON_MAX_BYTES)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    const size_t size = (size_t)asset->original_size;
+    char *json = jce_malloc(size);
+    if (!json) return JCE_PROJECT_IDENTITY_INVALID;
+    JceProjectIdentityStatus status = JCE_PROJECT_IDENTITY_INVALID;
+    if (jce_pak_decompress_ex(pak, asset, json, size) == size) {
+        status = jce_project_identity_parse_json(json, size, out, capacity);
+        JceRuntimeBootManifest manifest;
+        if (status != JCE_PROJECT_IDENTITY_INVALID &&
+            !jce_runtime_boot_manifest_parse(json, size, &manifest)) {
+            out[0] = '\0';
+            status = JCE_PROJECT_IDENTITY_INVALID;
+        }
+    }
+    jce_free(json);
+    return status;
+}

@@ -483,7 +483,7 @@ def guard_cache_clean(paths, allowed_root: Path, *, entry_budget: int = 100000,
         raise ValueError("cache clean cannot inspect source ownership: " + str(error)) from error
 
 
-def _configure(driver, args, target: dict, env: dict, sdk: Path | None = None, plan=None) -> Path:
+def _configure(driver, args, target: dict, env: dict, sdk: Path | None = None, plan=None, iteration=None) -> Path:
     """Isolated static dependency closure; never relabel a dynamic-CRT build."""
     # CMake 4 must see this environment value before reading old vendor
     # cmake_minimum_required() calls. Respect an explicit caller override.
@@ -518,17 +518,18 @@ def _configure(driver, args, target: dict, env: dict, sdk: Path | None = None, p
         options.state(plan, "requested")
     try:
         driver.sync_conan_hooks(env)
-        driver.export_conan_recipes(env)
+        from tools.build import embedded_conan
         vs = driver.find_vs_install(target["arch"]) if target["host"] == "windows" else None
         flags = ["-c", f"tools.microsoft.msbuild:installation_path={vs}"] if vs else []
-        driver.run(["conan", "install", ".", "-pr:h", f"conan/profiles/{target['profile']}",
+        conan_command = ["conan", "install", ".", "-pr:h", f"conan/profiles/{target['profile']}",
                     "-pr:b", f"conan/profiles/{driver.host_build_profile()}",
                     *(["-s:h", "compiler.runtime=static"] if target["host"] == "windows" else []),
                     "-o:h", "*:shared=False",
                     "-c:a", "tools.build:jobs=" + driver.build_jobs(env),
                     "--build=missing", "--output-folder", str(conan),
                     *bgfx_args, *driver.system_package_conan_args(env),
-                    *flags], cwd=driver.ROOT, env=env)
+                    *flags]
+        conan_reused = embedded_conan.install(driver, conan_command, toolchain, env, cacheable=sdk is None and plan is None)
         # A cross target cannot execute its own asset tools. Build and pin
         # native PAK/COFF wrappers, instead of executing ARM64 code on x64.
         cross_asset_flags = (driver.cross_asset_tool_overrides(env)
@@ -565,7 +566,7 @@ def _configure(driver, args, target: dict, env: dict, sdk: Path | None = None, p
         if shaderc:
             driver.log(f"embedded shaderc (build host): {shaderc}")
         # Conan no longer writes root presets; keep local IDE configuration.
-        driver.run(["cmake", "-S", str(driver.ROOT), "-B", str(build), "-G", "Ninja",
+        configure_command = ["cmake", "-S", str(driver.ROOT), "-B", str(build), "-G", "Ninja",
                 f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", "-DCMAKE_BUILD_TYPE=Release",
                 f"-DJCE_BUILD_VARIANT={args.variant}", "-DJCE_EDITOR_STANDALONE=ON",
                 "-DJCE_BUILD_EDITOR=" + ("OFF" if sdk else "ON"),
@@ -580,8 +581,11 @@ def _configure(driver, args, target: dict, env: dict, sdk: Path | None = None, p
                 "-DJCE_ENABLE_AI_DISPATCH=OFF", "-DJCE_ENABLE_RENDERDOC=OFF",
                 "-DJCE_ENABLE_CPPCHECK=OFF", "-DJCE_BUILD_TESTS=OFF", "-DJCE_EMIT_LINK_MAP=ON",
                 *cross_asset_flags,
-                *([f"-DJCE_SHADERC_EXECUTABLE={shaderc}"] if shaderc else [])],
-               cwd=driver.ROOT, env=env)
+                *([f"-DJCE_SHADERC_EXECUTABLE={shaderc}"] if shaderc else [])]
+        if iteration is not None:
+            iteration.configure(driver, configure_command, build, env, toolchain, conan_reused)
+        else:
+            driver.run(configure_command, cwd=driver.ROOT, env=env)
         # Catch CMake's disabled-shader case before Ninja tries packing a
         # non-existent directory.  Merely creating it would hide a broken PAK.
         if shaders_required and not driver.DRY_RUN:
@@ -654,7 +658,12 @@ def build_sdk(driver, args, target: dict, env: dict) -> Path:
 
 
 def build_editor(driver, args, target: dict, env: dict) -> Path:
-    build = _configure(driver, args, target, env)
+    iteration = None
+    if getattr(args, "iterate", False) and not driver.DRY_RUN and not target.get("cross"):
+        from tools.build.editor_iteration import Iteration
+        iteration = Iteration()
+    build = (_configure(driver, args, target, env, iteration=iteration) if iteration
+             else _configure(driver, args, target, env))
     driver.run(["cmake", "--build", str(build), "--target", "JCE_Editor", "-j", driver.build_jobs(env)],
                cwd=driver.ROOT, env=env)
     output = editor_artifact_dir(driver, args, target)
@@ -670,6 +679,8 @@ def build_editor(driver, args, target: dict, env: dict) -> Path:
                       "relocation_audit": "UNVERIFIED", "system_dependency_audit": "UNVERIFIED"}
         report.update(source_identity(driver))
         (build / "standalone.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if iteration is not None:
+        iteration.commit(driver.log)
     driver.log(f"native single-executable editor -> {exe}")
     return exe
 

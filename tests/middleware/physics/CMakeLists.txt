@@ -154,6 +154,14 @@ jce_add_unit_test(test_jce_character_platform
     SOURCES test_jce_character_platform.c
     LINK    jce_core jce_physics jce_resource)
 
+# Neutral commands on real walkable contacts must not regenerate downhill
+# velocity. Includes flat/steep/jump/unsupported/impulse and force-lifetime
+# controls; the platform suite above retains translating/rotating carry.
+jce_add_unit_test(test_jce_character_slope
+    SOURCES test_jce_character_slope.c
+    LINK    jce_core jce_physics jce_resource)
+include(character_slope_controls.cmake)
+
 # JceContactEvent.applied_impulse: a real collision reports a non-zero
 # impulse and it tracks the hit -- what break_impulse compares against.
 jce_add_unit_test(test_jce_contact_impulse

@@ -175,7 +175,7 @@ void draw_node(Node &n, ImDrawList *dl, ImVec2 origin)
         ImGui::SetCursorScreenPos(ImVec2(tl.x + 6.0f,
                                          tl.y + 28.0f + sock_count *
                                          ImGui::GetTextLineHeightWithSpacing()));
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "materialGraph.node.normalSlot", "reads the material's Normal map"));
     } else if (n.type == NT_UV) {
         /* Tile AND offset, two numbers each, because a UV is two numbers.

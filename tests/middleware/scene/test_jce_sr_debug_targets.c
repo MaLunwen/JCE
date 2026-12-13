@@ -46,6 +46,7 @@ static void all_on(JceSrDebugTargetState *st)
     st->shadow_valid       = true;
     st->shadow_use_csm     = false;
     st->shadow_map_size    = 2048;
+    st->shadow_single_map_size = 1536;
     st->dyn_csm_atlas_size = 4096;
     st->shadow_tex = 20; st->dyn_csm_atlas_tex = 21;
     st->local_atlas_tex = 22; st->cloud_shadow_tex = 23;
@@ -104,6 +105,10 @@ static void test_the_full_table_is_exactly_this(void)
     for (i = 0; i < n; ++i) {
         TEST_ASSERT_NOT_NULL(rows[i].name);
         TEST_ASSERT_TRUE_MESSAGE(rows[i].name[0] != '\0', "an empty name");
+        if (strcmp(rows[i].name, "shadow.map") == 0) {
+            TEST_ASSERT_EQUAL_UINT16(1536, rows[i].width);
+            TEST_ASSERT_EQUAL_UINT16(1536, rows[i].height);
+        }
         TEST_ASSERT_NOT_NULL_MESSAGE(rows[i].note,
             "a target with no note -- most of these are not pictures, and a "
             "viewer showing one with no explanation has shown a flat grey "

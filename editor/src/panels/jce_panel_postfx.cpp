@@ -258,7 +258,7 @@ void jce_editor_panel_postfx_content(void)
         }
         changed |= ImGui::DragFloat(jce_editor_i18n("postfx.gamma"), &params.gamma,
                                     0.01f, 1.0f, 4.0f);
-        const char *kTonemapOps[] = { "ACES", "Neutral", "AgX" };
+        const char *kTonemapOps[] = { "ACES", jce_editor_i18n("panel.lighting.look.tonemap.neutral"), "AgX" };
         int top = settings->tonemap_op;
         if (top < 0 || top > 2) top = 0;
         if (ImGui::Combo(jce_editor_i18n("postfx.tonemapOp"), &top,

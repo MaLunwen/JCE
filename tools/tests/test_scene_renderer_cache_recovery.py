@@ -75,6 +75,7 @@ static JceModel model;static JceModelCpu cpu;static JceAsyncTask task;
 struct JceSceneRenderer;
 #include "__DIAGNOSTIC_HEADER__"
 #include "__MODEL_DEPS_HEADER__"
+#include "__MODEL_BUDGET_HEADER__"
 __CACHE_LAYOUT__
 __CACHE_CONSTANTS__
 struct JceSceneRenderer {
@@ -105,6 +106,7 @@ static void jce_model_destroy(JceModel *value) {(void)value;++model_destroys;}
 static uint64_t jce_model_gpu_bytes(JceModel *value) {(void)value;return 42;}
 static JceModel *jce_model_upload_gltf_cpu(JceModelCpu *value) {(void)value;return fail_upload?NULL:&model;}
 static uint32_t jce_renderer_get_frame_index(JceRenderer *renderer) {(void)renderer;return current_frame;}
+static uint64_t jce_time_ticks_ns(void) {return 0;}
 static bool jce_async_task_is_terminal(JceAsyncTask *value) {return value->terminal;}
 static unsigned jce_async_task_state(JceAsyncTask *value) {return value->state;}
 static void jce_async_task_release(JceAsyncTask *value) {(void)value;++releases;}
@@ -212,12 +214,14 @@ def model_probe(mutation=None):
     constants = "\n".join(line for line in types.splitlines() if line.startswith((
         "#define SR_MODEL_CACHE_INITIAL", "#define SR_MODEL_CACHE_MAX",
         "#define SR_MODEL_MAX_INFLIGHT", "#define SR_MODEL_UPLOADS_PER_FRAME")))
-    start = state.index("    SrModelCache           **model_cache;")
+    start = state.index("    struct SrGeneratedModelSource *generated_models;")
     end = state.index("    SrAnimStorage", start)
     ports = MODEL_PORTS.replace("__DIAGNOSTIC_HEADER__", (ROOT /
         "engine/src/middleware/scene/jce_sr_model_diagnostics.h").as_posix())
     ports = ports.replace("__MODEL_DEPS_HEADER__", (ROOT /
         "engine/src/middleware/scene/jce_sr_model_deps.h").as_posix())
+    ports = ports.replace("__MODEL_BUDGET_HEADER__", (ROOT /
+        "engine/src/middleware/scene/jce_sr_model_upload_budget.h").as_posix())
     ports = ports.replace("__CACHE_LAYOUT__", cache).replace("__CACHE_CONSTANTS__", constants)
     ports = ports.replace("__CACHE_STATE__", state[start:end])
     # Keep the complete diagnostic algorithm and its macros/helpers. Only its
@@ -237,6 +241,12 @@ def model_probe(mutation=None):
     # Use the real growth/rehash algorithm: a table allocation moves pointers,
     # while every returned entry remains at its own stable heap address.
     owners += "\n" + function(table, "static bool sr_model_table_prepare_new_key(")
+    loading = (ROOT / "engine/src/middleware/scene/jce_sr_model_loading_log.h").read_text(encoding="utf-8")
+    for signature in ("static void sr_model_loading_configure(", "static void sr_model_loading_report("):
+        owners += "\n" + function(loading, signature)
+    owners += "\n" + function(main, "struct SrGeneratedModelSource {") + ";\n"
+    for signature in ("static bool sr_generated_model_namespace(", "static struct SrGeneratedModelSource **sr_generated_model_link("):
+        owners += "\n" + function(main, signature)
     owners += "\n" + function(main, "struct SrModelJob {") + ";\n"
     for signature in ("static void sr_model_job_destroy(", "static void sr_model_poll(",
         "static uint32_t sr_path_hash(", "SrModelCache *sr_get_model(",
@@ -288,8 +298,12 @@ struct JceSceneRenderer {
     Slot foliage_cache[16],grass_cache[16],water_cache[16];
     Cluster fcluster_cache[48];Meshlet meshlet_cache[16];
     bool resource_prepared_valid; /* Real reset owner invalidates its preparation key. */
+    /* Typed state touched by the complete current entity-resource reset. */
+    bool water_mesh_retry_pending,water_mesh_failure_logged,underwater_retry_pending;
+    bool fcluster_retry_pending,fcluster_allocation_failure_logged;
     bool model_bounds_enabled; /* Bounds stay outside the grass resource fixture. */
     bool ecull_frz_valid,shadow_space_valid,shadow_cache_valid[JCE_CSM_MAX_CASCADES];
+    uint16_t local_history_valid;
     uint32_t eidx_list_gen,wcache_cap,wcache_count,shadow_cache_cascades;World *wcache;
 };
 static unsigned colour_loads,depth_loads,program_destroys,blade_creates,uniform_creates;
@@ -388,7 +402,9 @@ int main(void) {
     jce_scene_renderer_reset_entity_caches(&sr);
     REQUIRE(sr_grass_program_ready(&sr,909,true)&&colour_loads==3&&depth_loads==2);
     REQUIRE(sr.prog_grass.idx==0&&sr.prog_grass_shadow.idx==1&&program_destroys==0);
+    sr.local_history_valid = 7;
     jce_scene_renderer_reset_entity_caches(&sr);
+    REQUIRE(sr.local_history_valid == 0);
     REQUIRE(sr_grass_program_ready(&sr,910,true)&&colour_loads==3&&depth_loads==2&&program_destroys==0);
     sr.prog_grass.idx=16;deferred_fail[16]=true;
     REQUIRE(!sr_grass_program_ready(&sr,911,true)&&colour_loads==3);

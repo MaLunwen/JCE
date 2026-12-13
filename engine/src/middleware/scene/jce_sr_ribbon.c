@@ -66,7 +66,7 @@ static bool sr_ribbon_exists(const char *p)
  * Falls back to the reference verbatim when nothing on the ladder exists: the
  * asset may simply not be cooked yet, and sr_resolve_texture() retries a path
  * it could not find, so guessing wrong here costs a frame, not the texture. */
-static void sr_ribbon_anchor_texture(const char *mat_path, const char *tex,
+void sr_material_anchor_texture(const char *mat_path, const char *tex,
                                      char *out, size_t cap)
 {
     out[0] = '\0';
@@ -147,7 +147,7 @@ bool sr_material_albedo_path(const char *material_path, char *out, size_t cap)
     if (!ok) ok = jce_pbr_material_load_json(mat, &m, tex);
     if (!ok) return false;
 
-    sr_ribbon_anchor_texture(mat, tex[0], out, cap);
+    sr_material_anchor_texture(mat, tex[0], out, cap);
     return out[0] != '\0';
 }
 
@@ -187,68 +187,38 @@ int sr_ribbon_arc_u(const float (*points)[3], int pts, bool loop,
 
 /* ── material → texture, memoised on the renderer ──────────────── */
 
-/* A ribbon asks for its texture every frame and the answer costs a file read
- * plus a JSON parse, so it is cached -- on sr->prog_cache, the renderer's
- * existing material-path cache, NOT in a file-scope table.  The first version
- * of this used a static, and tools/audit/find_similar_code.py + the
- * global-state freeze caught it as two separate regressions on the same day:
- * a duplicated path helper and one more process-wide mutable.  Both were
- * right.  Renderer-owned state also gets the lifetime for free -- a cache
- * keyed by material path is only valid for the project the renderer was
- * created for, and a file-scope one would have had to notice a bundle preview
- * swapping jce_fs_get_active() underneath it.
- *
- * ENTRIES ARE CREATED BY sr_resolve_custom_program AND ONLY BY IT.  If this
- * function created them too, a material shared between a ribbon and a mesh
- * would be cached with program = "none" by whichever asked first, and the
- * mesh would silently lose its Shader Graph shader.  So we ask that function
- * first (it caches, so this costs one lookup) and then fill in the albedo
- * half of the entry it made.  It only makes entries for .mat.json, which is
- * what the Inspector's material picker writes; an authored image path costs
- * nothing to "resolve" anyway, and the ".mat" alias is legacy. */
-static JceTexture sr_ribbon_texture(JceSceneRenderer *sr, const char *mat_path)
+/* Resolve descriptors once in the renderer's material cache. Only the editor
+ * callback can anchor a loose scene-relative descriptor without an active VFS. */
+JceTexture sr_resolve_material_albedo(JceSceneRenderer *sr, const char *material_path,
+                                      bool srgb)
 {
     JceTexture invalid = { UINT16_MAX };
-    if (!sr || !mat_path || !mat_path[0]) return invalid;
-
-    (void)sr_resolve_custom_program(sr, mat_path);
-
-    char *slot = NULL;
-    for (int i = 0; i < sr->prog_cache_count; i++) {
-        if (strncmp(sr->prog_cache[i].path, mat_path,
-                    sizeof(sr->prog_cache[i].path)) != 0)
-            continue;
-        if (sr->prog_cache[i].albedo_done)
-            return sr->prog_cache[i].albedo[0]
-                 ? sr_resolve_texture(sr, sr->prog_cache[i].albedo)
-                 : invalid;
-        slot = sr->prog_cache[i].albedo;
-        sr->prog_cache[i].albedo_done = true;
-        break;
-    }
-
+    if (!sr || !material_path || !material_path[0]) return invalid;
+    const bool descriptor = sr_ribbon_ends_with_ci(material_path, ".mat.json");
+    const bool alias = sr_ribbon_ends_with_ci(material_path, ".mat");
+    const char *image = material_path;
     char local[256];
-    char *img = slot ? slot : local;
-    const size_t cap = 256;
-
-    /* When the material cannot be read from here, hand the AUTHORED path to
-     * sr_resolve_texture and let it try.
-     *
-     * This is not the editor/shipping split this file exists to avoid, and the
-     * distinction is worth stating because it looks like one.  A cooked
-     * runtime has a VFS mounted and material vpaths are project-relative
-     * inside it, so sr_material_albedo_path() answers above and this line
-     * never runs.  It runs in the editor on a loose source project, where the
-     * authored path is relative to the SCENE FILE and the base directory that
-     * would anchor it is thread-local to the loader and cleared when the load
-     * finishes (jce_scene_serial_set_base_dir(NULL)) -- unreachable from a
-     * draw.  The editor's own resolver does have that context, so asking it is
-     * strictly better than drawing untextured, and the exe is unaffected
-     * either way. */
-    if (!sr_material_albedo_path(mat_path, img, cap))
-        snprintf(img, cap, "%s", mat_path);
-
-    return img[0] ? sr_resolve_texture(sr, img) : invalid;
+    if (descriptor || alias) {
+        image = NULL;
+        if (descriptor) {
+            (void)sr_resolve_custom_program(sr, material_path);
+            for (int i = 0; i < sr->prog_cache_count; ++i) {
+                if (strcmp(sr->prog_cache[i].path, material_path) == 0) {
+                    image = sr->prog_cache[i].albedo;
+                    break;
+                }
+            }
+        }
+        if (!image) {
+            sr_material_albedo_path(material_path, local, sizeof(local));
+            image = local;
+        }
+        if (!image[0]) {
+            if (!sr->has_cbs || !sr->cbs.load_texture) return invalid;
+            image = material_path;
+        }
+    }
+    return sr_resolve_texture2_cs(sr, image, NULL, srgb);
 }
 
 /* ── the ribbon ───────────────────────────────────────────────────── */
@@ -487,7 +457,7 @@ void sr_draw_line_renderer(JceSceneRenderer *sr, JceScene *scene,
     sr_draw_ribbon(sr, camera, view_id, &model, lr->positions, lr->position_count,
                    lr->loop, lr->width_start, lr->width_end,
                    lr->color_start, lr->color_end,
-                   sr_ribbon_texture(sr, lr->material_path));
+                   sr_resolve_material_albedo(sr, lr->material_path, false));
 }
 
 /* Trail Renderer — the runtime-captured world-space point trail drawn as an open
@@ -505,5 +475,5 @@ void sr_draw_trail_renderer(JceSceneRenderer *sr, JceScene *scene,
     sr_draw_ribbon(sr, camera, view_id, &ident, tr->points, tr->point_count,
                    false, tr->width_start, tr->width_end,
                    tr->color_start, tr->color_end,
-                   sr_ribbon_texture(sr, tr->material_path));
+                   sr_resolve_material_albedo(sr, tr->material_path, false));
 }

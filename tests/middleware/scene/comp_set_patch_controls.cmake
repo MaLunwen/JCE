@@ -44,6 +44,11 @@ _jce_comp_patch_replace_once(_comp_patch_scalar_allocation
     "        if (rs_json_same_scalar(current, item)) continue;"
     "        /* Old path duplicates even identical primitive leaves. */")
 
+set(_comp_patch_mesh_generic "${_comp_patch_actual}")
+_jce_comp_patch_replace_once(_comp_patch_mesh_generic
+    "        scene_mesh_try_color_patch(scene, entity, patch_fields, json)) {"
+    "        false && scene_mesh_try_color_patch(scene, entity, patch_fields, json)) {")
+
 set(_comp_patch_line_generic "${_comp_patch_actual}")
 _jce_comp_patch_replace_once(_comp_patch_line_generic
     "        scene_line_try_color_patch(scene, entity, patch_fields)) {"
@@ -56,7 +61,7 @@ target_link_libraries(test_jce_comp_set_partial PRIVATE cjson::cjson flecs::flec
 
 set(_comp_patch_dir "${CMAKE_CURRENT_BINARY_DIR}/comp-set-patch")
 file(MAKE_DIRECTORY "${_comp_patch_dir}")
-foreach(_comp_patch_variant IN ITEMS extra_clone failopen scalar_allocation line_generic)
+foreach(_comp_patch_variant IN ITEMS extra_clone failopen scalar_allocation line_generic mesh_generic)
     set(_comp_patch_path "${_comp_patch_dir}/${_comp_patch_variant}.inc.h")
     unset(_comp_patch_previous)
     if(EXISTS "${_comp_patch_path}")
@@ -115,7 +120,7 @@ foreach(_comp_patch_variant IN ITEMS line_storage line_admission line_setter lin
         JCE_LINE_COLORS_OWNER="${_comp_patch_path}")
     set_tests_properties(${_comp_patch_target} PROPERTIES WILL_FAIL TRUE)
 endforeach()
-foreach(_comp_patch_variable IN ITEMS owner actual extra_clone failopen scalar_allocation line_generic
+foreach(_comp_patch_variable IN ITEMS owner actual extra_clone failopen scalar_allocation line_generic mesh_generic
     line_owner line_actual line_storage line_admission line_setter line_missing_read dir variant
     path previous target)
     unset(_comp_patch_${_comp_patch_variable})

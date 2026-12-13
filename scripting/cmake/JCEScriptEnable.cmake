@@ -343,13 +343,18 @@ function(jce_script_enable JCE_SE_TARGET)
 	# so -- it would simply have been linked without its trait.
 	set(_needs_api OFF)
 	set(_has_native OFF)
+	set(_sync_entries "")
 	set(_cxx_std "")
 	foreach(_l ${_got})
 		set(JCE_BACKEND_VM_TARGET "")
 		set(JCE_BACKEND_NEEDS_SCRIPT_API OFF)
 		set(JCE_BACKEND_HAS_NATIVE_MODULES OFF)
+		set(JCE_BACKEND_WEB_SYNC_ENTRY "")
 		set(JCE_BACKEND_CXX_STANDARD "")
 		include("${_jce_se_roster_${_l}}")
+		if(JCE_BACKEND_WEB_SYNC_ENTRY)
+			list(APPEND _sync_entries "${JCE_BACKEND_WEB_SYNC_ENTRY}")
+		endif()
 		target_link_libraries(${JCE_SE_TARGET} PRIVATE ${JCE_BACKEND_VM_TARGET})
 		string(TOUPPER "${_l}" _L)
 		target_compile_definitions(${JCE_SE_TARGET} PRIVATE
@@ -366,6 +371,18 @@ function(jce_script_enable JCE_SE_TARGET)
 			endif()
 		endif()
 	endforeach()
+
+	# Opt in on the executable before jce_script_enable only if every call
+	# from the VM into the host (including project sinks) returns synchronously.
+	# Keep the normal Asyncify path for the renderer and unaudited hosts.
+	get_target_property(_sync_host ${JCE_SE_TARGET} JCE_WEB_SYNCHRONOUS_SCRIPT_HOST)
+	if(EMSCRIPTEN AND (JCE_SDK_WEBGPU_BROWSER OR JCE_WEBGPU_BROWSER)
+	   AND _sync_host AND _sync_entries)
+		list(REMOVE_DUPLICATES _sync_entries)
+		list(JOIN _sync_entries "," _entry_names)
+		target_link_options(${JCE_SE_TARGET} PRIVATE
+			"$<$<CONFIG:Release,MinSizeRel>:-sASYNCIFY_REMOVE=[${_entry_names}]>")
+	endif()
 
 	# NATIVE MODULES COMPILED INTO THIS BINARY MUST NOT EMIT THE LOADER ENTRY.
 	# JCE_C_MODULE_END and JCE_CPP_MODULE_END both export the one symbol a

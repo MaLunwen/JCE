@@ -302,14 +302,16 @@ JCE_SASSERT(JCE_SCENE_LOD_MAX_LEVELS == JCE_LOD_MAX_LEVELS);
 #define JCE_VIEW_LOCAL_SHADOW_OFFSET 4 /* base+4..base+8, free for base 0/3/80 */
 /* Omnidirectional point shadows (parity #7) — OPT-IN via the point_cube_shadows
  * gate; default OFF keeps the 2x2/4-tile layout byte-identical. When on, the same
- * single 2D atlas (stage 15) subdivides 6x6 (36 tiles): up to JCE_POINT_SHADOW_MAX
+ * single 2D atlas (stage 15) subdivides 4x4 (16 tiles): up to JCE_POINT_SHADOW_MAX
  * point lights get 6 contiguous cube-face tiles each (FOV=PI/2), the first 4 slots
  * still serve spots/legacy. The 6 per-face tile views relocate to a FREE view band
  * base+100.. (base+50/60/70 are EDITOR_OVERLAY/PREVIEW/PICK; 72..231 is free). */
 #define JCE_POINT_CUBE_FACES   6
 #define JCE_POINT_SHADOW_MAX    2   /* nearest shadow-casting point lights with cube */
-#define JCE_LOCAL_SHADOW_TILES_CUBE 6   /* 6x6 = 36 tiles when cube shadows on */
-#define JCE_VIEW_LOCAL_SHADOW_CUBE_OFFSET 100 /* base+100..+115 (free band 72..231) */
+#define JCE_LOCAL_SHADOW_TILES_CUBE 4   /* four local slots plus two cube groups */
+#define JCE_VIEW_LOCAL_SHADOW_CUBE_OFFSET 100 /* clear at +100, tiles at +101..+116 */
+JCE_SASSERT(JCE_LOCAL_SHADOW_TILES_CUBE * JCE_LOCAL_SHADOW_TILES_CUBE ==
+            JCE_MAX_LOCAL_SHADOWS + JCE_POINT_SHADOW_MAX * JCE_POINT_CUBE_FACES);
 /* The dual shadow-map dynamic-atlas view band lives in
  * jce_scene_renderer_view_order.h (JCE_VIEW_DYN_CSM_OFFSET), next to the
  * order builder that reserves it. */
@@ -729,6 +731,8 @@ typedef struct {
      * solo draw.  [1,1,1,1] = no tint (the common case → the run uses the plain
      * stride-64 vs_pbr_inst program, byte-identical to before). */
     float     tint[4];
+    /* Colour run policy; explicitly false in the shared shadow-batch entry. */
+    bool      receive_shadows_off;
 } SrInstEntry;
 
 /* Factor-only primitive tint-instancing batch entry (color-pass, opt-in

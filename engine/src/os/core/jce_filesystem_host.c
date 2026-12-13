@@ -5,6 +5,7 @@
  * SDL_EnumerateDirectory.  No <windows.h> / <dirent.h> / <sys/stat.h>.
  */
 
+#include "os/platform/jce_filesystem_presence_native_internal.h"
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_hash.h>
 #include <jce/os/core/jce_log.h>
@@ -14,7 +15,6 @@
 #include "jce_trace_capture_internal.h"
 #include "jce_filesystem_host_internal.h"
 #include "jce_filesystem_read_internal.h"
-#include "os/platform/jce_filesystem_presence_native_internal.h"
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_atomic.h>
@@ -160,6 +160,13 @@ static void s_open_detail_failure(JceFsHostOpenFailureContext *context,
 }
 
 static bool s_empty(const char *p) { return !p || p[0] == '\0'; }
+
+JceFsHostEntryKind JCE_CALL jce_fs_host_entry_kind(const char *path)
+{
+    bool absent;
+    JceFsHostEntryKind kind = jce_fs_native_entry_internal(path, false, &absent);
+    return absent ? JCE_FS_HOST_ENTRY_MISSING : kind;
+}
 
 bool jce_fs_host_exists_file(const char *path)
 {

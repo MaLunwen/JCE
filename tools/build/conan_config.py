@@ -158,6 +158,18 @@ def _requested_hook_home(env: dict) -> tuple:
     return home, explicit
 
 
+def _hook_overlay_key(base, hooks, retired):
+    identity = {"base": str(base), "hooks": {
+        name: hashlib.sha256(data).hexdigest() for name, data in hooks.items()}, "retired": retired}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def web_hook_overlay(repository: Path, base: Path | str, clang_major: str) -> Path:
+    hooks, retired = _hook_inputs(repository)
+    key = _hook_overlay_key(_unaliased(base), hooks, retired)
+    return repository / "build/conan-config" / f"web-{clang_major}-{key}"
+
+
 def select_hook_home(repository: Path | str, env: dict) -> dict:
     """Read-only native hook-home plan, shared by builds and installed-hook lint.
 
@@ -171,9 +183,7 @@ def select_hook_home(repository: Path | str, env: dict) -> dict:
     home = base
     destination, retiring, conflicts = _hook_state(home, hooks, retired)
     if conflicts and not explicit:
-        identity = {"base": str(base), "hooks": {
-            name: hashlib.sha256(data).hexdigest() for name, data in hooks.items()}, "retired": retired}
-        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
+        key = _hook_overlay_key(base, hooks, retired)
         home = _unaliased(repository / "build/conan-config" / ("native-" + key))
         destination, retiring, conflicts = _hook_state(home, hooks, retired)
     return {"base": base, "home": home, "explicit": explicit, "hooks": hooks,

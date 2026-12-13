@@ -222,14 +222,22 @@ class NativeCMakePresetControls(unittest.TestCase):
                 listing = self.run_cmake(root, "--list-presets=" + kind)
                 observed = set(re.findall(r'^\s+"([^"]+)"', listing, re.MULTILINE))
                 self.assertEqual(observed, names, listing)
-            # A build preset does not inherit its configure preset's condition.
+            # Keep the configure preset visible and vary only the build condition.
+            # CMake versions differ in how they list builds for hidden configure targets.
             data = fixture(ROOT)
-            for entry in data["buildPresets"]:
-                entry.pop("condition", None)
-            self.write_fixture(root, data, "")
-            listing = self.run_cmake(root, "--list-presets=build")
-            observed = set(re.findall(r'^\s+"([^"]+)"', listing, re.MULTILINE))
-            self.assertGreater(len(observed), len(expected), listing)
+            host_build = next(p for p in data["buildPresets"] if p["name"] == "build-host-release")
+            enabled_builds = {"build-" + name for name in expected}
+            for condition in (False, None):
+                if condition is None:
+                    del host_build["condition"]
+                    visible = enabled_builds
+                else:
+                    host_build["condition"] = condition
+                    visible = enabled_builds - {host_build["name"]}
+                self.write_fixture(root, data, "")
+                listing = self.run_cmake(root, "--list-presets=build")
+                observed = set(re.findall(r'^\s+"([^"]+)"', listing, re.MULTILINE))
+                self.assertEqual(observed, visible, listing)
 
     @unittest.skipUnless(shutil.which("ninja"), "Ninja is unavailable; external metadata controls were not executed")
     def test_windows_ninja_metadata_is_external_with_ordinary_refusal_controls(self):

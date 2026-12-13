@@ -35,8 +35,13 @@ def execute(args, driver):
     if args.sdk:
         sdk = Path(args.sdk).resolve()
         exe = sdk / "bin" / ("jce_bundle_pack.exe" if driver.HOST == "windows" else "jce_bundle_pack")
+        if not exe.is_file() and (sdk / "bin/host" / exe.name).is_file():
+            exe = sdk / "bin/host" / exe.name
         if not exe.is_file():
             raise ValueError("installed SDK bundle tool unavailable: " + str(exe))
+        stock = driver.shader_stock_root(sdk)
     else:
         exe = driver.ensure_host_tools({}, ("jce_bundle_pack",))["jce_bundle_pack"]
-    driver.run(command(args, exe), cwd=driver.ROOT)
+        stock = None
+    flags = ["--shader-root", str(stock)] if stock else []
+    driver.run([*command(args, exe), *flags], cwd=driver.ROOT)

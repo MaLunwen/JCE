@@ -7,8 +7,10 @@
 #include <string.h>
 
 #ifndef JCE_NO_AUDIO
-#include "jce_miniaudio_opus_backend.h"
+#include "jce_audio_decode.h"
 #include "jce_adts_file.h"
+#include "jce_midi_roll.h"
+#include "media/midi/jce_miniaudio_midi_backend.h"
 
 typedef struct {
     ma_decoder decoder;
@@ -23,6 +25,9 @@ typedef struct {
 struct JceAudioFile {
     FileDecoder *decoder;
     JceAudioStream *stream;
+    const struct JceMidiSequence *midi_sequence;
+    JceMidiRollIndex *midi_roll;
+    bool midi_roll_attempted;
     char *path;
     JceMutex *mutex;
     JceAsyncTask *wave_task;
@@ -33,11 +38,8 @@ struct JceAudioFile {
 static FileDecoder *decoder_open(const char *path)
 {
     FileDecoder *decoder = JCE_CALLOC(1u,sizeof(*decoder));
-    static const ma_decoding_backend_vtable *backends[] = {&g_jce_ma_opus_backend_vtable};
-    ma_decoder_config config = ma_decoder_config_init(ma_format_s16,0u,0u);
+    ma_decoder_config config = jce_audio_decoder_config(ma_format_s16);
     if (!decoder) return NULL;
-    config.ppCustomBackendVTables = backends;
-    config.customBackendCount = 1u;
     if (ma_decoder_init_file(path,&config,&decoder->decoder) == MA_SUCCESS) {
         ma_uint64 frames=0u;
         decoder->native=true;
@@ -168,6 +170,9 @@ JceAudioFile *jce_audio_file_open(const char *path)
     memcpy(file->path,path,length);
     file->decoder=decoder_open(path);
     if (!file->decoder) { jce_audio_file_close(file); return NULL; }
+    /* Capture the immutable timeline before starting the stream worker. */
+    if (file->decoder->native)
+        file->midi_sequence = jce_ma_midi_sequence(&file->decoder->decoder);
     if (file->decoder->native || file->decoder->adts) {
         stream.decode_next=decoder_read; stream.seek=decoder_seek;
         /* file owns decoder: stream destroys only its PCM ring/worker. */
@@ -191,6 +196,7 @@ void jce_audio_file_close(JceAudioFile *file)
     if (!file) return;
     if (file->wave_task) jce_async_task_discard(file->wave_task);
     jce_audio_stream_destroy(file->stream);
+    jce_midi_roll_destroy(file->midi_roll);
     decoder_close(file->decoder);
     jce_mutex_destroy(file->mutex);
     JCE_FREE(file->path);
@@ -236,6 +242,27 @@ bool jce_audio_file_eof(const JceAudioFile *file)
         : jce_video_audio_eof(file->decoder->video);
 }
 
+JceMidiRollStatus jce_audio_file_midi_roll(JceAudioFile *file, JceMidiRollInfo *out)
+{
+    if (out) *out = (JceMidiRollInfo){0};
+    if (!file || !file->midi_sequence) return JCE_MIDI_ROLL_NOT_MIDI;
+    if (!file->midi_roll_attempted) {
+        file->midi_roll = jce_midi_roll_create(file->midi_sequence);
+        file->midi_roll_attempted = true;
+    }
+    if (!file->midi_roll) return JCE_MIDI_ROLL_UNAVAILABLE;
+    if (out) *out = *jce_midi_roll_info(file->midi_roll);
+    return JCE_MIDI_ROLL_READY;
+}
+
+size_t jce_audio_file_midi_notes(JceAudioFile *file, double from, double to,
+                                 JceMidiRollNote *out, size_t capacity, bool *truncated)
+{
+    if (truncated) *truncated = false;
+    if (jce_audio_file_midi_roll(file, NULL) != JCE_MIDI_ROLL_READY) return 0;
+    return jce_midi_roll_query(file->midi_roll, from, to, out, capacity, truncated);
+}
+
 bool jce_audio_file_waveform(JceAudioFile *file, uint8_t *peaks,
                              size_t capacity, float *progress)
 {
@@ -256,6 +283,19 @@ uint32_t jce_audio_file_pull(JceAudioFile *f,int16_t *o,uint32_t n)
 void jce_audio_file_seek(JceAudioFile *f,double t) { (void)f; (void)t; }
 double jce_audio_file_time(const JceAudioFile *f) { (void)f; return 0.0; }
 bool jce_audio_file_eof(const JceAudioFile *f) { (void)f; return true; }
+JceMidiRollStatus jce_audio_file_midi_roll(JceAudioFile *f, JceMidiRollInfo *out)
+{
+    (void)f;
+    if (out) *out = (JceMidiRollInfo){0};
+    return JCE_MIDI_ROLL_NOT_MIDI;
+}
+size_t jce_audio_file_midi_notes(JceAudioFile *f, double from, double to,
+                                 JceMidiRollNote *out, size_t capacity, bool *truncated)
+{
+    (void)f; (void)from; (void)to; (void)out; (void)capacity;
+    if (truncated) *truncated = false;
+    return 0;
+}
 bool jce_audio_file_waveform(JceAudioFile *f,uint8_t *p,size_t n,float *v)
 { (void)f; (void)p; (void)n; if(v)*v=0.0f; return false; }
 #endif

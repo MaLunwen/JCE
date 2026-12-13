@@ -29,7 +29,7 @@ void jce_scene_renderer_reset_entity_caches(JceSceneRenderer *renderer)
  * branch body. GPU producers are inert, not substitute render algorithms. */
 static struct {
     bool enabled, bridge, prepare, extent, output, create, fog;
-    unsigned enabled_checks, reports, extent_reads, window_reads, renders, presents;
+    unsigned enabled_checks, reports, extent_reads, window_reads, renders, presents, copies;
     unsigned render_returns, tail_visits;
     uint32_t window_w, window_h, requested_w, requested_h, allocated_w, allocated_h;
     uint32_t last_render_w, last_render_h;
@@ -40,6 +40,7 @@ static struct {
 static JceOffscreenTarget *s_post_target;
 static float s_last_dt;
 static bool s_camera_keep_color, s_camera_keep_depth;
+static const JcePakArchive *s_engine_pak;
 static bool s_no_postfx_for_fixture;
 bool JCE_CALL jce_engine_frame_observation_enabled(void)
 { ++observation.enabled_checks; return observation.enabled; }
@@ -107,6 +108,7 @@ static JceSceneRenderConfig s_default_scene_cfg(void)
 #define jce_offscreen_target_prepare_keep(target,w,h,view,proj,clear,color,depth,name) \
     ((void)(target),(void)(w),(void)(h),(void)(view),(void)(proj),(void)(clear), \
      (void)(color),(void)(depth),(void)(name),observation.prepare)
+#define jce_offscreen_target_prepare_overlay_view(...) false
 #define jce_offscreen_target_get_view_id(...) JCE_VIEW_RUNTIME_GAME
 #define jce_offscreen_target_get_frame_buffer(...) 7u
 #define jce_offscreen_target_get_color_texture(...) 17u
@@ -126,6 +128,9 @@ static JceSceneRenderConfig s_default_scene_cfg(void)
 #define jce_postfx_apply(pipeline,color,depth) ((void)(pipeline),(void)(color),(void)(depth))
 #define jce_postfx_get_output(...) ((JceTextureHandle){19u})
 #define jce_postfx_present(...) (++observation.presents)
+#define jce_view_bands_claim(...) ((void)0)
+#define jce_postfx_present_texture(pipeline,view,texture,w,h) \
+    ((void)(pipeline),(void)(view),(void)(texture),(void)(w),(void)(h),++observation.copies,false)
 #define jce_scene_renderer_taa_end_frame(renderer,view,proj) ((void)(renderer),(void)(view),(void)(proj))
 #define jce_renderer_begin_frame_3d(...) ((void)0)
 static const char *frame_log_env, *viewport_policy_env;
@@ -135,6 +140,7 @@ static char *counted_env(const char *name)
     if (strcmp(name,"JCE_KPI_FRAME_LOG")==0) { ++frame_env_reads;return (char*)frame_log_env; }
     if (strcmp(name,"JCE_KPI_FRAME_LOG_VIEWPORT")==0) { ++policy_env_reads;return (char*)viewport_policy_env; }
     if (strcmp(name,"JCE_NO_POSTFX")==0) return s_no_postfx_for_fixture?(char*)"1":NULL;
+    if (strcmp(name,"JCE_LOG_SCENE_EXTENT")==0) return NULL;
     TEST_FAIL_MESSAGE("Unexpected stock draw environment query");return NULL;
 }
 #define getenv counted_env
@@ -152,6 +158,7 @@ void setUp(void)
     observation.allocated_w=512;observation.allocated_h=384;
     s_post_target=NULL;s_last_dt=0.016f;s_camera_keep_color=s_camera_keep_depth=false;
     s_no_postfx_for_fixture=false;
+    s_project_postfx=NULL;
     s_scene_renderer=(JceSceneRenderer*)&token;s_scene=(JceScene*)&token;s_camera=(JceCamera*)&token;
     TEST_ASSERT_TRUE(jce_runtime_host_policy_begin(&s_default_host.policy,NULL,true,true,30,15));
 }
@@ -161,9 +168,9 @@ static void test_cpu_transition_does_not_retire_gpu_until_admitted_draw_once(voi
     default_player_cache_transition(true);default_player_cache_transition(false);
     TEST_ASSERT_EQUAL_UINT(0,resets);TEST_ASSERT_TRUE(s_cache_reset_pending);
     JceServices svc={0};svc.renderer=(JceRenderer*)&token;
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);app_draw(&svc,NULL);
+    jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE);app_draw(&svc,NULL);
     TEST_ASSERT_EQUAL_UINT(0,resets);TEST_ASSERT_TRUE(s_cache_reset_pending);
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED);app_draw(&svc,NULL);
+    jce_lifecycle_emit(JCE_LIFECYCLE_RESUME);app_draw(&svc,NULL);
     TEST_ASSERT_EQUAL_UINT(1,resets);TEST_ASSERT_FALSE(s_cache_reset_pending);
     app_draw(&svc,NULL);default_player_cache_transition(false);
     TEST_ASSERT_EQUAL_UINT(1,resets);
@@ -187,7 +194,7 @@ static void assert_pending_draw_admission(bool expected)
 static void test_natural_frame_log_obeys_actual_focus_and_os_pause(void)
 {
     frame_log_env="frames.csv";viewport_policy_env="natural";
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);assert_pending_draw_admission(false);
+    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);assert_pending_draw_admission(true);
     jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED);assert_pending_draw_admission(true);
     jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE);assert_pending_draw_admission(false);
     jce_lifecycle_emit(JCE_LIFECYCLE_RESUME);assert_pending_draw_admission(true);
@@ -209,7 +216,7 @@ static void test_legacy_and_invalid_selectors_preserve_explicit_frame_capture(vo
 static void test_missing_or_empty_frame_log_never_forces_or_reads_selector(void)
 {
     const char *logs[]={NULL,""};const char *modes[]={NULL,"","capture","natural","invalid"};
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);
+    jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE);
     for (unsigned i=0;i<sizeof logs/sizeof logs[0];++i) {
         frame_log_env=logs[i];
         for (unsigned j=0;j<sizeof modes/sizeof modes[0];++j) {
@@ -264,12 +271,12 @@ static void test_observation_disabled_preserves_pod_and_adds_only_enabled_check(
 static void test_actual_early_returns_publish_distinct_skipped_reasons_once(void)
 {
     observation.enabled=true;frame_log_env="frames.csv";viewport_policy_env="natural";
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);observed_draw();
+    jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE);observed_draw();
     TEST_ASSERT_EQUAL_UINT(1,observation.reports);
     TEST_ASSERT_EQUAL_UINT(JCE_FRAME_VIEWPORT_CPU_SKIPPED,observation.reported.cpu_outcome);
     TEST_ASSERT_EQUAL_UINT(JCE_DEFAULT_OBSERVATION_HOST_POLICY,observation.reported.refusal_reason);
     TEST_ASSERT_EQUAL_UINT(0,observation.reported.flags);TEST_ASSERT_EQUAL_UINT(0,observation.window_reads);
-    jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED);
+    jce_lifecycle_emit(JCE_LIFECYCLE_RESUME);
     for (unsigned missing=0;missing<5;++missing) {
         JceServices services={0};services.renderer=(JceRenderer*)&token;services.window=(JceWindow*)&token;
         reset_observed_interval();
@@ -330,6 +337,41 @@ static void test_actual_bridge_scene_depth_is_independent_of_fog(void)
     TEST_ASSERT_EQUAL_INT(0,observation.last_fog_w);
     TEST_ASSERT_EQUAL_INT(0,observation.last_fog_h);
 }
+static unsigned terminal_calls;
+static JceTextureHandle terminal_effect(const JceDefaultPostFXFrame *frame)
+{
+    ++terminal_calls;
+    if (frame->presented && !*frame->presented)
+        *frame->presented = true;
+    return JCE_INVALID_TEXTURE;
+}
+static void test_terminal_output_skips_texture_copy_and_fallback(void)
+{
+    terminal_calls = 0;
+    s_project_postfx = terminal_effect;
+    observation.enabled = observation.bridge = true;
+    observed_draw();
+    TEST_ASSERT_EQUAL_UINT(1, terminal_calls);
+    TEST_ASSERT_EQUAL_UINT(1, observation.renders);
+    TEST_ASSERT_EQUAL_UINT(0, observation.copies);
+    TEST_ASSERT_EQUAL_UINT(0, observation.presents);
+}
+
+static JceTextureHandle declined_terminal_effect(const JceDefaultPostFXFrame *frame)
+{
+    (void)frame;
+    return JCE_INVALID_TEXTURE;
+}
+static void test_declined_terminal_output_keeps_normal_fallback(void)
+{
+    s_project_postfx = declined_terminal_effect;
+    observation.enabled = observation.bridge = true;
+    observed_draw();
+    TEST_ASSERT_EQUAL_UINT(1, observation.renders);
+    TEST_ASSERT_EQUAL_UINT(1, observation.copies);
+    TEST_ASSERT_EQUAL_UINT(1, observation.presents);
+}
+
 static void test_actual_direct_fallback_clears_bridge_and_prior_interval_dimensions(void)
 {
     observation.enabled=observation.bridge=true;observed_draw();
@@ -381,6 +423,8 @@ int main(void)
     RUN_TEST(test_actual_early_returns_publish_distinct_skipped_reasons_once);
     RUN_TEST(test_actual_bridge_request_allocation_and_cpu_tail_remain_separate);
     RUN_TEST(test_actual_bridge_scene_depth_is_independent_of_fog);
+    RUN_TEST(test_terminal_output_skips_texture_copy_and_fallback);
+    RUN_TEST(test_declined_terminal_output_keeps_normal_fallback);
     RUN_TEST(test_actual_direct_fallback_clears_bridge_and_prior_interval_dimensions);
     RUN_TEST(test_actual_prepare_refusal_and_empty_extent_preserve_fallback_behavior);
     return UNITY_END();

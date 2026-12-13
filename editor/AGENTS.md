@@ -123,7 +123,11 @@ rewrites. Source graph controls live in tools/tests/test_i18n_pack_order.py.
 
 The existing `should_quit` callback owns one audited Editor CPU-service poll per
 host iterate before headless/minimized/render admission. `cpu_services_ready`
-starts only after successful app initialization and clears before app exit. It
+starts only after successful app initialization and clears before app exit. The
+EditorState owns the service clock and its last interval. During this poll the
+editor observes host-window flags and pixel extent for its draw callback. A
+normal hidden/minimized or empty window skips the entire editor draw. An explicit
+JCE_WINDOW_HIDDEN launch keeps positive offscreen draws for capture. It
 does not dispatch generic gameplay/update/PlayerLoop callbacks. Headless mode
 retains Build + headless-driver completion only; GUI service membership is
 shared in `core/jce_editor_host_services.h`. Real child/actual-body controls are

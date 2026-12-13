@@ -126,7 +126,6 @@ bool jce_project_prepared_assets_bind(
         {"render_settings.json", nullptr},
         {"physics_layers.json", nullptr},
         {"settings/project-settings.json", ".jce/project-settings.json"},
-        {"settings/render_pipeline.rp.json", "Settings/RenderPipeline.rp.json"},
         {"settings/input_actions.json", ".jce/input_actions.json"}
     };
     JceFileSystem *fs = jce_fs_get_active();

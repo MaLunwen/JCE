@@ -1,15 +1,98 @@
 # Module ownership index
 
-Native natural-size Game image scheduling remains in
+Opaque depth priming belongs to the renderer (jce_depth_priming.h/.c)
+and the staged WebGPU provider in tools/build/webgpu. The provider's
+jce_webgpu_opaque.h verifies base and direct lighting lanes on each draw.
+WebGL 2 vertex arrays and sampler residency belong to the staged browser
+provider in tools/build/webgpu/jce_webgl_bindings.h, with host coverage in
+tests/renderer/test_jce_webgl_bindings.cpp.
+The Cinderwatch consumer owns the optional paced queue trace and the browser
+renderer log parser in tests/consumers/cinderwatch/tools/browser-renderer.cjs.
+Private launch parsing and reuse policy live in renderer/jce_renderer_backend_policy_internal.h.
+The renderer caps module owns platform ordering and provider checks.
+renderer/jce_renderer_gl_ladder.inc.h owns GL context negotiation.
+tests/renderer/test_jce_gl_ladder.c and tools/tests/test_renderer_platform_chain.py
+cover context fallback, provider admission and shader profile selection.
+
+Engine F3 performance panel: `engine/src/application/jce_engine_perf_overlay.h`,
+owned by `engine/src/application/AGENTS.md` and invoked by the existing Engine
+event/draw lifetime in `jce_engine.c`. Its native and Web presenters share the
+same viewport-proportional C99 scale policy. Machine sampling remains with OS/core's
+`jce_machine_hud_stats.h` / `jce_sysinfo.c`; editor and runtime share the Engine
+owner. Actual-owner geometry controls belong to `tests/application`; the thin
+focused entry under `tests/application/perf_overlay` reuses the same controls
+without global dependency or test configuration. Existing editor iteration
+remains with `tools/build/editor_iteration.py` through `editor --iterate`.
+The public `jce_ui_debug_hud` / `engine_debug_hud.rml` document remains opt-in;
+it is not the F3 panel's sizing authority. No second HUD service is added.
+
+Build and installed-SDK target inventories belong to `cmake/JCESDKHelpers.cmake`.
+The `tools/collect_binary_sizes.py` collector associates build and distribution
+files with projects; `binary_layout.py` measures on-disk ranges and
+`gen_binsize_report.py` reads linker attribution. The renderer owns decoding
+the embedded BRDF table and the build validates its constant channels.
+
+The editor embeds its complete asset archive. The host packer's editor-stock
+commands build and verify a JDLT against those bytes, or retain the original
+stock JPAK when compression saves too little. The editor provider opens the
+stock-only archive on first use. SDK and game links use the renderer's
+standalone stock provider. Both paths preserve shader overrides and stock
+archive enumeration.
+
+Desktop open and file-drop requests use the editor session and
+`editor/src/core/jce_editor_external_files.cpp`. The Asset Browser checks the
+active source folder and exclusively creates imports. The Scene panel registers
+its presented canvas in `jce_scene_external_drop.cpp` and uses the same
+`jce_scene_view_apply_drop` operation for internal and native drops.
+The layout reuses the existing unsaved-change gate and Open Project transaction.
+`jce_fs_host_entry_kind` provides final-component metadata for normalized paths.
+
+Editor gameplay replay input belongs to Play's existing owner through private
+`editor/src/core/jce_editor_play_input_owner.h`. The shared numeric sample and
+within-host-update numeric edge cache live in `jce_editor_gameplay_input.h`;
+Input Manager alone owns bindings, queried through the small private
+`jce_editor_input_binding_query.h` boundary. Main prepares before pointer/touch/
+actions commit, and both normal/paused steps retain late document/held-release
+masking. Current replay origin plus visible/live Play admits keyboard/gameplay
+independently of physical capture; physical focus/pointer policies stay intact.
+No public Runtime/SDK ABI, registry or alternate game input map is introduced.
+
+Core JSON parsing has one shared parser epoch in os/core/jce_json.c. Optional
+opaque JceJsonParserLease tokens retain its blocking mutex across a host batch;
+active parser/waiter borrows independently prevent retirement. The last owner
+retires it after unlock. Engine owns one token from admitted construction through
+final trace export and releases before logger/SDL teardown; the three JSON CLI
+hosts release on ordinary returns, and synchronous pak fatal exits release first.
+Standalone parsing retains its safe temporary-epoch path. Hooks/locale stay frozen,
+and caller document ownership remains independent. Vendor JSON tree allocations
+still use their original allocator; zero steady JCE mutex allocations is not a
+zero-allocation parser claim. Focused actual-owner controls do not certify TSan,
+graphical application cleanup or whole-frame performance.
+
+Lua owned host text and asset JSON conversion use a protected copy operation:
+reserve before ownership, catch VM allocation errors, release once, then rethrow.
+Generated Lua/JS owned strings require the producer/releaser pair. Input CString
+boundaries validate actual VM lengths; JS conversion exceptions retire prior
+visible strings before host delivery. The selected QuickJS conversion dependency
+has a separately reproduced internal OOM reference residual, so full JS cleanup
+is unresolved. No upstream/cache patch or storage bridge is implied.
+
+Native Game image scheduling remains in
 `editor/src/core/jce_editor_kpi_game_capture.{h,cpp}` and the existing Game panel.
-The scene viewport owns actual current-frame rendering, file readback and
-completion; the controller owns only its first-Play schedule and receipt
-identity. `tools/editor_play_screenshots.py` belongs to the tools charter and
-is consumed by `editor_play_diagnostic.py` for owned PNG validation, bounded
-receipts and separately reported screenshot-interval exclusions. It adds no OS
-screen capture, process launcher or rendering policy. Existing capture/diagnostic
-test owners cover CPU boundaries; native PNG contents and performance remain
-independent acceptance work.
+Natural size retains ordinary viewport admission. All configured sizes use one
+process-configuration first-Play schedule; Stop closes new requests without
+rearming paths on later Play. Default/numeric sizes retain deterministic extent
+and render policy, but a closed schedule does not request focus. The scene
+viewport owns actual current-frame rendering, readback and terminal completion.
+The controller retains admitted frame/path identity through Stop until that
+terminal; shutdown unresolved is explicit and never success. No GPU cancellation
+is implied. Manual captures and the shared screenshot owner remain unchanged.
+`tools/editor_play_screenshots.py` belongs to the tools charter and is consumed by
+`editor_play_diagnostic.py` for owned PNG validation, bounded receipts and
+separately reported screenshot-interval exclusions. It adds no OS screen capture,
+process launcher or rendering policy. CPU lifecycle controls do not establish
+native PNG contents, GPU completion, presentation or performance.
+
 
 
 Asset Browser directory snapshots: editor/src/panels/jce_panel_assets_directory.h
@@ -26,6 +109,16 @@ until executor retirement. tests/editor/asset_directory_controls.cmake compiles
 the actual owner/caller bodies with real headless ImGui and controlled public
 async/filesystem ports; seven ordinary mutants and panel-state hook controls are
 separate from native executor/SDL/UI/FPS evidence.
+
+The scene renderer retains async model job admission, upload and retirement.
+Private scene/jce_sr_model_upload_budget.h owns the opt-in 1-ms/4-MiB soft
+admission and three-handoff hard ceiling; scene/jce_sr_model_loading_log.h owns
+cached diagnostic configuration and bounded aggregate cache snapshots. Existing
+backend-frame/context/cache invalidation shares one budget across views. The
+default remains one terminal handoff, with three decodes in flight. Focused
+actual-owner CPU controls live in tools/tests/test_model_upload_budget.py;
+source-port cache and resource-prepare fixtures retain their existing owners.
+These observations do not acknowledge GPU completion or all-scene readiness.
 
 Exact collected-layout identity remains in scene/jce_scene_renderer.c: focus
 movement recollects normally and preserves generation only for the complete,
@@ -80,6 +173,24 @@ are added. Stopped authoring and 2D previews keep their existing separate paths.
 The native range control links the production query to real Bullet CPU objects;
 the overlay/settings controls use typed endpoint fixtures. Neither is a full
 JCE host/SDK build, native IDE acceptance, or rendered-pixel validation.
+
+Document content-source ownership: middleware/ui/jce_ui_content.{h,c} validates
+bounded relative keys and owns either an immutable borrowed FS or a copied
+absolute host root. The C UI facade provides create_with_fs and
+create_with_host_root without changing its old descriptor ABI; the Rml bridge
+shares the selected source for RML/RCSS/images/custom fonts. Native absolute-root
+admission stays in os/core/jce_path and the platform adapters; lexical child
+containment is not a symlink sandbox. Source Game View resolves document and
+bindings through the same explicit authoring root and requires independent
+complete-read totals. Bundle retains its isolated borrowed FS and PAK_ONLY path.
+The additive doc_load_with_url preserves supplied markup and passes one normalized
+logical URL through the shared memory-document owner, leaving legacy labels
+unchanged. Destroy UI before unmounting its FS. Default OS font roles remain
+separate. renderer/jce_image.c owns raw metadata-before-decode admission;
+jce_texture.c applies the same optional limits to existing raw/cooked memory
+decode. tests/middleware/ui/standalone and Editor document controls compose actual
+Rml/Noop, file, allocator and ordinary refusal tests; these CPU controls do not
+certify physical GPU pixels, presentation or resource retirement.
 
 Per-operation readback witnesses remain in renderer/jce_render_readback.c;
 its existing slots retain capture-local identities and readiness history.
@@ -408,6 +519,15 @@ owns its baseline. Actual Debug/NDEBUG-disabled-tracking worker fixtures and the
 single-thread old-plain protocol control live in tests/os/core under the core,
 platform and test charters. Public allocator signatures are unchanged.
 
+Resource owns additive scene snapshot matching in
+`engine/src/resource/jce_scene_serial.c`. The live query ordering contract
+is checked by `tests/middleware/scene/test_jce_additive_snapshot.c`.
+
+The scene module owns the existing MeshRenderer color patch path in
+`engine/src/middleware/scene/jce_scene_mesh_colors_internal.h`. Its admission,
+typed writes and generic fallback are tested by
+`tests/middleware/scene/test_jce_comp_set_partial.c` and its control variants.
+
 Partial component JSON ownership and checked recursive merge are owned by
 engine/src/middleware/scene/jce_scene_json_patch_internal.h, included by the
 scene JSON TU. The shared private jce_scene_line_colors_internal.h owns the
@@ -478,9 +598,11 @@ closes leases only after state/instances are released.
 | Scope | Charter |
 | --- | --- |
 | Repository | [AGENTS.md](../AGENTS.md) |
+| Desktop file registration (`tools/build/desktop_registration.py`) | [build tooling](../tools/build/AGENTS.md) |
 | cmake | [cmake/AGENTS.md](../cmake/AGENTS.md) |
 | engine/cmake | [engine/cmake/AGENTS.md](../engine/cmake/AGENTS.md) |
 | conan | [conan/AGENTS.md](../conan/AGENTS.md) |
+| Windows x64 Vulkan swapchain sample counts | [cmake/JCEBgfxVulkanSwapchain.cmake](../cmake/JCEBgfxVulkanSwapchain.cmake) and [conan/profiles/windows-vulkan](../conan/profiles/windows-vulkan) |
 | editor | [editor/AGENTS.md](../editor/AGENTS.md) |
 | editor/resources | [editor/resources/AGENTS.md](../editor/resources/AGENTS.md) |
 | editor/src/core | [editor/src/core/AGENTS.md](../editor/src/core/AGENTS.md) |
@@ -516,13 +638,12 @@ closes leases only after state/instances are released.
 | engine/src/middleware/video | [engine/src/middleware/video/AGENTS.md](../engine/src/middleware/video/AGENTS.md) |
 | engine/src/middleware/world | [engine/src/middleware/world/AGENTS.md](../engine/src/middleware/world/AGENTS.md) |
 | engine/src/os/core | [engine/src/os/core/AGENTS.md](../engine/src/os/core/AGENTS.md) |
-| engine/src/os/platform | [engine/src/os/platform/AGENTS.md](../engine/src/os/platform/AGENTS.md) |
+| engine/src/os/platform | [engine/src/os/platform/AGENTS.md](../engine/src/os/platform/AGENTS.md), including SDL drop callback translation in `jce_window_event.c` |
 | engine/src/renderer | [engine/src/renderer/AGENTS.md](../engine/src/renderer/AGENTS.md) |
 | engine/src/resource | [engine/src/resource/AGENTS.md](../engine/src/resource/AGENTS.md) |
 | engine/src/runtime | [engine/src/runtime/AGENTS.md](../engine/src/runtime/AGENTS.md) |
 | engine/tools_include | [engine/tools_include/AGENTS.md](../engine/tools_include/AGENTS.md) |
 | engine/ui | [engine/ui/AGENTS.md](../engine/ui/AGENTS.md) |
-| examples/caged_kingdom | [examples/caged_kingdom/AGENTS.md](../examples/caged_kingdom/AGENTS.md) |
 | tests/consumers/benchmark | [tests/consumers/benchmark/AGENTS.md](../tests/consumers/benchmark/AGENTS.md) |
 | tests/consumers/elemental_serenity | [tests/consumers/elemental_serenity/AGENTS.md](../tests/consumers/elemental_serenity/AGENTS.md) |
 | tests/consumers/minesweeper | [tests/consumers/minesweeper/AGENTS.md](../tests/consumers/minesweeper/AGENTS.md) |
@@ -538,8 +659,23 @@ closes leases only after state/instances are released.
 | tools/coverage | [tools/coverage/AGENTS.md](../tools/coverage/AGENTS.md) |
 | tools/lint | [tools/lint/AGENTS.md](../tools/lint/AGENTS.md) |
 
+Release version mirrors: tools/lint/sync_release_mirrors.py implements
+contracts/version-single-source.md for the existing pre-commit hook. Root CMake
+owns the version; Java ABI and README mirror only their version spans. Index and
+working bytes remain separate, with guarded index publication and rollback.
+Per-source 2 MiB bounds, reparse refusals and the independent release validator
+also protect derived mirrors and prepared-index publication; the whole Git index
+is not a bounded text input.
+tools/tests/test_release_single_source.py exercises real temporary Git indexes,
+hooks, partial staging and refusal controls without touching the product index.
+
 Native standalone editor build and PE verification: tools/build/standalone.py,
 owned by tools/build/AGENTS.md; editor selection: JCE_EDITOR_STANDALONE.
+tools/build/embedded_conan.py owns reuse of native editor Conan metadata under
+the same build lease. tools/build/editor_iteration.py checks the native editor's
+Ninja graph for the optional --iterate entry. Root and SDK CMake rules record
+asset membership; tools/cli/jce_pak_reuse.c owns the build-only PAK receipt.
+The archive reader and cooker compare entry and dictionary bytes before reuse.
 The shared PE reader retains normal and delayed DLL/symbol imports, including
 explicit unknown ordinal coverage. Default Windows delivery rejects four known
 post-Windows-7 API dependencies; this bounded check is not an OS certification.
@@ -873,10 +1009,9 @@ owns bounded per-thread chronological validation; cross-thread publication order
 is not a global timestamp order. Writer diagnostic intervals retain a separately
 declared SDL-lifetime clock and cannot be directly joined to this event axis.
 
-Tower Defense public-SDK consumer source, authoring data and dedicated validation
-tools live in tests/consumers/td_lab. examples/td_lab retains only its single-file
-Bundle catalog, upstream license and provenance; old ignored evidence remains
-at its original path. dist/apps/td_lab publishes only final EXE/HTML products.
+The [example catalog](../examples/README.md) contains Cinderwatch and
+Elemental Serenity. Local consumer regressions remain in tests/consumers.
+Keep build outputs and retired project archives outside the published catalog.
 
 Bounded mounted reads: engine/src/os/core/jce_filesystem_read_internal.h and
 existing filesystem owner. Runtime script/data/cursor readers honor active VFS
@@ -1162,6 +1297,12 @@ Installed font selection: os/platform/jce_host_font.c and the public jce_host_fo
 
 Dist selected-archive closure: tools/build/jce.py `_dist_prebuilt_assets` delegates scene cooking and dynamic dependency closure to the SDK public Bundle packer; tools/jce_pak.c consumes one immutable public Bundle/Archive snapshot per selected input. Final secure BOM/hash/deep verification and equal-byte overlap consolidation do not prove runtime parity or minimal stock. tests/os/resource/test_jce_pak_selected_archive.c exercises actual owners; its runtime gate is separate from mocked driver controls. Public legacy Bundle compatibility remains explicitly scoped.
 
+Final selected PAK/embed cache: tools/build/asset_pack_cache.py follows fresh public graph admission, binds complete content/tool/options/identity/key-digest and output fingerprints, and requires actual public authenticated deep inspection plus the original selected-source gates on every hit. Same-cache named-file rename transactions restore failed rebuild preimages without copying PAK/OBJ; Tools charter and tools/tests/test_asset_pack_cache.py define the bounded CPU-port scope. Native hit/timing acceptance remains separate.
+
+HostStore write diagnosis: application/jce_host_store.c observes the actual Core write result once before its row becomes collectable, through the existing CORE trace counter and a bounded failure WARN containing only token/mode/typed status. DRAIN/terminal ACK remain cleanup evidence. tests/application/test_jce_host_store.c uses real trace/log observers around deterministic Core/scheduling ports; this does not certify a native filesystem failure or full Runtime final-save outcome.
+
+Resolved ambient verbosity: middleware/scene/jce_sr_ambient_log.c retains its exact change cache, light-env application, text/readers and explicit JCE_LOG_AMBIENT WARN; ordinary updates use DEBUG. tests/middleware/scene/ambient_log_controls.cmake checks the complete owner with real Core logger observation and an explicit old-level negative. No shader, GPU-work or periodic bgfx resource-stat policy change is implied.
+
 Font policy update: installed Ink Free is the preferred automatic Latin face, then system defaults and licensed stock fallback; explicit overrides win and CJK remains separate. editor/src/ui/jce_editor_font_picker.cpp/.h supplies searchable selection, truthful custom paths and the Preferences deferred-before-NewFrame reload consumption. OS discovery keeps its shared public owner; renderer font-source sharing follows the ownership rules below.
 
 Document UI fonts: middleware/ui/jce_ui_rmlui.cpp consumes shared host font
@@ -1357,13 +1498,36 @@ Frame attribution keeps async completion dispatch and the sole engine_frame_cap_
 
 Editor UI explicit-font refusal: ui/jce_editor_style.cpp keeps explicit files authoritative on successful atlas admission. Missing/nonfile overrides, source-read/size refusal and atlas-admission refusal emit distinct WARN reasons per reload. A refused override retries the existing shared role (Ink Free-first Latin or separate CJK role) before unchanged outer compatibility/stock/builtin fallbacks; an identical rejected resolved path is not reread. The retry is bounded to two attempts and uses the existing font-buffer transfer/free owner. Actual source bodies/host role/buffer ownership controls use typed file/logger/atlas-admission ports; they do not certify real glyph parser/raster/GPU output or physical path aliases.
 
-Editor focus admission: core/jce_editor_update synchronizes real public window flags into the existing ImGui focus event queue immediately before NewFrame through stateless viewport_work.h. INPUT_FOCUS requires neither HIDDEN nor MINIMIZED. The pinned ImGui AppFocusLost field is cleared at EndFrame; it is not persistent native focus storage. Continuous unfocused frames therefore reobserve window flags rather than rely on a past loss event. Flag-query failure supplies no invented focus event and certifies no native focus fact. Captures still bypass the positive-layout focus/clip gate. Exact actual preframe callsite, real queued ImGui events and an ordinary missing-sync mutation remain distinct from OS UI/presentation/GPU acceptance.
+Editor input focus: the pre-NewFrame update sends public window flags to
+ImGui's AddFocusEvent. The helper checks INPUT_FOCUS, HIDDEN and MINIMIZED
+each frame because EndFrame clears AppFocusLost. A failed native query leaves
+input focus unknown. Scene and Game use positive finite layout and current
+clip intersection for rendering independent of input focus. Explicit captures
+may bypass clipping after geometry validation. Visible host frames also admit
+existing modal probe maintenance through the render owner.
 
 Lifecycle report required-service timing uses bounded per-name aggregates of inclusive elapsed milliseconds and exact exported integer measured nanoseconds. No cross-phase sum is a CPU duty measurement because nested services overlap; preserve both clocks, min/max/sum and normal outcomes. The exported ns integer is retained exactly, not a lossless original QPC conversion certificate. Full trace EOF, hash stability, history/active/name limits, zero-loss footer and paired ownership continue to control acceptance.
 
 Editor font input ownership: ui/jce_editor_font_data.h invokes only an owning AddFont callback (FontDataOwnedByAtlas=true). The pinned ImGui 1.92.6 source-init failure path rolls back and frees registered input before returning NULL; the helper never performs post-call cleanup. Accepted sources remain owned until atlas Clear/destruction. The existing native font-data target exercises actual invalid 128-byte fonts in both ordinary and merge modes, once-only release, accepted-source retention and teardown; the existing host-font Python module checks the actual helper with an ordinary old-double-free negative. These controls do not certify glyph coverage or GPU pixels.
 
-Editor cadence policy: main.cpp and its existing private cadence rates derive STOPPED background 5 Hz and Play background 15 Hz from the same missing/invalid saved setting. Valid authored settings remain authoritative for both. The exact main Play argument, actual Play receiver and lifecycle owner have positive and ordinary wrong-argument controls; policy tests are distinct from native presentation and GPU measurements. The independent editor.frame_rate.play preview cap defaults to 60 and composes with a positive project FPS by taking the lower positive limit; 0 removes only the Editor cap. The Play presentation owner retains the original project FPS, applies the current preference before host begin and updates the existing running_fps restore value during temporary modes. Native runtime/project settings, fixed-dt and viewport capture admission remain unchanged. Initial config/apply and live main/receiver preview wires have separate ordinary missing-wire controls; actual quiet GPU/DWM acceptance remains separate.
+Editor cadence policy: main.cpp and its private cadence resolver keep visible
+Scene and Game presentation on their ordinary clocks during idle, pause and
+focus changes. Active and Play each default to 60 Hz. Idle and background
+default to 0, inheriting the active or effective project/Play limit. An explicit
+positive idle or background limit composes with a positive active/Play limit
+by taking the lower rate. The Play presentation owner retains the authored
+project FPS for restoration across temporary modes. Native drawable admission
+owns minimized and unavailable surfaces; explicit offscreen diagnostics have
+their own capture path. Policy tests and real native presentation measurements
+provide separate evidence.
+
+Use the [architecture map](../skills/jce/references/architecture-map.md) for
+layer direction, [source layout](source-layout.json) for directory roles and
+[dependency ownership](dependency-ownership.yml) for third-party boundaries.
+Each versioned AGENTS.md owns its directory and descendants until a closer
+charter applies. From the root, `python tools/audit/workspace_inventory.py`
+groups the current Git changes by those charters. Add `--json` to see both
+sides of cross-module renames and a complete path-level status report.
 
 Editor requested benchmark evidence: core/jce_editor_state.cpp emits the existing benchmark-spawn marker through common jce_log_write so DIST macro stripping cannot remove requested workload admission. Requested and actual spawned counts are retained, including partial/failure results; runtime logger filtering remains authoritative. tools/tests/test_editor_benchmark_log.py extracts the complete production function with counted scene/logger ports and an ordinary old-macro negative. A marker alone is not visual or performance acceptance.
 
@@ -1747,7 +1911,8 @@ Profiler Threads and Tasks covered presentation: editor/src/panels/jce_panel_pro
 
 The existing Editor viewport admission owner independently applies explicit
 FrameLog/DrawLog natural selectors; an active Game capture retains precedence.
-It reuses the strict private parser and real focus/clip/finite-layout gates.
+It reuses the strict private parser. Natural admission requires finite positive
+layout and clip intersection, including for visible unfocused panels.
 Defaults retain capture behavior. DrawLog remains a latched whole-frame observer
 including UI, not a single-viewport or same-frame submission certificate.
 
@@ -2066,6 +2231,13 @@ Cloud-noise integer reuse: renderer/jce_cloud_noise.c shares XY-prefix and
 Z-tail hashing inside the existing cellular-noise owner. Wrapped hash identity,
 all cell visits and floating distance order remain unchanged; cloud resolution,
 slicing and publication remain with their existing owners.
+The same owner rejects only an exact height envelope at or below the existing
+coverage cutoff before evaluating base noise. Surviving arithmetic and empty
+optical gain are unchanged. Complete noise/shadow owners and transparent CPU
+ports in tests/renderer/cloud_shape_rejection_controls.cmake and
+test_jce_cloud_shape_rejection.c verify bytes, boundaries and omitted work;
+old-fullwork/wide-cutoff variants are ordinary runtime negatives. These CPU
+observations do not establish native rendering or whole-frame performance.
 
 Active composite AgX output: shaders/postfx/fs_composite.sc returns display-linear
 color before the shared output gamma. tests/renderer/postfx_agx_controls.cmake
@@ -2087,3 +2259,133 @@ completion. Ecull detail remains six existing serial miss-path subphases.
 The existing runtime script-cost native target and diagnostic Python suite own
 regressions. Source/CPU control success does not certify rebuilt native Lua,
 Editor/GPU output or performance improvement.
+
+LOCAL platform-service slot reads remain owned by
+engine/src/os/core/jce_platform_services.c. File metadata admits the 64-bit
+length before narrowing or payload allocation; size-only/insufficient-capacity
+requests retain the existing result semantics without reading the payload.
+The existing capped host reader bounds growth between metadata and open; only
+complete same-open bytes within the destination cap are copied and freed once.
+The Backend vtable is unchanged. tests/os/core/test_jce_platform_services.c
+exercises the complete owner with typed filesystem ports for oversized/racing
+inputs and real small-file/binary/reinitialization cases. Its focused
+platform_services_read_bounds/CMakeLists.txt composes the installed Core and
+verified original Unity without reconfiguring the editor or SDK. These controls
+do not certify a new script persistence API, user namespace or power-loss safety.
+
+The stable animation state-machine schema and current update semantics are in
+contracts/animation-state-machine.md. tests/consumers/animation_action_lab
+consumes the installed public C API with inert clip names and records actual
+parameter/transition observations. It does not render or sample a model, infer
+clip duration from a filename, or certify character foot contact. Animation
+AGENTS and both scripting-binding references point to the same contract.
+
+
+
+Authored product-identity byte admission is owned by Resource
+jce_project_identity.c/.h, exposed through api_resource.h. It reuses Core strict
+JSON and copies one bounded root project_id; length0 never selects strlen.
+The pure comparator keeps absence, invalidity and conflict distinct. Neither
+API creates an identity, selects a carrier, discovers paths or owns storage.
+Parsing shares Core JSON's serialization/frozen-hook/locale constraints; it has
+no independent-thread safety guarantee. Focused project_identity controls compile
+the complete owner with the selected SDK Core and ordinary refusal variants.
+These CPU controls do not certify App/Bundle propagation, a script bridge,
+installed exports or durable persistence. See contracts/project-identity.md.
+
+
+## Identity-bound host text persistence
+
+Core's compact text backend remains in os/core/jce_platform_services.c; it owns
+key/UTF-8/byte admission and truthful text IO results without the full local
+stats tables. Platform owns independent process leases in jce_process_lease.c,
+its private native adapter, and the official app-data folder adapter. No native
+handle, CWD-derived namespace or game-specific path reaches consumers.
+
+Application's jce_host_store.c owns copied identity, request/result storage,
+private threaded executor and writer-lease retirement. jce_rt_script_store.c
+transports bounded requests through the existing Runtime/VM host. Runtime only
+borrows Store until its VMs and final on_destroy have retired. Engine's sized
+prepare_exit barrier retains its owner on refusal; ordinary SDL closing iterations
+already drive retries, while forced final AppQuit retains unresolved ownership
+without ACK. This is not a universal OS exit deadline.
+
+The SDK opt-in jce_default_store_host.inc.h owns stock App construction and
+retirement; default_main includes it once. Editor's private
+core/jce_editor_play_store_host.h exposes the existing Play owner's pending,
+advance and prepare-exit seams without creating another service or scheduler.
+The shared tests/application/runtime_store_hosts/controls.cmake recipe consumes
+the complete stock helper and actual Editor Stop functions with typed ports.
+Separate Runtime/Lua/Store and Platform controls cover their real dependencies.
+The installed C99 SDK smoke resolves new public symbols and exercises one refused
+prepare-exit attempt before success; reaching app.exit alone is not final host
+retirement. Native game saves, rendered entry paths and performance stay separate.
+
+
+The public jce_main.h macro emits a fixed-signature application-provided
+jce_app_register_desc_v1 entry. SDL and desktop JNI call it; only the application
+TU obtains its local by-value factory result and supplies its actual sizeof to
+the existing Engine sized setter. No cross-SDK struct return or weak fallback
+is used. Old entry objects must rebuild; mismatched protocols fail linking.
+The entry_factory controls exercise actual sized Engine copying, complete host
+registration wires and a separately classified link-refusal matrix. Reaching
+this entry does not certify graphical startup or cleanup completion.
+
+The renderer image service recognizes HEVC-branded still images. Its gated reader
+in `engine/src/middleware/video/jce_heic.c` uses the engine's pinned AOSP libhevc.
+Release builds may opt out and dist packages consume cooked textures.
+Standard MIDI File playback is built for Release and Dist independently of the optional media decoders.
+In `engine/src/media/midi/`, `jce_midi_sequence.c` reads SMF tracks and resolves their tempo map.
+The private `jce_midi_reader.cpp` bridge uses ConanCenter CHOC to interpret channel messages.
+`jce_midi_synth.c` renders these events with JCE's procedural instruments. Its acoustic pianos and bowed strings use embedded harmonic profiles measured from MS Basic. No SoundFont is required for playback.
+`jce_midi.c` owns transport, seeking, and peak limiting before PCM conversion.
+The Audio File API exposes on-demand MIDI key intervals on the decoder’s frame clock. The File Viewer draws them in `editor/src/viewers/jce_fv_midi_roll.cpp`. Note lengths follow key events and exclude pedal release tails. The desktop viewer control lives in `tests/editor/midi_roll/`.
+The synth loads the four piano presets from the velocity- and register-dependent harmonic profiles in `jce_midi_piano.h`. Cooking uses the same renderer as playback and keys baked PCM by the render revision.
+Editor preview, runtime streaming and offline cooking share the miniaudio adapter.
+
+The scene read path lives in engine/src/middleware/scene/jce_scene_mesh_access.inc.h
+and is covered by tests/middleware/scene/test_jce_plain_root_mesh.c.
+tools/build/webgpu/jce_webgpu_pacing.h and bgfx-browser-pacing.patch implement
+automatic queue pressure control, staged by prepare_bgfx.py and JCEWebGPU.cmake.
+tests/renderer/test_jce_webgpu_pacing.cpp checks the policy and
+tests/consumers/cinderwatch/tools/check-frame-stability.py compares paced runs.
+
+QuickJS ordered circle contacts live in scripting/js/src/jce_script_circles_js.h.
+jce_script_affine_js.h registers the optional math helper. Its private-array
+contract is in jce_script_vm_js.h and tests/scripting/js/test_jce_script_vm_js.c
+checks exact sequential updates and invalid input. Cinderwatch waves.jcejs
+retains a scalar path and build-battle.cjs owns its generated bundle.
+
+Windows nonactivating test launch and foreground observations are owned by
+tools/validation/passive_window.py with controls in tools/tests/test_passive_window.py.
+The Cinderwatch frame runner consumes this path only with --passive.
+
+tools/build/webgpu/jce_webgpu_opaque.h owns guarded PBR zero-lane
+specialization in the browser provider. bgfx-browser-opaque.patch integrates
+it with primed pipeline creation, selection and release. Host controls live
+in tests/renderer/test_jce_webgpu_opaque.cpp.
+
+The staged browser provider uses tools/build/webgpu/jce_webgl_material.h
+and bgfx-browser-material.patch for guarded WebGL program selection.
+The original remains available for dynamic lighting and material changes.
+
+scripting/js/src/jce_script_float32_js.h owns private Float32Array writes
+and finite-prefix and per-lane bounds scans. The JS binding lives in
+jce_script_affine_js.h. Cinderwatch procedural-board-glb.jcejs consumes
+scanFloat32 optionally and keeps a script implementation for other hosts.
+
+scripting/js/src/jce_script_triangles_js.h transforms flat triangle lists
+into private interleaved XYZ, normal and planar UV buffers. The optional
+QuickJS entry point is registered in jce_script_affine_js.h. Cinderwatch
+procedural-board-primitives.jcejs keeps material callbacks and smooth
+normals on the script path.
+
+tools/build/webgpu/jce_webgpu_shade_batch.h holds bounded WebGPU opaque
+replay state. bgfx-browser-shade-batch.patch owns barriers and pipeline
+selection in the staged renderer. Host checks live in
+tests/renderer/test_jce_webgpu_shade_batch.cpp.
+
+Apple surface selection spans engine/src/os/platform/jce_window_apple.inc.h
+and engine/src/renderer/jce_renderer_apple.inc.h. cmake/JCEBgfxApple.cmake
+owns provider composition. conan/profiles/apple-renderers partitions its
+binary cache. See tools/tests/test_apple_surface_policy.py for transitions.

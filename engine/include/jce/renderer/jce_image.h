@@ -60,6 +60,14 @@ JCE_API void JCE_CALL jce_image_free_gray16(uint16_t *pixels);
 JCE_API uint8_t *JCE_CALL jce_image_load_rgba8_from_memory(const void *data, uint64_t size,
                                                             int *out_w, int *out_h);
 
+/* Additive bounded variant. Probe dimensions using the existing codec metadata
+ * reader BEFORE the normal decoder allocates output. Unknown/unprobeable formats
+ * refuse (the legacy entry keeps its format behavior). No resizing/conversion is
+ * introduced. max_dimension/max_pixels must be positive; limits cover base RGBA
+ * output, not total decoder, encoded-buffer, mip-chain or GPU peak memory. */
+JCE_API uint8_t *JCE_CALL jce_image_load_rgba8_from_memory_bounded(const void *data,
+    uint64_t size, uint32_t max_dimension, uint64_t max_pixels, int *out_w, int *out_h);
+
 /* Free a buffer returned by jce_image_load_rgba8_from_memory(). */
 JCE_API void JCE_CALL jce_image_free_rgba8(uint8_t *pixels);
 

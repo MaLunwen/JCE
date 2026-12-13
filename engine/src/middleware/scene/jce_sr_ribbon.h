@@ -69,9 +69,11 @@
  * read, or it names no base-colour texture -- `out` is then empty and the
  * caller draws the ribbon untextured, exactly as before this file existed.
  *
- * NOT CACHED.  sr_ribbon_texture() memoises; this stays a pure request so a
+ * NOT CACHED.  The renderer memoises descriptor paths; this stays a pure request so a
  * test can call it against a fixture without a JceSceneRenderer.
  */
+void sr_material_anchor_texture(const char *material_path, const char *texture,
+                                char *out, size_t cap);
 bool sr_material_albedo_path(const char *material_path, char *out, size_t cap);
 
 /* Normalised CUMULATIVE ARC LENGTH at each point: out_u[i] = (length of the

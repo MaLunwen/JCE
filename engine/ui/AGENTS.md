@@ -6,9 +6,13 @@
 - **Loaded by**: `engine/src/middleware/ui/` (RmlUI runtime).
 
 ## File map
-- `engine_debug_hud.rml`  — F3-style debug overlay (FPS, memory, GPU, draw calls, jobs).
+- `engine_debug_hud.rml`  — optional document debug HUD, explicitly driven through `jce_ui_debug_hud` by its consumer.
 - `engine_console_overlay.rml` — console document shell.
 - `engine_settings.rml`   — in-game settings UI (graphics tier, audio bus, input rebind).
+
+The engine's F3 performance panel is owned by
+`engine/src/application/jce_engine_perf_overlay.h`, not this document.
+Keep its native/Web geometry policy with that application owner.
 
 ## Rules
 1. **Engine-shipped, not game-owned.** Game projects opt into document HUDs with `ui/hud.rml` and `ui/hud.bindings` under their authored `source_assets` root; packaged content resolves the same virtual keys.

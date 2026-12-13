@@ -55,6 +55,8 @@ static const ExtRow k_ext_table[] = {
     { "webp", JCEASSET_TYPE_TEXTURE },
     { "psd",  JCEASSET_TYPE_TEXTURE },
     { "gif",  JCEASSET_TYPE_TEXTURE },
+    { "heic", JCEASSET_TYPE_TEXTURE },
+    { "heif", JCEASSET_TYPE_TEXTURE },
 
     /* Models.  obj/fbx/gltf/glb have first-party importers; the rest are
      * recognised so the editor and cooker agree on what they ARE. */
@@ -70,6 +72,8 @@ static const ExtRow k_ext_table[] = {
     { "usdz", JCEASSET_TYPE_MODEL },
 
     /* Audio.  opus is the royalty-free preference; m4a/aac are legacy. */
+    { "mid",  JCEASSET_TYPE_SOUND },
+    { "midi", JCEASSET_TYPE_SOUND },
     { "wav",  JCEASSET_TYPE_SOUND },
     { "ogg",  JCEASSET_TYPE_SOUND },
     { "opus", JCEASSET_TYPE_SOUND },

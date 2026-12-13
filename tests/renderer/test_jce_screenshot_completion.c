@@ -110,6 +110,7 @@ static void test_destroy_texture(bgfx_texture_handle_t handle)
     ++texture_destroys;
 }
 uint32_t jce_rcb_host_frame_index(void) { return frame_index; }
+void jce_renderer_caps_record_device(const char *payload) { (void)payload; }
 void jce_renderer_caps_api_capture_trace(const char *line) { (void)line; }
 
 #define bgfx_request_screen_shot test_request_screenshot

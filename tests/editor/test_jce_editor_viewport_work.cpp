@@ -75,13 +75,39 @@ TEST_CASE("visible and partially clipped real viewport rectangles render") {
     CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), false));
     CHECK(jce_editor_viewport_wants_render(ImVec2(350,24), ImVec2(200,100), false));
 }
+TEST_CASE("two actual panels continue across host focus changes and collapse independently") {
+    JceTestImGuiContext gui;
+    JceWindow host;
+    for (int frame = 0; frame < 5; ++frame) {
+        host.flags = (frame == 0 || frame == 4) ? JCE_WINDOW_INPUT_FOCUS : 0u;
+        const bool scene_collapsed = frame == 2;
+        production_begin_frame(&host);
+        gui.frame_open = true;
+        CHECK(ImGui::GetIO().AppFocusLost == (host.flags == 0));
+        for (int panel = 0; panel < 2; ++panel) {
+            const bool collapsed = panel == 0 && scene_collapsed;
+            ImGui::SetNextWindowPos(ImVec2(5.0f + 360.0f * panel, 10.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(330, 260), ImGuiCond_Always);
+            ImGui::SetNextWindowCollapsed(collapsed, ImGuiCond_Always);
+            const bool open = ImGui::Begin(panel == 0 ? "Scene" : "Game", nullptr,
+                                           ImGuiWindowFlags_NoSavedSettings);
+            bool admitted = open && jce_editor_viewport_wants_render(
+                ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail(), false);
+            CHECK(admitted == !collapsed);
+            ImGui::End();
+        }
+        gui.end();
+    }
+}
 TEST_CASE("fully clipped real viewport rectangles do not submit offscreen work") {
     Fixture f;
     CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(900,900), ImVec2(200,100), false));
 }
-TEST_CASE("actual ImGui focus-loss observation suppresses authoring viewport work") {
+TEST_CASE("unfocused visible Scene and Game rectangles are admitted independently") {
     Fixture f; ImGui::GetIO().AppFocusLost = true;
-    CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), false));
+    CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(160,100), false));
+    CHECK(jce_editor_viewport_wants_render(ImVec2(200,24), ImVec2(160,100), false));
+    CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(900,24), ImVec2(160,100), false));
 }
 TEST_CASE("explicit capture retains positive viewport work despite focus or clipping") {
     Fixture f; ImGui::GetIO().AppFocusLost = true;
@@ -90,7 +116,9 @@ TEST_CASE("explicit capture retains positive viewport work despite focus or clip
 TEST_CASE("empty negative and nonfinite layout cannot become a fake sixteen pixel capture") {
     Fixture f;
     const float bad = std::numeric_limits<float>::quiet_NaN();
+    const float large = std::numeric_limits<float>::max();
     for (const bool capture : {false, true}) {
+        CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(large,24), ImVec2(large,100), capture));
         CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(0,100), capture));
         CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(100,-1), capture));
         CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(bad,24), ImVec2(100,100), capture));
@@ -98,13 +126,13 @@ TEST_CASE("empty negative and nonfinite layout cannot become a fake sixteen pixe
     }
 }
 
-TEST_CASE("actual pre-NewFrame native no-focus observation suppresses initial and repeated frames") {
+TEST_CASE("visible viewports keep rendering on initial and repeated native no-focus frames") {
     FocusFixture f;
     CHECK_FALSE(ImGui::GetIO().AppFocusLost); // Fresh context has no native event.
     for (int frame = 0; frame < 2; ++frame) {
         f.begin();
         CHECK(ImGui::GetIO().AppFocusLost);
-        CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), false));
+        CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), false));
         CHECK(f.window.queries == static_cast<unsigned>(frame + 1));
         f.end();
     }
@@ -119,7 +147,6 @@ TEST_CASE("actual native gained lost hidden and minimized flags reach the ImGui 
         f.begin();
         const bool expected = flags == JCE_WINDOW_INPUT_FOCUS;
         CHECK(ImGui::GetIO().AppFocusLost == !expected);
-        CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), false) == expected);
         f.end();
     }
     CHECK(f.window.queries == 5);
@@ -231,7 +258,7 @@ TEST_CASE("natural FrameLog alone consumes the real focus and clip gates") {
     CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), capture));
     CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(900,900), ImVec2(200,100), capture));
     ImGui::GetIO().AppFocusLost = true;
-    CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), capture));
+    CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), capture));
 }
 
 TEST_CASE("active Game capture and DrawLog preserve their precedence over natural FrameLog") {
@@ -295,7 +322,7 @@ TEST_CASE("default and invalid DrawLog selectors preserve legacy capture admissi
     }
 }
 
-TEST_CASE("natural DrawLog consumes unchanged real focus clip and layout gates") {
+TEST_CASE("natural DrawLog follows clip and layout independent of focus") {
     FrameLogEnvironment env;
     env.draw.set("draw.csv");
     env.draw_policy.set("natural");
@@ -311,7 +338,7 @@ TEST_CASE("natural DrawLog consumes unchanged real focus clip and layout gates")
     CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(bad,24), ImVec2(100,100), capture));
     CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(100,bad), capture));
     ImGui::GetIO().AppFocusLost = true;
-    CHECK_FALSE(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), capture));
+    CHECK(jce_editor_viewport_wants_render(ImVec2(16,24), ImVec2(200,100), capture));
 }
 
 TEST_CASE("FrameLog and DrawLog selectors independently remove only their own override") {

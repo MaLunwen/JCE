@@ -1,15 +1,77 @@
 # editor/src/core/ — Editor Singletons & State
 
-The existing KPI Game capture controller accepts the explicit size `natural`.
-This mode retains the live viewport extent and ordinary focus/render admission,
-uses one Play schedule per process, and closes new requests on the first Stop
-after Play begins.
+Play owns replay gameplay sampling immediately before the existing pointer,
+touch and action commit. `jce_editor_play_input_owner.h` exposes only its private
+begin-host-update and prepare hooks; paused Step uses the same preparation.
+`jce_editor_gameplay_input.h` owns one camera-relative direction/clamp calculation
+shared with physical Game View input. Current public replay origin, visible
+logical Game View and live Runtime admit this route, without faking physical
+focus/capture. Input Manager retains the sole binding table through the narrow
+`jce_editor_input_binding_query.h` declaration boundary.
+Both late step routes still run raw document input and unconditionally cancel
+gameplay/actions on modal or held-release ownership. Only actual replay bypasses
+the physical free-pointer mask. Stop/EOF/refusal/hide cancel a prior replay
+borrow. The host-update cache clears at every update, including paused/zero dt;
+numeric jump/attack edges are consumed only by an actual step or blocking mask.
+Repeated prepares before that point retain one pending edge; later same-update
+steps cannot requeue it. Raw keyboard remains the canonical host snapshot,
+not a per-RuntimeStep script-key event queue. No worker or public ABI is added.
+
+EditorPlayHost separately owns the optional HostStore and stats service. It
+opens only from the same already-admitted source/selected-Bundle identity used
+by the store-aware Runtime constructor, before on_start. A cleanup-only open
+owner remains owned even when ordinary gameplay proceeds session-only. No new
+Play or scene/root/mount replacement can overwrite that owner.
+
+Stop first closes input/module/render/stream borrows and destroys Runtime while
+the Store still admits final on_destroy work. It then performs finite DRAIN,
+retaining the authoring snapshot and a frozen PAUSED/stop-pending state until
+the Store retires. The existing Editor update advances only this explicit
+closing band with0ms lifecycle attempts, including zero-dt updates; it adds no
+steady gameplay file polling, scheduler or registry. Store retirement has its
+own CPU trace band. Pending/error toasts and logs publish only on status change.
+Reentry cannot detach twice, and failed construction uses the same retained
+cleanup path. Restore failure after Store retirement preserves the previous
+snapshot-retry behavior without claiming authoring restoration succeeded.
+
+The private `jce_editor_play_store_host.h` query/advance/prepare_exit seam lets
+the Editor AppDesc defer Engine teardown until Runtime/Store retirement. Final
+state destruction may discard a failed restore point only after Store cleanup;
+ordinary scene transitions never use that terminal discard. Source controls
+and typed stock-owner fixtures remain separate from a refreshed SDK, actual
+Editor/native VM runs and three-entry CK persistence acceptance.
+
+Play copies the same content identity for native module admission and the
+identity-aware Runtime constructor. A linked module may opt into an authored
+package identity. Isolated Play never selects native code by the open project
+name. A matching standalone Bundle lends its existing PAK to the active
+pre-Runtime hook through module exit; Stop precedes archive retirement. Source
+Play retains its confined authoring asset path. Catalog dependency archives do
+not form a native Play PAK. Mounted Bundle authority is independent of metadata status:
+ABSENT/INVALID never borrow an unrelated open project's identity. An isolated
+source without the existing Bundle manager is INVALID. Ordinary source Play
+uses only the selected project's explicit manifest reader; no-project is ABSENT.
+There is no host identity cache or late setter. Runtime owns the copy before
+on_start and retires it through the existing creation-failure/Stop lifetime.
+Identity unavailability does not stop ordinary gameplay or create a store.
+
+
+The existing KPI Game capture controller accepts the explicit size `natural`,
+which retains the live viewport extent and ordinary clip and layout admission.
+All global size modes use only the first Play schedule configured at process
+startup and close new requests on the first Stop after Play begins. This is a
+deliberate diagnostic-policy change: default/numeric modes previously restarted
+on later Play and could overwrite their evidence paths. Their deterministic
+extent/render policy remains; a closed schedule no longer requests focus.
 Stop preserves an admitted entry until the existing screenshot owner publishes
-its terminal result; later Play never reuses the image paths. Shared public
-performance counters describe admission/terminal CPU observations, not Present
-or GPU duration. Shutdown may leave an unresolved readback and must not invent
-success. Default/numeric capture keeps its deterministic sizing/focus/restart
-policy. Rendering and file/readback lifetime stay with the existing scene owner.
+its actual terminal result; later Play never reuses the image paths. Shared
+public performance counters describe admission/terminal CPU observations, not
+Present or GPU duration. Shutdown reports an unresolved admitted identity
+separately, never as success. A rejected screenshot start remains unadmitted and
+may retry on another valid frame until Stop closes it; the controller neither
+infers file success nor invents a terminal result from an existing PNG. The
+shared public schedule, manual screenshots and rendering/readback owner remain
+unchanged; this controller adds no GPU cancellation or file writer.
 
 
 Scene replacement consumes the boolean stop_play_before_scene_swap gate. It
@@ -28,6 +90,12 @@ before the Bundle mount and temporary RP. Project identity transitions call this
 while the outgoing root still owns modules, before new-root publication; a
 same-root transition does not close. This entry is idempotent and does not promise
 to restore a live preview after a later project-state publication failure.
+
+clear_scene_entities synchronously retires Game document UI before destroying the
+scene. This release only clears document/cache/input state, never reenters Stop,
+detaches a runtime, changes cameras or unmounts content. Failed pre-swap admission
+does not reach it. Main shutdown still closes Game rendering before state/Bundle
+retirement; document teardown is safe to repeat on the owner thread.
 
 The Game input bridge has an explicit virtual-pointer producer alongside native
 events. Its private fixed-size state feeds the same pointer/position/touch/action
@@ -212,10 +280,10 @@ and retains UNC roots through the engine path facade.
 - `jce_project_prepared_assets.{h,cpp}` — private shared Bundle/Dist canonical
   runtime-config root adapter using public pack options. Both producers bind the
   finite `render_settings.json`, `physics_layers.json`,
-  `settings/project-settings.json`, `settings/render_pipeline.rp.json` and
-  `settings/input_actions.json` roots when present; selected roots are required
+  `settings/project-settings.json` and `settings/input_actions.json` roots when
+  present; selected roots are required
   and follow descriptor/LUT closure. Public VFS -> source -> resolver precedence
-  remains; cooked canonical fallbacks precede Settings/.jce fallbacks and never
+  remains; cooked canonical fallbacks precede .jce fallbacks and never
   override canonical source bytes. A manifest fills absent roots; the manager
   forwards its actual prepared-root override and Dist skips the legacy separate
   input append. Actual host conflict/closure, optional absence and selected-file
@@ -223,7 +291,11 @@ and retains UNC roots through the engine path facade.
   omit-roots control mutates the actual shared adapter's root bindings; a
   separate project-settings omission control catches colour-space and other
   authored runtime settings disappearing from the selected graph.
+  RP discovery is excluded: the public packer owns project Settings RP selection,
+  canonical-source conflict/compatibility and immutable runtime-address bytes.
 - `jce_dist_content_graph.{h,cpp}`  — UI-free Bundle/Dist parity bridge: builds the startup-scene dependency graph in-process, extracts its cooked bytes, and preserves the approved graph snapshot for Dist audit.
+  Its public pack options carry the actual project_root even with an explicit
+  startup scene/resource root, so prepared/VFS RP cannot shadow project Settings.
   The build manager passes the admitted SDK root to this private bridge. Its
   stock-shader resolver follows the installed tool's `--shader-root` address
   policy (normalized relative `shaders/*.bin` only) and is the public packer's
@@ -741,8 +813,8 @@ Default-scene replacement detaches the outgoing file path, scene directory, hist
 ## Authoring cadence
 
 `jce_editor_cadence.h` owns only the EditorState authoring policy: default active
-60 FPS, idle 30 after two monotonic seconds without input, background 5 when
-actual public window flags report lost focus, hidden or minimized. The canonical
+60 FPS, with optional idle (after two monotonic seconds) and background bounds.
+Idle and background default to 0, so visible views keep their active rate. The canonical
 config ui_int keys `editor.frame_rate.active/idle/background/play` expose positive
 rates and explicit 0 through Preferences; Play's 0 means no additional Editor
 preview limit while project positive FPS/VSync still apply. Generation changes refresh the mirror;
@@ -850,15 +922,15 @@ EndFrame clears ImGui's per-frame AppFocusLost, so a successful native query is
 repeated for every visible UI frame. Unknown window flags leave current IO and
 queued events untouched; they do not prove retained OS focus across frames.
 ImGui owns same-frame deduplication. This is not part of CPU-only should_quit
-services and adds no cache, event registry or public API. The existing positive
-layout/capture gates remain; explicit capture may override known loss for a
-positive viewport. The actual ImGui CPU fixture consumes the real pre-frame
+services. On each drawable UI frame, Scene and Game admit a finite positive
+image rectangle intersecting the panel clip rect, even without input focus.
+Explicit capture can admit a clipped positive rectangle. The actual ImGui CPU fixture consumes the real pre-frame
 callsite, with counted public window-query ports and an ordinary missing-wire
 runtime negative. It does not certify OS focus, window occlusion or GPU work.
 
 FrameLog's existing viewport capture override remains the default. An explicit
 `JCE_KPI_FRAME_LOG_VIEWPORT=natural` removes only FrameLog's own override and
-uses the unchanged positive-size, ImGui focus and clip gates. Unset, empty and
+uses the ordinary positive-size and clip gates. Unset, empty and
 `capture` selectors retain capture-default. Other values decode as Invalid but
 retain the old forced load; they must not be certified as a natural run. Active
 Game capture and DrawLog retain their existing precedence. Replay and scheduled
@@ -866,12 +938,12 @@ backbuffer shots gain no independent force route. The stateless private policy
 adds no frame service, allocation, logger or second CSV writer.
 
 The existing real ImGui viewport-work fixture covers selector/environment
-admission and actual focus/clip results. Its missing-frame-log-policy contract
+admission, queued input focus, and actual clipping. Its missing-frame-log-policy contract
 removes only the production selector wire and must fail ordinary assertions.
 Physical viewport reachability, rendered workload and complete wall CSV need
 separate current Editor acceptance with an explicitly recorded natural selector.
 
-The authoring cadence and Play host share the same optional saved background UI field. Missing/invalid values derive STOPPED background 5 Hz and legacy Play background 15 Hz in the existing cached rates value; valid saved 15, 0 or other supported rates override both. The actual main call uses `play_background`, while the existing Play presentation/host policy retains authored settings, composes the private preview cap and restores the resulting running FPS after temporary pause/focus pacing. The cadence native fixture consumes the exact main call, exact Play receiver and real lifecycle registry with typed FPS/audio ports; the old-shared-background contract mutates only the actual main argument and must fail ordinary assertions. This proves config/policy routing, not OS focus, presentation frequency or GPU power.
+Authoring and Play share one optional background FPS bound. Missing or invalid idle/background settings add no cap. Valid saved values apply to both modes. Play composes these bounds with the project and preview caps and restores the effective running FPS on resume. The cadence fixture exercises the actual main call, Play receiver and lifecycle registry; its wrong-background control substitutes the idle setting at the main callsite.
 
 `jce_editor_project_context.h` owns the stateless identity comparison for normalized authoring paths: Windows ignores case, POSIX compares bytes. Project admission and scene-follow use it consistently; it does not normalize paths or resolve symlinks. Keep platform-case controls with the actual public project-context fixture.
 
@@ -1062,9 +1134,9 @@ DrawLog separately accepts `JCE_KPI_DRAW_LOG_VIEWPORT=natural` through the
 same strict private parser. It removes only an active DrawLog's capture override;
 missing, empty, `capture` and invalid selectors keep the legacy capture load.
 Natural FrameLog cannot opt DrawLog out, nor can natural DrawLog opt FrameLog
-out. Active Game capture still wins. Positive finite layout, real ImGui focus
-and clip gates are unchanged; no draw-stat query, CSV writer or cadence change
-is introduced. A natural selector is admission metadata, not a GPU work witness.
+out. A Game capture that explicitly forces rendering still takes precedence.
+Ordinary admission requires a finite, positive rectangle within or intersecting
+the panel clip. Input focus controls input routing. A natural selector is admission metadata, not a GPU work witness.
 
 DrawLog appends `gpu_stats_available` after its original nine CSV fields. One
 existing `jce_renderer_get_gpu_stats` call supplies both the count and this bit;
@@ -1091,3 +1163,32 @@ the existing deferred scene-load state before GPU/resource admission. Preserve
 older numeric reasons. Scene/Game retain their presentation targets when present;
 main-update polling and layout progress remain independently owned. A cancelled
 CPU trace sample does not establish loading responsiveness or GPU presentation.
+
+GameRender reads the existing HistoryIdentity session epoch through the private
+Editor state accessor. Scene history clear advances it; ordinary edit records,
+Undo/Redo and Play snapshot restoration retain it. This is an authoring-session
+witness, not a new scene/renderer generation counter or an engine ABI.
+
+Game View document keyboard admission uses its separate private viewport
+keyboard_focused observation: active host plus the exact Game View window or
+its children, without RootWindow/DockHierarchy expansion. Image hover, pointer
+validity and captured-pointer admission retain their existing policies. Modal
+keys remain available over the Game toolbar; a focused sibling editor dock,
+hidden viewport or host focus loss refuses them. Host focus loss retires the
+observation synchronously; focus gain alone cannot choose a dock. Complete
+UI input-owner/real ImGui docking CPU controls remain distinct from native
+OS key delivery and rendered notebook acceptance.
+
+Game View native input diagnosis is opt-in via JCE_EDITOR_GAME_UI_DIAG=1.
+The private shared owner caps raw/platform, publication and prepare observations
+at 64 rows per process and samples only two ImGui frames after Esc/M/J or host
+focus edges. It observes public ImGui focus, raw key edges and existing overlay
+mailboxes without forwarding input, changing focus or enabling a full trace.
+CPU budget/refusal and dock/max layout controls do not certify OS delivery;
+actual docked/maximized Editor controls remain a separate native requirement.
+
+External files use the main-thread `jce_editor_external_files` queue. It
+owns copied UTF-8 paths and resumes document batches only through the layout
+Save/Discard/Cancel continuation. OS document-open never carries an import
+target. The scene, project, Bundle and File Viewer owners perform the actual
+operation. Empty/refused paths and over-budget batches do not truncate input.

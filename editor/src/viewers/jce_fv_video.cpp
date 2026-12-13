@@ -46,6 +46,7 @@ struct VideoState {
     JceTexture  gpu_tex;
     int         tex_w;
     int         tex_h;
+    int         rotation_quarters; /* display-only, clockwise, resets on close */
     uint64_t    uploaded_counter;
     uint32_t    gpu_tex_create_frame;
 
@@ -420,29 +421,18 @@ static void trace_playback(VideoState *st)
  * observe the final device cursor, not only the tick's initial cursor. */
 static bool reconcile_playback_buffer(VideoState *st)
 {
-    double picture_pts = -1.0;
-    if (jce_video_get_frame_rgba(st->video, nullptr, nullptr, &picture_pts)) {
-        double deadline = jce_video_get_time(st->video);
-        double pcm = st->audio_available ? jce_video_audio_get_time(st->video) : deadline;
-        /* The interpolated owner deadline can lead a block-updated PCM cursor.
-         * Both are real presentation constraints; guard the later one. */
-        const double fps = st->info.framerate >= 1.0 && st->info.framerate <= 240.0
-            ? st->info.framerate : 30.0;
-        const double picture_budget = 1.0 / fps;
-        bool picture_available = true;
-        if (!st->buffering && !fv_video_picture_ready(deadline, pcm, picture_pts, picture_budget)) {
-            const double settle = fv_video_consumed_settle_delta(deadline, pcm, picture_budget);
-            if (settle > 0.0) {
-                /* Present an already-consumed cursor's due output before
-                 * quiescing audio. Missing output still enters the same guard. */
-                jce_video_advance(st->video, settle);
-                deadline = jce_video_get_time(st->video);
-                pcm = st->audio_available ? jce_video_audio_get_time(st->video) : deadline;
-                picture_available = jce_video_get_frame_rgba(st->video, nullptr, nullptr, &picture_pts);
-            }
-        }
-        if (!st->buffering && (!picture_available ||
-            !fv_video_picture_ready(deadline, pcm, picture_pts, picture_budget))) {
+    if (!jce_video_get_frame_counter(st->video)) return true;
+    const double fps = st->info.framerate >= 1.0 && st->info.framerate <= 240.0
+        ? st->info.framerate : 30.0;
+    const double picture_budget = 1.0 / fps;
+    if (!st->buffering && !jce_video_is_ready_to_play(st->video)) {
+        const double settle = fv_video_consumed_settle_delta(
+            jce_video_get_time(st->video),
+            st->audio_available ? jce_video_audio_get_time(st->video) : 0.0,
+            picture_budget);
+        if (settle > 0.0)
+            jce_video_advance(st->video, settle);
+        if (settle <= 0.0 || !jce_video_is_ready_to_play(st->video)) {
             st->buffering = true;
             ++st->buffer_id;
             st->buffer_started_ms = jce_time_ticks_ms();
@@ -451,33 +441,30 @@ static bool reconcile_playback_buffer(VideoState *st)
                 jce_audio_pause(st->audio, st->voice);
             trace_buffer_event(st, "enter");
         }
-        if (st->buffering) {
-            /* A final device callback may consume PCM after pause. Settle
-             * video to that already-consumed cursor, never advance PCM or seek.
-             * Zero-delta alone would strand the next due picture in a full queue. */
-            const double consumed_lead = st->audio_available
-                ? pcm - jce_video_get_time(st->video) : 0.0;
-            jce_video_advance(st->video, consumed_lead > 0.0
-                ? (consumed_lead < picture_budget ? consumed_lead : picture_budget) : 0.0);
-            picture_available = jce_video_get_frame_rgba(st->video, nullptr, nullptr, &picture_pts);
-            if (preview_trace_enabled() && jce_time_ticks_ms() >= st->buffer_next_trace_ms) {
-                trace_buffer_event(st, "hold");
-                st->buffer_next_trace_ms = jce_time_ticks_ms() + 50u;
-            }
-            if (!picture_available ||
-                !fv_video_picture_ready(jce_video_get_time(st->video), pcm, picture_pts, picture_budget)
-                || !jce_video_is_ready_to_play(st->video)
-                || (st->audio && st->voice != JCE_VOICE_INVALID
-                    && !jce_audio_stream_is_quiescent(st->audio, st->voice)))
-                return false;
-            st->buffer_total_ms += jce_time_ticks_ms() - st->buffer_started_ms;
-            st->buffering = false;
-            st->skip_playback_delta = true;
-            trace_buffer_event(st, "pre_resume");
-            if (st->audio && st->voice != JCE_VOICE_INVALID)
-                jce_audio_resume(st->audio, st->voice);
-            trace_buffer_event(st, "resume");
+    }
+    if (st->buffering) {
+        /* A final device callback may consume PCM after pause. Present
+         * already-consumed audio time without predicting further PCM. */
+        const double settle = fv_video_consumed_settle_delta(
+            jce_video_get_time(st->video),
+            st->audio_available ? jce_video_audio_get_time(st->video) : 0.0,
+            picture_budget);
+        jce_video_advance(st->video, settle);
+        if (preview_trace_enabled() && jce_time_ticks_ms() >= st->buffer_next_trace_ms) {
+            trace_buffer_event(st, "hold");
+            st->buffer_next_trace_ms = jce_time_ticks_ms() + 50u;
         }
+        if (!jce_video_is_ready_to_play(st->video)
+            || (st->audio && st->voice != JCE_VOICE_INVALID
+                && !jce_audio_stream_is_quiescent(st->audio, st->voice)))
+            return false;
+        st->buffer_total_ms += jce_time_ticks_ms() - st->buffer_started_ms;
+        st->buffering = false;
+        st->skip_playback_delta = true;
+        trace_buffer_event(st, "pre_resume");
+        if (st->audio && st->voice != JCE_VOICE_INVALID)
+            jce_audio_resume(st->audio, st->voice);
+        trace_buffer_event(st, "resume");
     }
 
     return true;
@@ -978,6 +965,7 @@ void fv_render_video(FvTab *tab)
         if (ImGui::SmallButton(jce_editor_i18n_id("viewer.video.fit", "vfit"))) {
             FvZoomable zp{};
             zp.content_w = st->tex_w; zp.content_h = st->tex_h;
+            zp.quarter_turns = st->rotation_quarters;
             zp.zoom = &tab->zoom; zp.pan_x = &tab->pan_x; zp.pan_y = &tab->pan_y;
             ImVec2 a = ImGui::GetContentRegionAvail();
             fv_zoomable_fit(&zp, a);
@@ -988,6 +976,14 @@ void fv_render_video(FvTab *tab)
             zp.zoom = &tab->zoom; zp.pan_x = &tab->pan_x; zp.pan_y = &tab->pan_y;
             fv_zoomable_one_to_one(&zp);
         }
+        /* Match the image viewer's existing localized rotation controls. */
+        int rotate_step = 0;
+        ImGui::SameLine();
+        if (ImGui::SmallButton(jce_editor_i18n("viewer.rotateLeft")))
+            rotate_step = -1;
+        ImGui::SameLine();
+        if (ImGui::SmallButton(jce_editor_i18n("viewer.rotateRight")))
+            rotate_step = 1;
         ImGui::SameLine();
         ImGui::TextColored(JCE_COLOR_TEXT_SECONDARY,
             "%s", jce_editor_i18n("viewer.video.zoomHint"));
@@ -996,11 +992,16 @@ void fv_render_video(FvTab *tab)
         zp.tex         = st->gpu_tex;
         zp.content_w   = st->tex_w;
         zp.content_h   = st->tex_h;
+        zp.quarter_turns = st->rotation_quarters;
         zp.zoom        = &tab->zoom;
         zp.pan_x       = &tab->pan_x;
         zp.pan_y       = &tab->pan_y;
         zp.allow_double_click_toggle = true;
         zp.matte_color = IM_COL32(12, 12, 16, 255);
+        if (rotate_step) {
+            fv_zoomable_rotate(&zp, rotate_step, ImGui::GetContentRegionAvail());
+            st->rotation_quarters = zp.quarter_turns;
+        }
         fv_render_zoomable(&zp);
     } else {
         /* Placeholder when no frame has been decoded yet, or on load failure. */

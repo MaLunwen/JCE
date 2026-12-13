@@ -66,19 +66,28 @@ DETERMINISM = {
 #      file (70 lines) of the same run.  A caller must capture STDOUT.
 MARKER = "jce_renderer: renderer: "
 
+# An explicit GL launch chooses the first context request, not an upper
+# bound on the actual API returned by WGL. The two compatibility names alias.
+_GL_TIERS = {"current": "4.6", "modern": "4.3", "stable": "3.1",
+             "compatibility": "2.1", "compat": "2.1"}
+_GL_REQUESTS = {prefix + "-" + tier: version for prefix in ("gl", "opengl")
+                for tier, version in _GL_TIERS.items()}
+
 # JCE_BACKEND value -> normalised bgfx renderer name.  Normalised = lowercase
 # with spaces removed, so "Direct3D 11" and "Direct3D11" both match, and
 # "OpenGL ES" and "OpenGLES" both match -- while "OpenGL" still does NOT match
 # "OpenGLES" (which a substring test would wrongly accept).
 #
-# The key set is the engine's own accepted set (jce_renderer.c:1584-1600):
-# auto, d3d11, d3d12, vulkan, opengl, gl, gles, opengles, metal, noop.
+# check_determinism_contract.py verifies this table against the engine's parser.
 BGFX_NAME = {
     "d3d11":    "direct3d11",
     "d3d12":    "direct3d12",
     "vulkan":   "vulkan",
+    "vk":       "vulkan",
+    "webgpu":   "webgpu",
     "opengl":   "opengl",
     "gl":       "opengl",
+    **dict.fromkeys(_GL_REQUESTS, "opengl"),
     "gles":     "opengles",
     "opengles": "opengles",
     "metal":    "metal",
@@ -158,6 +167,49 @@ def actual_backend(text):
     return None
 
 
+def _assert_gl_selection(text, key):
+    """Require the successful context request, not just an earlier probe."""
+    request = _GL_REQUESTS[key]
+    tier = key.split("-", 1)[1]
+    if tier == "compat":
+        tier = "compatibility"
+    wanted = tuple(map(int, request.split(".")))
+    probe = None
+    selected = None
+    advertised = set()
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
+        if MARKER in line:
+            # Older builds include a compile-time GL version in the name.
+            # Only the separate API annotation is a driver observation.
+            api = re.search(r" API (\d{1,5})\.(\d{1,5})(?:\.\d+)?(?=\s|$)", line)
+            if api:
+                advertised.add(tuple(map(int, api.groups())))
+        event = re.search(r"(?<!\w)jce_renderer: GL (.*)", line)
+        if not event:
+            continue
+        message = event[1].split("\x1b", 1)[0].split(" at ", 1)[0].strip()
+        if message.startswith("tier="):
+            # The actual API and GLSL strings may both include driver names
+            # and build numbers. A newer context on a legacy request is valid.
+            probe = re.fullmatch(
+                rf"tier={tier} request={re.escape(request)} actual=(\d{{1,5}})\.(\d{{1,5}})"
+                r"(?:\.\d+)?(?: .+)? profile=(?:core|compatibility|unspecified) "
+                r"GLSL=\d+\.\d+\S*(?: .+)? usable=1", message)
+        elif message.startswith("selected "):
+            if message != "selected request=" + request:
+                raise RuntimeError(f"GL fallback for {key}: expected request={request}, got {message!r}")
+            if not probe or tuple(map(int, probe.groups())) < wanted:
+                raise RuntimeError(f"No usable {tier} GL probe for selected request={request}")
+            actual = tuple(map(int, probe.groups()))
+            if selected and selected != actual:
+                raise RuntimeError(f"Conflicting GL contexts for {key}")
+            selected = actual
+    if not selected:
+        raise RuntimeError(f"Missing GL selected request={request} for {key}")
+    if advertised and advertised != {selected}:
+        raise RuntimeError(f"Renderer API disagrees with the selected GL context for {key}")
+
+
 def assert_backend(text, requested):
     """Raise unless the engine reported the backend that was asked for.
 
@@ -188,6 +240,15 @@ def assert_backend(text, requested):
             "backend mismatch: asked for %r (expects %r) but the engine reported "
             "%r -- bgfx fell back, and comparing this capture would compare a "
             "backend against itself" % (requested, want, got))
+    # Some tools combine mirrored logs. Repeated identical names are fine,
+    # but a second renderer must never be masked by the first marker.
+    for line in text.splitlines():
+        if MARKER in line:
+            other = actual_backend(line)
+            if not other or backend_family(_norm(other)) != want:
+                raise RuntimeError(f"Conflicting renderer for {requested}: {other!r}")
+    if key in _GL_REQUESTS:
+        _assert_gl_selection(text, key)
     return got
 
 
@@ -437,6 +498,44 @@ _BACKEND_CASES = [
     ("no renderer line at all", "d3d11", False,
      "a run that never reached renderer init is not a capture of any backend"),
 ]
+
+
+
+def _gl_capture(tier, request):
+    return (f"INFO - jce_renderer: GL tier={tier} request={request} actual=4.6.0 - Build 32.0 "
+            "profile=compatibility GLSL=4.60 - Build 32.0 usable=1 at gl.h:69\n"
+            "INFO - jce_renderer: renderer: OpenGL API 4.6.0 (stable floor 3.1.0)\n"
+            f"INFO - jce_renderer: GL selected request={request} at jce_renderer.c:1117\n")
+
+
+for _tier, _request in (("current", "4.6"), ("modern", "4.3"), ("stable", "3.1"),
+                        ("compatibility", "2.1"), ("compat", "2.1")):
+    _log = _gl_capture("compatibility" if _tier == "compat" else _tier, _request)
+    for _prefix in ("gl-", "opengl-"):
+        _BACKEND_CASES.append((_log, _prefix + _tier, True, "a successful explicit GL tier"))
+        _BACKEND_CASES.append((_log.replace("selected request=" + _request, "selected request=3.0"),
+                               _prefix + _tier, False, "a probe succeeded but bgfx selected another request"))
+
+_CURRENT = _gl_capture("current", "4.6")
+_BACKEND_CASES.extend([
+    ("jce_renderer: renderer: Vulkan API 1.4.0 (stable floor 1.0.0)", "vk", True, "Vulkan alias"),
+    (_CURRENT, "vk", False, "Vulkan fell back to desktop GL"),
+    (_CURRENT.replace("OpenGL API", "OpenGL 2.1 API"), "GL-CURRENT", True, "legacy bgfx name"),
+    (_CURRENT.replace("OpenGL API", "OpenGL ES API"), "gl-current", False, "wrong GL family"),
+    (_CURRENT.split("GL selected")[0], "gl-current", False, "uncommitted probe"),
+    (_CURRENT.replace("usable=1", "usable=0"), "gl-current", False, "unusable candidate"),
+    (_CURRENT.replace("actual=4.6", "actual=4.5"), "gl-current", False, "below the request"),
+    (_CURRENT + _gl_capture("modern", "4.3"), "gl-current", False, "conflicting selections"),
+    (_CURRENT + "jce_renderer: renderer: Direct3D 11\n", "gl-current", False, "conflicting renderers"),
+    (_gl_capture("modern", "4.5"), "gl-current", False, "same API from a lower request"),
+    (_CURRENT.replace("API 4.6", "API 4.5"), "gl-current", False, "conflicting actual API"),
+    (_CURRENT.replace("jce_renderer: GL selected", "other_jce_renderer: GL selected"),
+     "gl-current", False, "selection logged by a different owner"),
+    (_CURRENT.replace("jce_renderer:", "\x1b[96mjce_renderer:"), "gl-current", True, "colored output"),
+    (_CURRENT + _CURRENT, "gl-current", True, "mirrored output"),
+    (_CURRENT, "gl-unknown", False, "unsupported tier"),
+    (_CURRENT, "gl", True, "plain GL only requires the renderer family"),
+])
 
 
 def self_test():

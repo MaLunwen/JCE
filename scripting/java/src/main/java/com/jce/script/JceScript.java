@@ -47,21 +47,24 @@
  *       by walking the object's child list (jce_scene_components_render.c
  *       parse_line_renderer)
  *   log
- *       no-host fallback: the LOG_INFO else-branch at jce_script.c:63 is the
- *       only one among the 78
+ *       no-host fallback: the LOG_INFO else-branch at jce_script.c:155 is the
+ *       only one among the hand-written bindings; VM C-string input rejects
+ *       NUL before delivery
  *   asset_read_text
- *       policy, not glue: script_virtual_asset_path_valid (:67, called :103),
- *       the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap (jce_script.h:114),
- *       jce_free on every exit path. A generated read_file template is a
- *       sandbox escape (P0-2)
+ *       policy, not glue: script_virtual_asset_path_valid (:159, called
+ *       :197), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap
+ *       (jce_script.h:114), explicit-length protected Lua copy and jce_free
+ *       on every exit path. A generated read_file template is a sandbox
+ *       escape (P0-2)
  *   asset_read_json
  *       all of asset_read_text (the same script_virtual_asset_path_valid at
- *       :220) plus a depth- and node-capped JSON walk, non-finite rejection,
- *       the json_null sentinel and distinct string error codes (P0-2)
+ *       :345) plus a depth- and node-capped protected JSON walk, guaranteed
+ *       tree retirement on Lua allocation failure, non-finite rejection, the
+ *       json_null sentinel and distinct string error codes (P0-2)
  *   play_sound
- *       arity dispatch across two members: lua_gettop at :264 routes to
- *       play_sound_spatial (:287) or play_sound (:290); its own comment at
- *       :281 concedes top == 3 is ambiguous
+ *       arity dispatch across two members: lua_gettop at :392 routes to
+ *       play_sound_spatial (:415) or play_sound (:418); its own comment at
+ *       :409 concedes top == 3 is ambiguous
  *   start_coroutine
  *       Lua VM machinery: lua_newthread / lua_xmove / luaL_ref / lua_resume;
  *       owns s->coros[]
@@ -77,7 +80,7 @@
 package com.jce.script;
 
 
-/** The scripting surface: 109 entries over the C ABI. */
+/** The scripting surface: 117 entries over the C ABI. */
 public final class JceScript implements AutoCloseable {
 
     /** The manifest's script_api_version this class was generated from. */
@@ -1831,5 +1834,134 @@ public final class JceScript implements AutoCloseable {
     }
 
     private static native void nGetViewportSize(long api, float[] outFloat);
+
+    /**
+     * jce.save_available
+     * <p>Shape value_return, since 1; host member save_available.
+     */
+    public boolean saveAvailable() {
+        return nSaveAvailable(handle);
+    }
+
+    private static native boolean nSaveAvailable(long api);
+
+    /**
+     * jce.save_read
+     * <p>Shape owned_string_release, since 1; host member save_read.
+     * The host's string is released by the C ABI before it returns, so
+     * nothing here owns native memory.
+     * @param key const char *
+     */
+    public String saveRead(String key) {
+        return nSaveRead(handle, key);
+    }
+
+    private static native String nSaveRead(long api, String key);
+
+    /**
+     * Asynchronous UTF8 text write. Explicit create_new boolean chooses
+     * refusal on existing key versus atomic replacement; accepted is not
+     * committed.
+     * <p>Shape owned_string_release, since 1; host member save_write.
+     * The Lua binding type-checks create_new at run time; here the Java
+     * compiler does it, which is strictly stronger and leaves nothing to
+     * emit.
+     * The host's string is released by the C ABI before it returns, so
+     * nothing here owns native memory.
+     * @param key const char *
+     * @param text const char *
+     * @param createNew bool
+     */
+    public String saveWrite(String key, String text, boolean createNew) {
+        return nSaveWrite(handle, key, text, createNew);
+    }
+
+    private static native String nSaveWrite(long api, String key, String text, boolean createNew);
+
+    /**
+     * Nonblocking JSON envelope for a fixed16lowerhex request token;
+     * pending/completed/cancelled/invalid. Completed includes actual Core
+     * result and optional text; poll never consumes. Encoded JSON may exceed
+     * raw1MiB text size.
+     * <p>Shape owned_string_release, since 1; host member save_poll.
+     * The host's string is released by the C ABI before it returns, so
+     * nothing here owns native memory.
+     * @param request const char *
+     */
+    public String savePoll(String request) {
+        return nSavePoll(handle, request);
+    }
+
+    private static native String nSavePoll(long api, String request);
+
+    /**
+     * jce.save_cancel
+     * <p>Shape value_return, since 1; host member save_cancel.
+     * @param request const char *
+     */
+    public boolean saveCancel(String request) {
+        return nSaveCancel(handle, request);
+    }
+
+    private static native boolean nSaveCancel(long api, String request);
+
+    /**
+     * jce.save_release
+     * <p>Shape value_return, since 1; host member save_release.
+     * @param request const char *
+     */
+    public boolean saveRelease(String request) {
+        return nSaveRelease(handle, request);
+    }
+
+    private static native boolean nSaveRelease(long api, String request);
+
+    /**
+     * Set local position, degree Euler rotation, and scale with one transform
+     * write. Returns false when the entity has no transform or the host lacks
+     * this operation.
+     * <p>Shape value_return, since 1; host member set_local_trs.
+     * @param e JceScriptEntity, unsigned; the bits round-trip exactly
+     * @param px float
+     * @param py float
+     * @param pz float
+     * @param rx float
+     * @param ry float
+     * @param rz float
+     * @param sx float
+     * @param sy float
+     * @param sz float
+     */
+    public boolean setLocalTrs(long e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz) {
+        return nSetLocalTrs(handle, e, px, py, pz, rx, ry, rz, sx, sy, sz);
+    }
+
+    private static native boolean nSetLocalTrs(long api, long e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz);
+
+    /**
+     * Set a local TRS transform from its X, Y, Z basis columns and
+     * translation. Preserves reflections. Returns false without changing the
+     * entity for shear, non-finite or singular inputs, missing transforms, or
+     * unavailable hosts.
+     * <p>Shape value_return, since 1; host member set_local_affine.
+     * @param e JceScriptEntity, unsigned; the bits round-trip exactly
+     * @param xx float
+     * @param xy float
+     * @param xz float
+     * @param yx float
+     * @param yy float
+     * @param yz float
+     * @param zx float
+     * @param zy float
+     * @param zz float
+     * @param px float
+     * @param py float
+     * @param pz float
+     */
+    public boolean setLocalAffine(long e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz) {
+        return nSetLocalAffine(handle, e, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz);
+    }
+
+    private static native boolean nSetLocalAffine(long api, long e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz);
 
 }

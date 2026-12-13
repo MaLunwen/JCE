@@ -172,13 +172,6 @@ function(jce_add_unit_test NAME)
     set_property(GLOBAL APPEND PROPERTY JCE_TESTS_WITH_ENV ${NAME})
 endfunction()
 
-# Vendored doctest (single header; one .cpp picks up DOCTEST_CONFIG_IMPLEMENT
-# from inside each test, so no shared static lib). Domains follow source ownership.
-add_library(jce_doctest INTERFACE)
-jce_vendor_source(doctest JCE_DOCTEST_SOURCE_DIR)
-add_dependencies(jce_doctest jce_vendor_verify_doctest)
-target_include_directories(jce_doctest SYSTEM INTERFACE "${JCE_DOCTEST_SOURCE_DIR}/doctest")
-
 # Helper: jce_add_cxx_test(<name>
 #                         SOURCES  src1.cpp [...]
 #                         [LINK     lib1   [...]]
@@ -188,7 +181,7 @@ target_include_directories(jce_doctest SYSTEM INTERFACE "${JCE_DOCTEST_SOURCE_DI
 # ImGui shim to break the dependency on the full Tools layer).
 function(jce_add_cxx_test NAME)
     jce_register_test_directory()
-    cmake_parse_arguments(ARG "" "KIND" "SOURCES;LINK;INCLUDES" ${ARGN})
+    cmake_parse_arguments(ARG "STANDALONE" "KIND" "SOURCES;LINK;INCLUDES" ${ARGN})
 
     add_executable(${NAME} ${ARG_SOURCES})
     set_target_properties(${NAME} PROPERTIES
@@ -197,7 +190,11 @@ function(jce_add_cxx_test NAME)
         CXX_EXTENSIONS        OFF
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
     jce_configure_test_link_pool(${NAME})
-    target_link_libraries(${NAME} PRIVATE jce_doctest ${ARG_LINK})
+    if(ARG_STANDALONE)
+        target_link_libraries(${NAME} PRIVATE ${ARG_LINK})
+    else()
+        target_link_libraries(${NAME} PRIVATE jce_doctest ${ARG_LINK})
+    endif()
     target_include_directories(${NAME} BEFORE PRIVATE ${ARG_INCLUDES})
     target_include_directories(${NAME} PRIVATE
         "${CMAKE_SOURCE_DIR}/engine/include"
@@ -221,6 +218,21 @@ function(jce_add_cxx_test NAME)
 endfunction()
 
 # --- Test suites (one add_subdirectory per layer) ---------------------- #
+set(JCE_TEST_SUITE "full" CACHE STRING "Test suite to configure (full or midi)")
+set_property(CACHE JCE_TEST_SUITE PROPERTY STRINGS full midi)
+if(JCE_TEST_SUITE STREQUAL "midi")
+    add_subdirectory(os/resource)
+    add_subdirectory(middleware/audio)
+elseif(NOT JCE_TEST_SUITE STREQUAL "full")
+    message(FATAL_ERROR "Unknown JCE_TEST_SUITE '${JCE_TEST_SUITE}' (expected full or midi)")
+else()
+# Vendored doctest (single header; one .cpp picks up DOCTEST_CONFIG_IMPLEMENT
+# from inside each test, so no shared static lib). Domains follow source ownership.
+add_library(jce_doctest INTERFACE)
+jce_vendor_source(doctest JCE_DOCTEST_SOURCE_DIR)
+add_dependencies(jce_doctest jce_vendor_verify_doctest)
+target_include_directories(jce_doctest SYSTEM INTERFACE "${JCE_DOCTEST_SOURCE_DIR}/doctest")
+
 add_subdirectory(os/core)
 add_subdirectory(os/platform)
 add_subdirectory(os/resource)
@@ -260,21 +272,10 @@ add_subdirectory(middleware/script)
 # ctypes or JNA binding will.
 add_subdirectory(scripting)
 
-# Consumer scientific validation remains outside the generic engine.  The
-# reference solver links public JCE facilities only and is never part of the
-# shipped Caged Kingdom executable.
-#
-# Guarded because the directory is present-but-empty in worktrees that do not
-# carry the suite: an unconditional add_subdirectory() on a directory without a
-# CMakeLists.txt is a hard CMake error, so a fresh configure died outright and
-# every gate below it became unreachable.  Absent means SKIPPED with a stated
-# reason -- never a silent pass, and never a failure that hides the real one.
-if(EXISTS "${CMAKE_SOURCE_DIR}/examples/caged_kingdom/tests/black_hole/CMakeLists.txt")
-    add_subdirectory("${CMAKE_SOURCE_DIR}/examples/caged_kingdom/tests/black_hole"
-                     "${CMAKE_CURRENT_BINARY_DIR}/ck_black_hole")
-else()
-    jce_test_suite_skipped("ck_black_hole"
-        "examples/caged_kingdom/tests/black_hole/CMakeLists.txt is not present in this worktree")
+# Optional consumer tests belong to the explicitly configured project.
+if(_jce_has_game AND EXISTS "${JCE_GAME_ROOT}/tests/black_hole/CMakeLists.txt")
+    add_subdirectory("${JCE_GAME_ROOT}/tests/black_hole"
+                     "${CMAKE_CURRENT_BINARY_DIR}/consumer_black_hole")
 endif()
 
 # Editor (C++17) suites — desktop-only, mirror editor/CMakeLists.txt guard.
@@ -287,11 +288,10 @@ endif()
 add_subdirectory(consumers)
 
 # Project-specific assertions are owned by the consumer.
-if(EXISTS "${CMAKE_SOURCE_DIR}/examples/caged_kingdom/tests/CMakeLists.txt")
-    add_subdirectory("${CMAKE_SOURCE_DIR}/examples/caged_kingdom/tests"
-                     "${CMAKE_CURRENT_BINARY_DIR}/consumers/caged_kingdom")
+if(_jce_has_game AND EXISTS "${JCE_GAME_ROOT}/tests/CMakeLists.txt")
+    add_subdirectory("${JCE_GAME_ROOT}/tests"
+                     "${CMAKE_CURRENT_BINARY_DIR}/consumers/selected_project")
 endif()
-
 
 # Configure-time contract test for the SDK's shipping target policy.  This is
 # EXCLUDE_FROM_ALL: it validates target properties without adding another test
@@ -322,6 +322,12 @@ unset(_jce_saved_variant)
 unset(_jce_dist_defs)
 unset(_jce_dist_ipo)
 unset(_jce_dist_gui)
+endif()
+
+# Both desktop test graphs exercise the actual ImGui viewer without opening a device.
+if(NOT (JCE_PLATFORM_ANDROID OR JCE_PLATFORM_IOS OR JCE_PLATFORM_WEB OR JCE_BUILD_JNI))
+    add_subdirectory(editor/midi_roll)
+endif()
 
 # ── Assert every registered test really carries JCE_TEST_ENVIRONMENT ──────
 #
@@ -423,9 +429,7 @@ if(_jce_skipped)
     foreach(_s IN LISTS _jce_skipped)
         message(STATUS "JCE tests:   - ${_s}")
     endforeach()
-    # The advice is only advice for the suites it can actually restore.  A
-    # line telling you to run scripting-check when the only skip is an absent
-    # caged_kingdom directory is a line that trains people to ignore it.
+    # Suggest scripting checks only for missing scripting suites.
     set(_jce_skipped_script FALSE)
     foreach(_s IN LISTS _jce_skipped)
         if(_s MATCHES "^script")

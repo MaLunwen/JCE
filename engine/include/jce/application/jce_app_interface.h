@@ -76,7 +76,8 @@ typedef struct JceAppDesc {
     /* Called for each platform event (after input system processes it).
        The event is delivered as a backend-neutral JceEvent so the
        application never needs to depend on SDL or any other windowing
-       library. Most apps should use JceInput queries instead and leave
+       library. Drop file/text strings are borrowed through callback return.
+       Most apps should use JceInput queries instead and leave
        this NULL. */
     void (*on_event)(const JceEvent *event, void *user_data);
 
@@ -108,6 +109,19 @@ typedef struct JceAppDesc {
      * never called.  The JCE_HEADLESS=1 env var forces this on regardless.
      * Default: false. */
     bool  headless;
+
+    /* Optional teardown-only barrier, APPENDED for sized-descriptor callers.
+       Called after default async/audio retirement, before exit, on the host
+       thread. Return false to retain the DRAINING Engine and all remaining
+       services; host must retry owned destruction. Return true once no owned
+       asynchronous work can outlive exit; success is latched for this Engine.
+       May retire Runtime and drain an independently owned executor, but must
+       not restart gameplay or the retired default services. Bound its own wait;
+       Engine cannot preempt a callback. Failed init that entered init also
+       reaches this barrier. NULL retains the legacy one-call exit behavior.
+       Callers must use set_app_desc_sized (normally applied by its header shim).
+       A host that abandons retained ownership cannot acknowledge full cleanup. */
+    bool (*prepare_exit)(void *user_data);
 } JceAppDesc;
 
 JCE_EXTERN_C_END

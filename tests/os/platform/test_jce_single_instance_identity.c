@@ -80,6 +80,13 @@ struct JceEngine {
     struct { char window_title[32]; } config;
     bool constructor_active;
 };
+typedef struct JceAppRegistration {
+    bool desc_set;
+    const char *lock_name;
+    JceDuplicateLaunchFn deliver;
+    void *user;
+} JceAppRegistration;
+static JceAppRegistration g_app_registration;
 static JceEngine gate_object;
 static JceEngine *gate_owner;
 static void JCE_CALL counted_request_quit(JceAppResult result)
@@ -116,6 +123,7 @@ static void *actual_engine_instance_gate(bool allow_multiple_instances,bool not_
 }
 static void reset_ports(void)
 {
+    g_app_registration.lock_name = NULL; g_app_registration.deliver = NULL; g_app_registration.user = NULL;
     memset(&port,0,sizeof port); memset(&mapping_bytes,0,sizeof mapping_bytes);
     gate_owner=NULL;
     port.actual_pid=42;port.thread_id=9;port.live_window=true;
@@ -183,6 +191,20 @@ static void test_lock_diagnostics_are_optin_and_visible_with_dist_info_stripped(
     TEST_ASSERT_EQUAL_UINT(1,port.logs);TEST_ASSERT_NOT_NULL(strstr(port.log,"stage=lock-not-acquired"));
     TEST_ASSERT_EQUAL_UINT(1,port.closes);TEST_ASSERT_FALSE(jce_single_instance_is_locked());
 }
+static bool accept_handoff(void *p) { return p == &port; }
+
+static void test_acknowledged_handoff_returns_success_after_cleanup(void)
+{
+    port.error=ERROR_ALREADY_EXISTS;
+    g_app_registration.deliver=accept_handoff;
+    g_app_registration.user=&port;
+    TEST_ASSERT_NULL(actual_engine_instance_gate(false,false));
+    TEST_ASSERT_EQUAL(JCE_APP_SUCCESS,port.gate_result);
+    TEST_ASSERT_EQUAL(JCE_APP_SUCCESS,port.quit_result);
+    TEST_ASSERT_EQUAL_UINT(1,port.cleanup_attempts);
+    TEST_ASSERT_NULL(gate_owner);
+}
+
 static void test_os_lock_error_is_failure_not_owned_duplicate_success(void)
 {
     port.no_mutex=true;port.error=ERROR_ACCESS_DENIED;
@@ -254,6 +276,7 @@ int main(void)
     RUN_TEST(test_missing_pid_and_failed_pid_lookup_refuse_attention);
     RUN_TEST(test_absent_mapping_map_failure_and_stale_window_close_only_owned_handles);
     RUN_TEST(test_lock_diagnostics_are_optin_and_visible_with_dist_info_stripped);
+    RUN_TEST(test_acknowledged_handoff_returns_success_after_cleanup);
     RUN_TEST(test_os_lock_error_is_failure_not_owned_duplicate_success);
     RUN_TEST(test_published_window_keeps_pid_and_releases_mapping_and_mutex_once);
     RUN_TEST(test_actual_startup_rejection_logs_app_stage_attention_and_failure_in_dist);

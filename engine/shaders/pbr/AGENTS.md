@@ -18,7 +18,12 @@ separately; do not change sample counts or quality to satisfy this control.
 The stock brute-force point-light loop skips shadow and BRDF dependencies only
 when its existing squared radius attenuation is exactly zero. Preserve the
 falloff formula, every positive attenuation, original packed light/shadow indices
-and the complete nonzero contribution. This equivalence is scoped to finite,
+and the complete nonzero contribution. Reject squared distances at or beyond
+the squared radius before normalizing the light direction. The later exact-zero
+guard still covers rounded cutoff and underflow inside the radius. For spot
+lights the earlier range and cone checks require cookie-free compilation and
+inactive IES sampling. Keep the existing implicit-derivative reads on the full
+path for cookie and IES users. This equivalence is scoped to finite,
 well-defined PBR inputs: positive finite radius with finite squared-distance and
 radius arithmetic, finite radiance/shadow/BRDF values and defined normalization.
 It makes no NaN, infinity or invalid-material behavior promise. Do not add an
@@ -39,6 +44,14 @@ explicit level removes implicit-derivative requirements inside varying light
 control flow; it does not reduce tap counts or establish a performance gain.
 Compile actual backend payloads and qualify atlas/sampler state, pixels and
 native whole-frame timings separately, including GL/GLES capability floors.
+
+Filtered spot and point faces integrate a two-texel box of comparison results.
+Its three per-axis cell overlaps depend on the fractional receiver position.
+Keep nine explicit LOD-zero reads, clamped to texel centres within the same face.
+Single-map directional mesh and terrain receivers share `single_shadow.sh`.
+A negative radius lane selects the fixed projection's signed bias and authored
+17-tap kernel. The legacy projection uses the actual inverse map resolution
+and the continuous nine-comparison kernel for filtered quality.
 
 `JCE_SHADER_COMPATIBILITY` defaults to zero. The compatibility GL/ES stock
 profile sets it to one and removes the stage-13 array sampler plus the complete
@@ -109,9 +122,17 @@ returned pre-flip facing so underwater/back-facing fragments retain no-hit
 fallback. Ice lighting and optical ray traversal keep their existing owners.
 Optional `water_normal_detail.sh` uses two independently filtered, rotated and
 phase-advected gradients with weights 0.8/0.6 (squared weights sum to 1). Its vec4
-transport is low/high inverse-metre frequency, slope strength, evaluated FFT
-phase. Positive frequencies select the extension; strength zero yields no micro
+transport is low/high inverse-metre frequency, slope strength, surface phase
+(scene time for authored Gerstner, evaluated field phase for FFT).
+Positive frequencies select the extension; strength zero yields no micro
 slope, while absent/disabled transport keeps the exact old static 2.1/m path.
+Explicit positive-strength physical-water detail also applies to bounded water bodies
+without the large-ocean radial mesh. The existing above-water and ice gates
+remain; authored Gerstner opts in without requiring an FFT field. Its existing
+undisplaced world XZ varying drives the same filtered bands at fragment rate.
+Absent/disabled, stylized, GL120 and requested-FFT analytic fallback retain old
+behavior. Stage-4 authored G-mask, all coverage/discard ordering, base wave
+normal and geometry remain unchanged.
 Evaluate both derivative footprints before the per-band early-outs. Stage14 is
 reused; no sampler is added. The shared scene time still drives rain. CPU parity,
 energy and phase controls do not replace actual shader identity, binding, native

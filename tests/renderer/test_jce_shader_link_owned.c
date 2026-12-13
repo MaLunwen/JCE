@@ -3,6 +3,7 @@
  * directly, without claiming physical GPU compilation, execution or pixels. */
 #include "unity.h"
 #include <jce/renderer/jce_renderer.h>
+#include <jce/resource/jce_pak_loader.h>
 #include <jce/os/core/jce_log.h>
 #include <jce/os/core/jce_thread.h>
 #include <jce/os/core/jce_filesystem.h>
@@ -18,22 +19,33 @@ static void observed_sha256(const void *data, size_t size, uint8_t out[32]);
 static uint64_t observed_shader_clock(void);
 static bgfx_renderer_type_t observed_shader_renderer_type(void);
 static void *observed_overlay_read(const char *path, uint64_t *size);
+static size_t observed_shader_unpack(const JcePakAsset *asset, void *data, size_t capacity);
+static bgfx_program_handle_t observed_program_create(bgfx_shader_handle_t vs,
+    bgfx_shader_handle_t fs, bool destroy_shaders);
+static unsigned *stages_before_first_link;
+static bool check_upload_address;
+static const void *last_stage_bytes;
+static unsigned aliased_stages;
 /* One production owner, not a copied linker. Its public definitions satisfy
  * the renderer archive's references, so the archive does not add a second TU.
  * Noop has no binary suffix: only this TU's type query can select a real stock
  * profile. Reads are counted and forwarded unchanged to the real host adapter. */
 #define bgfx_get_renderer_type observed_shader_renderer_type
 #define jce_fs_host_read_all observed_overlay_read
+#define jce_pak_decompress observed_shader_unpack
 #ifndef JCE_TEST_SHADER_LINK_OWNER
 #define JCE_TEST_SHADER_LINK_OWNER "renderer/jce_shaders.c"
 #endif
+#define bgfx_create_program observed_program_create
 #define bgfx_create_shader observed_shader_create
 #define jce_sha256_internal observed_sha256
 #define jce_time_perf_counter observed_shader_clock
 #include JCE_TEST_SHADER_LINK_OWNER
 #undef jce_time_perf_counter
 #undef jce_sha256_internal
+#undef bgfx_create_program
 #undef bgfx_create_shader
+#undef jce_pak_decompress
 #undef jce_fs_host_read_all
 #undef bgfx_get_renderer_type
 
@@ -63,6 +75,16 @@ static unsigned provenance_count;
 static JceShaderSet stock_sets[3];
 static bool stock_set_owned[3];
 
+static bgfx_program_handle_t observed_program_create(bgfx_shader_handle_t vs,
+    bgfx_shader_handle_t fs, bool destroy_shaders)
+{
+    if (stages_before_first_link) {
+        *stages_before_first_link = create_api_calls;
+        stages_before_first_link = NULL;
+    }
+    return bgfx_create_program(vs, fs, destroy_shaders);
+}
+
 static uint64_t observed_shader_clock(void)
 {
     ++shader_clock_calls;
@@ -76,6 +98,10 @@ static void observed_sha256(const void *data, size_t size, uint8_t out[32])
 static bgfx_shader_handle_t observed_shader_create(const bgfx_memory_t *memory)
 {
     ++create_api_calls;
+    if (check_upload_address) {
+        if (last_stage_bytes && last_stage_bytes == memory->data) ++aliased_stages;
+        last_stage_bytes = NULL;
+    }
     const unsigned index = observed_create_count;
     if (observe_payloads) {
         TEST_ASSERT_LESS_THAN_UINT32(8, index);
@@ -115,7 +141,16 @@ static bgfx_renderer_type_t observed_shader_renderer_type(void)
 static void *observed_overlay_read(const char *path, uint64_t *size)
 {
     if (overlay_file[0] && strcmp(path, overlay_file) == 0) ++overlay_reads;
-    return jce_fs_host_read_all(path, size);
+    void *bytes = jce_fs_host_read_all(path, size);
+    if (check_upload_address) last_stage_bytes = bytes;
+    return bytes;
+}
+
+static size_t observed_shader_unpack(const JcePakAsset *asset, void *data, size_t capacity)
+{
+    const size_t n = jce_pak_decompress(asset, data, capacity);
+    if (n && check_upload_address) last_stage_bytes = data;
+    return n;
 }
 
 static void observe_fatal(const JceLogRecord *record, void *user)
@@ -249,6 +284,9 @@ void setUp(void)
     shader_type = BGFX_RENDERER_TYPE_NOOP;
     overlay_file[0] = '\0';
     overlay_reads = 0;
+    check_upload_address = false;
+    last_stage_bytes = NULL;
+    aliased_stages = 0;
     memset(stock_set_owned, 0, sizeof stock_set_owned);
     fatal_count = jce_atomic_i32_create(0);
     missing_overlay_errors = jce_atomic_i32_create(0);
@@ -661,6 +699,35 @@ static void release_stock_set(unsigned slot)
     stock_set_owned[slot] = false;
 }
 
+static void test_group_stages_then_links_and_releases_each_acquire(void)
+{
+    enable_stock_loaders();
+    JceShaderProgramRequest group[10];
+    for (unsigned i = 0; i < 10; ++i)
+        group[i] = (JceShaderProgramRequest){"grass", "grass_shadow", JCE_INVALID_SHADER};
+    group[3].fs_base = NULL;
+    unsigned submitted = 0;
+    unsigned before = create_api_calls;
+    stages_before_first_link = &submitted;
+    jce_shaders_acquire_group(NULL, group, 10);
+    stages_before_first_link = NULL;
+    programs[0] = shader_load_program_named(NULL, "grass", "grass_shadow");
+    const uint16_t shared = programs[0].idx;
+    unsigned valid = 0, aliases = 0;
+    const bool missing_invalid = !jce_shader_valid(group[3].program);
+    for (unsigned i = 0; i < 10; ++i) {
+        if (jce_shader_valid(group[i].program)) ++valid;
+        if (group[i].program.idx == shared) ++aliases;
+        jce_shader_program_destroy(group[i].program);
+    }
+    jce_shader_program_destroy(programs[0]); programs[0] = JCE_INVALID_SHADER;
+    baseline_restored();
+    TEST_ASSERT_EQUAL_UINT32(15, submitted - before);
+    TEST_ASSERT_TRUE(missing_invalid);
+    TEST_ASSERT_EQUAL_UINT32(9, valid);
+    TEST_ASSERT_EQUAL_UINT32(9, aliases);
+}
+
 static void test_fragment_only_stock_overlay_uses_embedded_vertex_without_missing_errors(void)
 {
     enable_stock_loaders();
@@ -883,10 +950,13 @@ static void test_existing_empty_overlay_records_actual_partial_creator_release(v
 static void test_actual_fragment_overlay_payload_is_observed_before_api_consumption(void)
 {
     start_provenance(); write_actual_fragment_overlay();
+    check_upload_address = true;
     programs[0] = shader_load_program_overlay_named(overlay_directory, NULL, "color", "color");
+    check_upload_address = false;
     TEST_ASSERT_TRUE(jce_shader_valid(programs[0])); TEST_ASSERT_EQUAL_UINT32(1, overlay_reads);
     read_provenance(); provenance_link(0, provenance_create(0), provenance_create(1), 0);
     jce_shader_program_destroy(programs[0]); programs[0] = JCE_INVALID_SHADER; baseline_restored();
+    TEST_ASSERT_EQUAL_UINT32(2, aliased_stages);
 }
 static void test_actual_device_latch_off_has_no_new_hash_clock_or_provenance(void)
 {
@@ -1007,6 +1077,7 @@ int main(void)
     RUN_TEST(test_public_blob_pair_releases_mismatched_stages);
     RUN_TEST(test_actual_cached_program_has_two_independent_acquires);
     RUN_TEST(test_actual_trace_off_keeps_ownership_and_emits_no_link_records);
+    RUN_TEST(test_group_stages_then_links_and_releases_each_acquire);
     RUN_TEST(test_fragment_only_stock_overlay_uses_embedded_vertex_without_missing_errors);
     RUN_TEST(test_existing_empty_stock_overlay_is_not_replaced_by_baseline);
     RUN_TEST(test_null_and_empty_stock_overlay_preserve_cached_acquires_and_aliases);

@@ -45,6 +45,8 @@ typedef struct { uint32_t idx; } JceUIDocHandle;
 typedef struct { uint32_t idx; } JceUIElementHandle;
 typedef void (*jce_ui_event_fn)(JceUIElementHandle,const char *,void *);
 typedef struct JceUIContext { int alive; } JceUIContext;
+#define JCE_UI_CONTENT_VFS_COMPAT 0u
+#define JCE_UI_CONTENT_PAK_ONLY 1u
 typedef int jce_allocator_t;
 typedef struct { uint32_t width,height; JceRenderer *renderer; JcePakArchive *pak; } JceUIContextDesc;
 static JceUIContext port_context;
@@ -52,14 +54,46 @@ static char port_ids[128][64],port_text[128][512],port_display[128][16];
 static int port_element_count,port_text_writes,port_property_writes;
 static bool port_fail_listener;
 static int port_full_input,port_pointer_input;
+static const JceFileSystem *port_content_fs;
+static const JcePakArchive *port_shader_pak;
+static uint32_t port_content_policy;
+static unsigned port_create_count,port_create_fs_count,port_destroy_count;
+static bool port_fail_document;
+static char port_doc_name[64],port_doc_url[64],port_doc_markup[256];
 static jce_allocator_t jce_allocator_default(void) { return 0; }
 static JceUIContext *jce_ui_create(const JceUIContextDesc *d,jce_allocator_t a)
-{ (void)d;(void)a;port_context.alive=1;return &port_context; }
-static void jce_ui_destroy(JceUIContext *ui) { ui->alive=0; }
+{ (void)a;++port_create_count;port_shader_pak=d->pak;port_content_fs=NULL;port_context.alive=1;return &port_context; }
+static JceUIContext *jce_ui_create_with_fs(const JceUIContextDesc *d,
+    const JceFileSystem *fs,uint32_t policy,jce_allocator_t a)
+{
+    if(!fs||policy>JCE_UI_CONTENT_PAK_ONLY)return NULL;
+    ++port_create_fs_count;jce_ui_create(d,a);port_content_fs=fs;port_content_policy=policy;
+    return &port_context;
+}
+static char port_content_host_root[1024];
+static unsigned port_create_host_count;
+static bool port_fail_host_create;
+static JceUIContext *jce_ui_create_with_host_root(const JceUIContextDesc *d,
+    const char *root,jce_allocator_t a)
+{
+    ++port_create_host_count;
+    if(!root||!root[0]||port_fail_host_create)return NULL;
+    jce_ui_create(d,a);
+    snprintf(port_content_host_root,sizeof port_content_host_root,"%s",root);
+    return &port_context;
+}
+static void jce_ui_destroy(JceUIContext *ui) { ++port_destroy_count;ui->alive=0; }
 static bool jce_ui_doc_valid(JceUIDocHandle h) { return h.idx!=UINT32_MAX; }
 static bool jce_ui_elem_valid(JceUIElementHandle h) { return h.idx!=UINT32_MAX; }
 static JceUIDocHandle jce_ui_doc_load(JceUIContext *c,const char *n,const char *s,uint32_t z)
-{ (void)c;(void)n;(void)s;(void)z;JceUIDocHandle h={0};return h; }
+{
+    (void)c;snprintf(port_doc_name,sizeof port_doc_name,"%s",n?n:"");
+    snprintf(port_doc_markup,sizeof port_doc_markup,"%.*s",(int)z,s);
+    JceUIDocHandle h={port_fail_document?UINT32_MAX:0u};return h;
+}
+static JceUIDocHandle jce_ui_doc_load_with_url(JceUIContext *c,const char *n,
+    const char *s,uint32_t z,const char *url)
+{ snprintf(port_doc_url,sizeof port_doc_url,"%s",url?url:"");return jce_ui_doc_load(c,n,s,z); }
 static void jce_ui_doc_show(JceUIContext *c,JceUIDocHandle d) { (void)c;(void)d; }
 static JceUIElementHandle jce_ui_find_element(JceUIContext *c,JceUIDocHandle d,const char *id)
 {

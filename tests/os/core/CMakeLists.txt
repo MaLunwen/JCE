@@ -18,6 +18,12 @@ jce_add_unit_test(test_jce_timer_web_provider SOURCES test_jce_timer_web_provide
     INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 jce_add_unit_test(test_jce_fixed_clock     SOURCES test_jce_fixed_clock.c     LINK jce_core)
 jce_add_unit_test(test_jce_json            SOURCES test_jce_json.c            LINK jce_core)
+set(JCE_JSON_SHARED_LINKS jce_core sdl::sdl cjson::cjson)
+include("${CMAKE_CURRENT_LIST_DIR}/json_shared_controls.cmake")
+unset(JCE_JSON_SHARED_LINKS)
+set(JCE_JSON_CLI_LINKS jce_core)
+include("${CMAKE_CURRENT_LIST_DIR}/json_cli_lease_controls.cmake")
+unset(JCE_JSON_CLI_LINKS)
 # Malicious/edge input for the JSON facade (audit §35.2): escaping, UTF-8,
 # nesting depth, truncated documents, explicit-length bounds, defaults.
 jce_add_unit_test(test_jce_json_hardening  SOURCES test_jce_json_hardening.c  LINK jce_core)
@@ -32,6 +38,7 @@ jce_add_unit_test(test_jce_trace SOURCES test_jce_trace.c LINK jce_core sdl::sdl
 include("${CMAKE_CURRENT_LIST_DIR}/trace_clock_controls.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/trace_json_span_controls.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/trace_json_integer_controls.cmake")
+jce_add_unit_test(test_jce_math_decompose SOURCES test_jce_math_decompose.c LINK jce_core)
 jce_add_unit_test(test_jce_frustum         SOURCES test_jce_frustum.c         LINK jce_core)
 jce_add_unit_test(test_jce_thread          SOURCES test_jce_thread.c          LINK jce_core)
 include("${CMAKE_CURRENT_LIST_DIR}/thread_retirement_controls.cmake")
@@ -70,6 +77,9 @@ jce_add_unit_test(test_jce_camera_shake    SOURCES test_jce_camera_shake.c    LI
 jce_add_unit_test(test_jce_easing          SOURCES test_jce_easing.c          LINK jce_core)
 jce_add_unit_test(test_jce_rand            SOURCES test_jce_rand.c            LINK jce_core)
 jce_add_unit_test(test_jce_platform_services SOURCES test_jce_platform_services.c LINK jce_core)
+set(JCE_PLATFORM_TEXT_LINKS jce_core)
+include(platform_services_text_controls.cmake)
+unset(JCE_PLATFORM_TEXT_LINKS)
 
 # Re-entrancy contract of jce_event_publish: a handler that subscribes to NEW
 # event ids mid-dispatch used to make find_slot() rehash() and free the slot

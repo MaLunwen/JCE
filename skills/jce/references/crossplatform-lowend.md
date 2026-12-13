@@ -100,8 +100,9 @@ identity/counts and a separately labeled backend-expected LUID/index prediction.
 That prediction is not actual selected GPU ownership: verify native caps and
 process-bound GPU LUID observations separately.
 
-Current Windows PE policy still exports `NvOptimusEnablement=1` and
-`AmdPowerXpressRequestHighPerformance=1`. Read the separate preferred render, display owner and selected device startup records. Verify Copy-engine traffic separately. The public `integrated` and `discrete` names still resolve to Intel and
+Windows bgfx packages suppress process-wide high-performance PE hints. Read the
+preferred render, display owner and actual device startup records, and measure
+Copy-engine traffic separately. The public `integrated` and `discrete` names still resolve to Intel and
 NVIDIA vendor aliases respectively; topology-aware category selection remains
 an open gap. Verify actual selected caps and the target PE, not the alias name.
 

@@ -9,6 +9,7 @@
 #include <jce/os/core/jce_timer.h>
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_path.h>
+#include <jce/resource/jce_asset_format.h>
 #include <jce/os/core/jce_timer.h>
 
 #include <cstring>
@@ -485,15 +486,11 @@ ImVec4 asset_color_for_ext(const std::string &ext, bool is_dir)
         || ext == ".tesc" || ext == ".tese" || ext == ".glsl" || ext == ".hlsl"
         || ext == ".sc" || ext == ".sh" || ext == ".bin")
         return JCE_COLOR_ASSET_SHADER;
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".jfif"
-        || ext == ".bmp" || ext == ".tga" || ext == ".hdr" || ext == ".gif"
-        || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".dds"
-        || ext == ".ktx" || ext == ".ktx2" || ext == ".exr" || ext == ".psd"
-        || ext == ".svg" || ext == ".ico")
+    const int asset_type = jce_asset_type_from_ext(ext.c_str());
+    if (asset_type == JCEASSET_TYPE_TEXTURE || ext == ".jfif" || ext == ".tif"
+        || ext == ".tiff" || ext == ".exr" || ext == ".svg" || ext == ".ico")
         return JCE_COLOR_ASSET_IMAGE;
-    if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac"
-        || ext == ".opus" || ext == ".aac" || ext == ".m4a" || ext == ".aiff"
-        || ext == ".wma" || ext == ".mid" || ext == ".midi")
+    if (asset_type == JCEASSET_TYPE_SOUND || ext == ".aiff" || ext == ".wma")
         return JCE_COLOR_ASSET_AUDIO;
     if (ext == ".mp4" || ext == ".webm" || ext == ".mkv" || ext == ".avi"
         || ext == ".mov" || ext == ".wmv" || ext == ".flv" || ext == ".m4v"
@@ -1010,13 +1007,13 @@ void jce_editor_panel_assets_content(void)
                     bool keep = false;
                     switch (s_assets.kind_filter) {
                     case 1: /* Images */
-                        keep = (e==".png"||e==".jpg"||e==".jpeg"||e==".bmp"||e==".tga"||e==".dds"||e==".ktx"||e==".gif"||e==".webp"||e==".hdr");
+                        keep = jce_asset_ext_is_texture(e.c_str());
                         break;
                     case 2: /* Models */
                         keep = (e==".gltf"||e==".glb"||e==".obj"||e==".fbx"||e==".dae"||e==".stl"||e==".ply"||e==".usd"||e==".usdc"||e==".usdz");
                         break;
                     case 3: /* Audio */
-                        keep = (e==".wav"||e==".mp3"||e==".ogg"||e==".flac"||e==".opus"||e==".aac"||e==".m4a");
+                        keep = jce_asset_type_from_ext(e.c_str()) == JCEASSET_TYPE_SOUND;
                         break;
                     case 4: /* Code/text */
                         keep = (e==".c"||e==".cpp"||e==".h"||e==".hpp"||e==".sc"||e==".sh"||e==".lua"||e==".py"||e==".js"||e==".ts"||e==".json"||e==".yaml"||e==".yml"||e==".toml"||e==".xml"||e==".md"||e==".txt"||e==".ini");

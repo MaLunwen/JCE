@@ -5,7 +5,10 @@
  * supplements with backwards-compat parsing on top of these primitives.
  */
 
+#include <jce/os/core/jce_json.h>
 #include "jce_scene_components_internal.h"
+#include "jce_scene_internal.h"
+#include <float.h>
 #include "jce_scene_rotation_internal.h"
 #include "jce_scene_order_internal.h"
 #include "jce_scene_particle_weather_json.h"
@@ -85,11 +88,28 @@ void jce_scene_serial_set_asset_vfs(const JceFileSystem *fs)
 /* Absolute-path test: use the public jce_path_is_absolute() (jce_path.h is
  * already included) — the previous local sse_ copy duplicated it. */
 
+/* An asset context set for a scene file lasts only until that load returns.
+ * Script comp_set(MeshRenderer) can arrive long AFTER that scope. A shipped
+ * game still has an isolated runtime VFS containing the material and shader
+ * blobs; querying SDL host paths there wrongly discards material backfill.
+ * An explicit per-load VFS always wins. Do not read host paths under isolated
+ * policy, even when the asset is absent from the PAK. */
+static const JceFileSystem *sse_material_read_fs(void)
+{
+    const JceFileSystem *fs = sse_context_get()->asset_fs;
+    if (fs) return fs;
+    if (jce_fs_get_active_policy() == JCE_FS_ACTIVE_ISOLATED)
+        return jce_fs_get_active();
+    return NULL;
+}
+
 static bool sse_file_exists(const char *p)
 {
     if (!p || !*p) return false;
-    const JceFileSystem *fs = sse_context_get()->asset_fs;
-    if (fs) return jce_fs_exists(fs, p);
+    const JceFileSystem *fs = sse_material_read_fs();
+    if (fs) return !jce_path_is_absolute(p) && jce_fs_exists(fs, p);
+    if (jce_fs_get_active_policy() == JCE_FS_ACTIVE_ISOLATED)
+        return false; /* Never silently escape an isolated PAK to host disk. */
     SDL_PathInfo info;
     return SDL_GetPathInfo(p, &info) && info.type == SDL_PATHTYPE_FILE;
 }
@@ -97,7 +117,12 @@ static bool sse_file_exists(const char *p)
 static bool sse_dir_exists(const char *p)
 {
     if (!p || !*p) return false;
-    if (sse_context_get()->asset_fs) return false;
+    /* Material discovery in an isolated runtime must never inspect host
+     * directories. Explicit or active VFS confines discovery to virtual
+     * paths; this host-only helper has no directory-list API for those. */
+    if (sse_material_read_fs() ||
+        jce_fs_get_active_policy() == JCE_FS_ACTIVE_ISOLATED)
+        return false;
     SDL_PathInfo info;
     return SDL_GetPathInfo(p, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
 }
@@ -348,6 +373,21 @@ static void resolve_tex_relative_to_material(const char *mat_path,
     }
 }
 
+/* Optional positive values with zero or absence selecting legacy behavior. */
+static bool scene_look_distance_read(const cJSON *rendering, const char *key, float *out)
+{
+    const cJSON *look = cJSON_GetObjectItemCaseSensitive(rendering, "look");
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(look, key);
+    *out = 0.0f;
+    if (!value || cJSON_IsNull(value)) return true;
+    if (!cJSON_IsNumber(value)) return false;
+    const double number = value->valuedouble;
+    if (number == 0.0) return true;
+    if (!(number >= FLT_MIN && number <= FLT_MAX)) return false;
+    *out = (float)number;
+    return true;
+}
+
 static cJSON *ser_scene_rendering_settings(const JceSceneRenderingSettings *r,
     const JceScene *scene)
 {
@@ -540,6 +580,35 @@ static cJSON *ser_scene_rendering_settings(const JceSceneRenderingSettings *r,
      * Nested object; absent in old files → parse keeps neutral defaults. */
     cJSON *look = cJSON_CreateObject();
     if (look) {
+        const JceSceneRenderLook *scene_look = jce_scene_internal_get_render_look(scene);
+        if (scene_look && scene_look->punctual_inverse_square_softening > 0.0f &&
+            !cJSON_AddNumberToObject(look, "punctualInverseSquareSoftening",
+                                    scene_look->punctual_inverse_square_softening)) {
+            cJSON_Delete(look);
+            cJSON_Delete(root);
+            return NULL;
+        }
+        if (scene_look && scene_look->spot_shadow_near > 0.0f &&
+            !cJSON_AddNumberToObject(look, "spotShadowNear", scene_look->spot_shadow_near)) {
+            cJSON_Delete(look);
+            cJSON_Delete(root);
+            return NULL;
+        }
+        if (scene_look && scene_look->point_shadow_near > 0.0f &&
+            !cJSON_AddNumberToObject(look, "pointShadowNear", scene_look->point_shadow_near)) {
+            cJSON_Delete(look);
+            cJSON_Delete(root);
+            return NULL;
+        }
+        if (scene_look &&
+            ((scene_look->point_shadow_distance_bias > 0.0f &&
+              !cJSON_AddNumberToObject(look, "pointShadowDistanceBias", scene_look->point_shadow_distance_bias)) ||
+             (scene_look->point_shadow_normal_bias > 0.0f &&
+              !cJSON_AddNumberToObject(look, "pointShadowNormalBias", scene_look->point_shadow_normal_bias)))) {
+            cJSON_Delete(look);
+            cJSON_Delete(root);
+            return NULL;
+        }
         cJSON_AddNumberToObject(look, "wrap", r->wrap_factor);
         cJSON_AddBoolToObject(look, "hemisphere", r->ambient_hemisphere);
         cJSON_AddItemToObject(look, "groundColor",
@@ -970,6 +1039,13 @@ static bool parse_scene_rendering_settings(JceScene *scene,
     jce_scene_fog_look_set(scene, jce_scene_fog_look_read_json(src, &fog) ? &fog : NULL);
     JceSceneTerrainSnowLook snow_look;
     scene_snow_look_set(scene, scene_snow_look_read(src, &snow_look) ? &snow_look : NULL);
+    JceSceneRenderLook *scene_look = jce_scene_internal_render_look(scene);
+    (void)scene_look_distance_read(src, "punctualInverseSquareSoftening",
+                                  &scene_look->punctual_inverse_square_softening);
+    (void)scene_look_distance_read(src, "spotShadowNear", &scene_look->spot_shadow_near);
+    (void)scene_look_distance_read(src, "pointShadowNear", &scene_look->point_shadow_near);
+    (void)scene_look_distance_read(src, "pointShadowDistanceBias", &scene_look->point_shadow_distance_bias);
+    (void)scene_look_distance_read(src, "pointShadowNormalBias", &scene_look->point_shadow_normal_bias);
     return true;
 }
 
@@ -1122,9 +1198,10 @@ static void parse_mesh_renderer(JceScene *s, JceEntity e, const cJSON *c)
     mr.uv_tiling[1]     = (float)j_num(c, "uvTilingY", 1.0);
     mr.uv_offset[0]     = (float)j_num(c, "uvOffsetX", 0.0);
     mr.uv_offset[1]     = (float)j_num(c, "uvOffsetY", 0.0);
-    /* 1 = JCE_BLEND_ALPHA, the equation every material composited with before
-     * this was read -- NOT the surrounding memset's 0, which is NONE. */
-    mr.blend_mode       = (int)j_num(c, "blendMode", 1.0);
+    /* Older scenes default to straight-alpha compositing. */
+    const double blend_mode = j_num(c, "blendMode", JCE_BLEND_ALPHA);
+    mr.blend_mode = blend_mode >= JCE_BLEND_NONE && blend_mode <= JCE_BLEND_PREMULTIPLIED_ALPHA &&
+                    blend_mode == (int)blend_mode ? (int)blend_mode : JCE_BLEND_ALPHA;
     /* Absent keys => OFF, so every older scene loads with the test disabled.
      * Read mask defaults to 0xFF (all bits), as Unity's does. */
     mr.stencil_func      = (int)j_num(c, "stencilFunc",     0.0);
@@ -1258,9 +1335,9 @@ static void parse_mesh_renderer(JceScene *s, JceEntity e, const cJSON *c)
                 pbr = s_matcache[ci].pbr;          /* cache hit: skip read+parse */
                 memcpy(tex_paths, s_matcache[ci].tex, sizeof(tex_paths));
                 have_mat = true;
-            } else if ((sse_context_get()->asset_fs
+            } else if ((sse_material_read_fs()
                             ? jce_pbr_material_load_json_vfs(
-                                  sse_context_get()->asset_fs, resolved,
+                                  sse_material_read_fs(), resolved,
                                   &pbr, tex_paths)
                             : jce_pbr_material_load_json(
                                   resolved, &pbr, tex_paths))) {
@@ -1299,6 +1376,7 @@ static void parse_mesh_renderer(JceScene *s, JceEntity e, const cJSON *c)
     }
 
     jce_scene_set_mesh_renderer(s, e, &mr);
+    jce_scene_set_mesh_renderer_shadow_only(s, e, j_bool(c, "shadowOnly", false));
 }
 
 
@@ -2758,7 +2836,7 @@ bool jce_scene_rendering_settings_from_json(const char *json,
                                             JceSceneRenderingSettings *out)
 {
     if (!json || !out) return false;
-    cJSON *obj = cJSON_Parse(json);
+    cJSON *obj = jce_json_parse(json, 0);
     if (!obj) return false;
     *out = extract_rendering_settings_from_obj(obj);
     cJSON_Delete(obj);
@@ -3651,7 +3729,7 @@ char *jce_scene_rendering_to_json(JceScene *s)
 bool jce_scene_rendering_apply_json(JceScene *s, const char *json)
 {
     if (!s || !json) return false;
-    cJSON *patch = cJSON_Parse(json);
+    cJSON *patch = jce_json_parse(json, 0);
     if (!patch) return false;
     if (!cJSON_IsObject(patch)) { cJSON_Delete(patch); return false; }
 
@@ -3668,7 +3746,13 @@ bool jce_scene_rendering_apply_json(JceScene *s, const char *json)
     JceSceneFogLookSettings fog;
     JceScenePrecipitationSettings precipitation;
     JceSceneTerrainSnowLook snow_look;
-    if (!scene_weather_read_precipitation(cur, &precipitation) ||
+    float punctual_softening, spot_shadow_near, point_shadow_near, point_distance_bias, point_normal_bias;
+    if (!scene_look_distance_read(cur, "punctualInverseSquareSoftening", &punctual_softening) ||
+        !scene_look_distance_read(cur, "spotShadowNear", &spot_shadow_near) ||
+        !scene_look_distance_read(cur, "pointShadowNear", &point_shadow_near) ||
+        !scene_look_distance_read(cur, "pointShadowDistanceBias", &point_distance_bias) ||
+        !scene_look_distance_read(cur, "pointShadowNormalBias", &point_normal_bias) ||
+        !scene_weather_read_precipitation(cur, &precipitation) ||
         !scene_snow_look_read(cur, &snow_look) ||
         !jce_scene_sky_extras_read_json(cur, &sky) ||
         !jce_scene_fog_look_read_json(cur, &fog)) {
@@ -3682,6 +3766,12 @@ bool jce_scene_rendering_apply_json(JceScene *s, const char *json)
     jce_scene_sky_extras_apply(s, &sky);
     jce_scene_fog_look_set(s, &fog);
     scene_snow_look_set(s, &snow_look);
+    JceSceneRenderLook *look = jce_scene_internal_render_look(s);
+    look->punctual_inverse_square_softening = punctual_softening;
+    look->spot_shadow_near = spot_shadow_near;
+    look->point_shadow_near = point_shadow_near;
+    look->point_shadow_distance_bias = point_distance_bias;
+    look->point_shadow_normal_bias = point_normal_bias;
 
     cJSON_Delete(cur);
     cJSON_Delete(patch);

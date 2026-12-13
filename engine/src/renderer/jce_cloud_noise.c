@@ -589,6 +589,14 @@ static float cloud_shape_uvw(const JceCloudNoiseParams *sp,
      * already dense -- which is precisely the cells that rain. */
     cloud_type = cloud_clamp01(cloud_type + precipitation * 0.5f);
 
+    grad = jce_cloud_height_gradient(height01, cloud_type, sp->anvil_bias);
+    /* The base noise is clamped to [0,1], so pw * grad cannot exceed grad.
+     * At or below the coverage cutoff the existing remap must return zero.
+     * Skip only that exact empty range, retaining the empty optical gain. */
+    if (grad <= 1.0f - coverage) {
+        return 0.0f;
+    }
+
     /* The height envelope is independent of the noise metric. Using one
      * frequency in three normalised periods compresses every billow by
      * period_y / period_x. Follow metres along Y instead, so changing the
@@ -608,7 +616,6 @@ static float cloud_shape_uvw(const JceCloudNoiseParams *sp,
             sinf(wave * u + 0.43f) * sinf(wave * w + 1.17f);
     }
     pw = cloud_perlin_worley_uvw(sp, u, shape_v, w);
-    grad = jce_cloud_height_gradient(height01, cloud_type, sp->anvil_bias);
     shape = pw * grad;
 
     /* Coverage selects the occupied shape. Optical thickness is independent;

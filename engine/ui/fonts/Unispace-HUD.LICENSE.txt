@@ -1,0 +1,6 @@
+Unispace Bold by Ray Larabie (Typodermic Fonts). CC0 1.0 Universal.
+https://typodermicfonts.com/public-domain/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+HUD glyph subset from MangoHud src/font_unispace.c, revision
+1d4c26867d1e1f716823ff444f0e81d0e7b0db27.

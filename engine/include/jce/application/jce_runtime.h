@@ -22,6 +22,7 @@
 #ifndef JCE_APPLICATION_RUNTIME_H
 #define JCE_APPLICATION_RUNTIME_H
 
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_defs.h>
 #include <jce/os/core/jce_math.h>
 #include <jce/middleware/physics/jce_physics_debug.h>  /* jce_contact_listener_fn */
@@ -899,6 +900,8 @@ JCE_API JceRagdoll *JCE_CALL jce_runtime_entity_ragdoll(JceRuntime *rt,
                                                         uint64_t entity);
 
 struct JcePlatformServices;
+struct JceHostStore;
+struct JceSceneRenderer;
 
 /* Initial host presentation, independent of pointer input. Dimensions use the
  * same Canvas pixels as rendering and pointer_position: native drawable or
@@ -907,15 +910,51 @@ struct JcePlatformServices;
 typedef struct JceRuntimeCreateOptions {
     float viewport_width;
     float viewport_height;
+    /* Optional renderer on the runtime owner thread, borrowed until runtime
+     * teardown. Enables the generated GLB script service before on_start. */
+    struct JceSceneRenderer *scene_renderer;
 } JceRuntimeCreateOptions;
 
 /* One constructor owner. Options are copied by explicit size before on_start.
- * NULL/zero preserves legacy behavior. A nonzero short prefix, NULL/nonzero,
- * or invalid dimensions fails creation and logs the reason; larger options
- * ignore their unknown tail. Services remain borrowed as below. */
+ * NULL/zero preserves legacy behavior. The viewport fields are the minimum
+ * nonempty prefix. NULL/nonzero, a shorter nonzero prefix, or invalid
+ * dimensions fails creation and logs the reason. Unknown tails are ignored. */
 JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_options(
     const JceRuntimeDesc *desc, struct JcePlatformServices *services,
     const JceRuntimeCreateOptions *options, size_t options_size);
+
+/* Identity-aware constructor sharing the legacy creation owner. Copy the
+ * caller's declaration BEFORE script on_start; no pointer is retained. VALID
+ * requires exactly32 admitted bytes. Other supported statuses require size0
+ * (the pointer is ignored) and retain no ID. Malformed tuples become INVALID;
+ * identity unavailability never refuses otherwise valid ordinary gameplay.
+ * Legacy constructors still choose ABSENT. No identity setter changes a live
+ * runtime; scene transitions retain its original copied identity. */
+JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_identity(
+    const JceRuntimeDesc *desc, struct JcePlatformServices *services,
+    const JceRuntimeCreateOptions *options, size_t options_size,
+    JceProjectIdentityStatus identity_status,
+    const char *project_id, size_t project_id_size);
+
+/* Same creation owner with an independent optional borrowed text store.
+ * Non-NULL store must be ready on the current owner thread and carry exactly
+ * the declared VALID identity; mismatch/refused borrow fails before any VM or
+ * script on_start. NULL preserves identity-aware ordinary gameplay. Stats
+ * services remain independently borrowed. Host retains the store through this
+ * Runtime's destruction; on_destroy may enqueue final work before unbinding.
+ * Constructor failure never transfers host cleanup ownership. Closing a bound
+ * store is refused; Runtime never closes/drains it. No descriptor layout grows. */
+JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_store(
+    const JceRuntimeDesc *desc, struct JcePlatformServices *services,
+    const JceRuntimeCreateOptions *options, size_t options_size,
+    JceProjectIdentityStatus identity_status,
+    const char *project_id, size_t project_id_size, struct JceHostStore *store);
+
+/* Copied identity frozen by construction. capacity>=33 is required; VALID
+ * copies32+NUL, other statuses clear output. NULL runtime/output or a short
+ * buffer is INVALID. This metadata creates no persistent service or store. */
+JCE_API JceProjectIdentityStatus JCE_CALL jce_runtime_project_identity(
+    const JceRuntime *runtime, char *out, size_t capacity);
 
 /* Main-thread copied presentation state, persistent across step/input expiry,
  * focus and hover. Both zero clears availability. Invalid values clear it and

@@ -1,5 +1,21 @@
 # tools/lint — public source gates
 
+Release version mirrors have one owner, sync_release_mirrors.py, following
+contracts/version-single-source.md. It reads the staged CMake version for
+--staged and changes only the Java ABI and README version spans in their index
+and working copies independently. Unrelated unstaged content stays unstaged.
+Checks are read-only; conflicting versions, unrecognizable content, links and
+merge conflicts are refusals. Real temporary Git/index/hook and failed-write
+controls live in tools/tests/test_release_single_source.py. The existing
+check_release_version.py remains the independent commit-message validator.
+Each CMake/Java/README source input, staged source blob and derived output is
+bounded to 2 MiB; the complete Git index is not subject to that text limit.
+Bounded reads detect growth after the file-size check. Source files, their
+parents and the index file refuse Windows reparse metadata. Derived mirrors
+and the actual prepared private index pass the existing check_files validator;
+expected source bytes and index modes must agree before publication. Reparse
+metadata controls use a typed Windows stat port, not native Windows execution.
+
 The component roundtrip field gate follows component-typed helper calls from
 the actual parse/serialize root functions and their quoted same-directory
 private include closure. Uncalled helpers and reflection accessors never prove
@@ -37,6 +53,10 @@ Checks inspect the real staged tree, enforce maintained contracts and need a
 negative control when introduced. Never weaken a failing check or refresh a
 baseline merely to make it green. No build recipe or user-project generation
 belongs here. Source layout is declared by contracts/source-layout.json.
+Its manual-entrypoint gate checks both the staged wrapper and live non-ignored
+Python wrappers in the contracted directory. Deleting or fixing a live wrapper
+cannot hide a staged backend. The existing source-layout self-check exercises
+both directions and an unstaged removal.
 
 `lint_git_files.working_tree()` subtracts only `git ls-files --deleted` from
 the existing cached/untracked-not-ignored inventory, so an unstaged source move

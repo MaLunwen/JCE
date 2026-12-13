@@ -38,6 +38,7 @@
 #include "jce_instance_upload.h"
 #include "jce_renderer_lifecycle_internal.h"
 #include "jce_renderer_launch_policy_internal.h"
+#include "jce_renderer_backend_policy_internal.h"
 #include "jce_renderer_snapshot_internal.h"
 #include "jce_renderer_submission_trace_internal.h"
 #include "jce_bgfx_allocator_trace_internal.h"
@@ -53,6 +54,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#if JCE_PLATFORM_WEB
+#include "os/platform/jce_web_launch_internal.h"
+#include <GLES2/gl2.h>
+#endif
 #include "jce_renderer_bgfx_callback.h"
 #include "jce_shader_deferred.h"
 
@@ -293,6 +298,23 @@ struct JceRenderer {
      * into it. */
     JceShaderHandle program_variant[JCE_SHADER_VARIANT_COUNT]
                                    [JCE_SHADER_KEY_COUNT];
+    struct {
+        float values[JCE_CUSTOM_MODEL_PARAM_VECS * 4u];
+        bgfx_uniform_handle_t uniform;
+        bool allocated;
+    } custom_model;
+    struct {
+        float values[JCE_CUSTOM_FRAME_PARAM_VECS * 4u];
+        bool written;
+    } custom_frame;
+    struct {
+        float rows[JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW][8];
+        uint32_t layer_masks[JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW];
+        uint32_t count;
+        bgfx_uniform_handle_t uniform;
+        bool allocated;
+        bool has_masks;
+    } fixed_point_overflow;
     bgfx_uniform_handle_t u_light_dir;   /* vec4: xyz = light direction */
     bgfx_uniform_handle_t u_light_color; /* vec4: xyz = color, w = ambient */
     uint32_t reset_flags;
@@ -446,8 +468,9 @@ static void apply_transient_limits(bgfx_init_t *init)
  * version stays unverified, and the backend is tried anyway. */
 static bool s_probe_gl_version(bgfx_renderer_type_t type)
 {
-#if JCE_PLATFORM_WEB
-    /* SDL Web has one canvas. A second hidden probe window reinitializes
+#if JCE_PLATFORM_WEB || JCE_PLATFORM_APPLE
+    /* UIKit permits one window per display. Probe the actual Apple context.
+     * SDL Web has one canvas. A second hidden probe window reinitializes
      * browser drop state and throws EEXIST instead of returning an SDL error.
      * Verify the actual bgfx WebGL context after initialization instead. */
     (void)type;
@@ -500,8 +523,8 @@ static bool s_probe_gl_version(bgfx_renderer_type_t type)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,
                             JCE_BGFX_OPENGL_VERSION % 10);
     } else {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
-                            SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     }
@@ -549,10 +572,22 @@ static bool s_probe_gl_version(bgfx_renderer_type_t type)
 #endif /* single browser canvas / native probe window */
 }
 
+/* Reject a missing provider before loading an optional library or creating
+ * another graphics context. This includes explicit cross-platform requests. */
+static bool renderer_compiled(bgfx_renderer_type_t type)
+{
+    bgfx_renderer_type_t types[BGFX_RENDERER_TYPE_COUNT];
+    const uint8_t count = bgfx_get_supported_renderers((uint8_t)BGFX_RENDERER_TYPE_COUNT, types);
+    for (uint8_t i = 0; i < count; ++i)
+        if (types[i] == type) return true;
+    return false;
+}
+
 #if JCE_PLATFORM_WINDOWS
 
 static bool backend_probe(bgfx_renderer_type_t type)
 {
+    if (!renderer_compiled(type)) return false;
 #if defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
     if (!jce_renderer_caps_xp_backend_available(type)) return false;
     return type != BGFX_RENDERER_TYPE_OPENGL || s_probe_gl_version(type);
@@ -567,6 +602,8 @@ static bool backend_probe(bgfx_renderer_type_t type)
     case BGFX_RENDERER_TYPE_DIRECT3D11:
         return jce_library_exists("d3d11.dll");
     case BGFX_RENDERER_TYPE_OPENGL:
+        /* Validate the actual context on the application window once. */
+        return true;
     case BGFX_RENDERER_TYPE_OPENGLES:
         return s_probe_gl_version(type);
     default:
@@ -577,6 +614,12 @@ static bool backend_probe(bgfx_renderer_type_t type)
 
 #else /* POSIX: Linux, macOS, Android, … */
 
+#if JCE_PLATFORM_APPLE
+static bool s_probe_vulkan(void)
+{
+    return jce_renderer_apple_vulkan_available();
+}
+#else
 static sigjmp_buf s_probe_jmp;
 
 static void s_probe_sigsegv(int sig, siginfo_t *info, void *ctx)
@@ -614,13 +657,7 @@ static bool s_probe_vulkan(void)
      * the SIGSEGV-trap scaffold around the load so a crash inside a broken
      * loader (e.g. WSA/Houdini on Android) is caught here on the clean
      * main-thread stack rather than later in bgfx's render thread. */
-#if JCE_PLATFORM_APPLE
-    static const char *const kVkLibs[] = {
-        "libMoltenVK.dylib", "libvulkan.1.dylib", "@rpath/libvulkan.1.dylib", NULL
-    };
-#else
     static const char *const kVkLibs[] = { "libvulkan.so.1", "libvulkan.so", NULL };
-#endif
 
     bool ok = false;
     struct sigaction sa, old_sa;
@@ -647,9 +684,11 @@ static bool s_probe_vulkan(void)
     else    LOG_INFO(LOG_TAG, "Vulkan probe: library not found, skipping");
     return ok;
 }
+#endif /* Apple loader vs POSIX */
 
 static bool backend_probe(bgfx_renderer_type_t type)
 {
+    if (!renderer_compiled(type)) return false;
     if (type == BGFX_RENDERER_TYPE_VULKAN)
         return s_probe_vulkan();
     if (type == BGFX_RENDERER_TYPE_OPENGL || type == BGFX_RENDERER_TYPE_OPENGLES)
@@ -669,6 +708,7 @@ static bgfx_renderer_type_t to_bgfx_type(enum JceRendererBackend b)
     case JCE_BACKEND_OPENGL:   return BGFX_RENDERER_TYPE_OPENGL;
     case JCE_BACKEND_OPENGLES: return BGFX_RENDERER_TYPE_OPENGLES;
     case JCE_BACKEND_METAL:    return BGFX_RENDERER_TYPE_METAL;
+    case JCE_BACKEND_WEBGPU:   return BGFX_RENDERER_TYPE_WEBGPU;
     case JCE_BACKEND_NOOP:     return BGFX_RENDERER_TYPE_NOOP;
     default:                   return BGFX_RENDERER_TYPE_COUNT; /* auto */
     }
@@ -690,105 +730,23 @@ static JceRendererBackend from_bgfx_type(bgfx_renderer_type_t type)
     case BGFX_RENDERER_TYPE_OPENGL:     return JCE_BACKEND_OPENGL;
     case BGFX_RENDERER_TYPE_OPENGLES:   return JCE_BACKEND_OPENGLES;
     case BGFX_RENDERER_TYPE_METAL:      return JCE_BACKEND_METAL;
+    case BGFX_RENDERER_TYPE_WEBGPU:     return JCE_BACKEND_WEBGPU;
     case BGFX_RENDERER_TYPE_NOOP:       return JCE_BACKEND_NOOP;
     default:                            return JCE_BACKEND_AUTO;
     }
 }
 
-/* The app window, so the GL context ladder below can build on the real one.
- * Set by jce_renderer_create() before any attempt; NULL when headless. */
-static SDL_Window   *s_gl_ladder_window  = NULL;
-static SDL_GLContext s_gl_ladder_context = NULL;
-static int           s_gl_ladder_version = 0;
+static const char *s_backend_argument;
 
-/* Run desktop OpenGL at the highest core version this driver grants, instead
- * of exactly the version the build was compiled for.
- *
- * WHY THIS IS NEEDED, measured 2026-09-01 and contrary to the obvious guess:
- * asking for a 3.3 CORE context on a card that reports 4.6 in a compatibility
- * context yields exactly "3.3.0 NVIDIA".  Core profiles are honoured
- * literally.  bgfx asks for BGFX_CONFIG_RENDERER_OPENGL and nothing else, so
- * the build floor was not a minimum -- it was the version we ran at, on every
- * machine, forever.  This driver grants 4.6, 4.3, 3.3 and 3.1; we were taking
- * 3.3.
- *
- * WHY IT IS SAFE.  bgfx writes `#version 140` for any floor >= 31 and 1.40 is
- * valid from GL 3.1 through 4.6 core, so the fixed shader dialect does not
- * pin the context.  bgfx also accepts a context we create -- glcontext_wgl.cpp
- * skips its own creation when platformData.context is set, and its destroy()
- * explicitly does NOT delete a context it did not make, so ownership stays
- * here.
- *
- * WHY IT ONLY LADDERS UP.  59 entries in bgfx's extension table are seeded
- * "assume core at BGFX_CONFIG_RENDERER_OPENGL >= N".  Those defaults are
- * compiled for the FLOOR, so handing bgfx a context BELOW it would have it
- * assume entry points that are not there.  Above the floor the seeds are
- * merely conservative and the runtime GL_EXTENSIONS scan fills the rest in. */
-static void gl_ladder_acquire(bgfx_platform_data_t *pd)
+void jce_renderer_set_launch_argument_internal(const char *token)
 {
-    static const int kRungs[] = {46, 45, 44, 43, 42, 41, 40, 33, 32, 31};
-
-    if (!s_gl_ladder_window || JCE_BGFX_OPENGL_VERSION < 31)
-        return;                       /* legacy floor: bgfx's own 2.1 path */
-    if (s_gl_ladder_context) {        /* a previous attempt already built one */
-        pd->context = s_gl_ladder_context;
-        return;
-    }
-
-    for (size_t i = 0; i < sizeof(kRungs) / sizeof(kRungs[0]); ++i) {
-        SDL_GLContext c;
-        if (kRungs[i] < JCE_BGFX_OPENGL_VERSION)
-            break;                    /* never below the floor -- see above */
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
-                            SDL_GL_CONTEXT_PROFILE_CORE);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, kRungs[i] / 10);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, kRungs[i] % 10);
-        c = SDL_GL_CreateContext(s_gl_ladder_window);
-        if (!c)
-            continue;
-        /* Report the version this context ACTUALLY is, not the floor.  The
-         * throwaway probe measures a floor-matching context by design, so
-         * without this the log and the editor would say 3.3 while the engine
-         * ran at 4.6. */
-        {
-            JceNativeGlGetStringFn gs =
-                (JceNativeGlGetStringFn)SDL_GL_GetProcAddress("glGetString");
-            if (gs)
-                jce_renderer_caps_api_publish_probe(
-                    JCE_BACKEND_OPENGL, (const char *)gs(0x1F02u),
-                    (const char *)gs(0x8B8Cu));
-        }
-
-        /* Hand it over UNBOUND.  SDL_GL_CreateContext makes the context
-         * current on the calling thread, and a WGL context can be current on
-         * exactly one thread at a time -- bgfx's render thread then fails
-         * wglMakeCurrent and every wglGetProcAddress after it, which surfaces
-         * as ~45 "Failed to create OpenGL context. wglGetProcAddress(...)"
-         * fatals that look nothing like the cause.  Measured. */
-        SDL_GL_MakeCurrent(s_gl_ladder_window, NULL);
-        s_gl_ladder_context = c;
-        s_gl_ladder_version = kRungs[i];
-        pd->context = c;
-        LOG_INFO(LOG_TAG,
-                 "OpenGL: running at %d.%d core, the highest this driver "
-                 "grants at or above the %d.%d build floor",
-                 kRungs[i] / 10, kRungs[i] % 10,
-                 JCE_BGFX_OPENGL_VERSION / 10, JCE_BGFX_OPENGL_VERSION % 10);
-        return;
-    }
-    LOG_INFO(LOG_TAG, "OpenGL: no core context at or above the %d.%d floor; "
-             "letting bgfx create its own",
-             JCE_BGFX_OPENGL_VERSION / 10, JCE_BGFX_OPENGL_VERSION % 10);
+    s_backend_argument = token;
 }
 
-static void gl_ladder_release(void)
-{
-    if (s_gl_ladder_context) {
-        SDL_GL_DestroyContext(s_gl_ladder_context);
-        s_gl_ladder_context = NULL;
-        s_gl_ladder_version = 0;
-    }
-}
+#if JCE_PLATFORM_APPLE
+#include "jce_renderer_apple.inc.h"
+#endif
+#include "jce_renderer_gl_ladder.inc.h"
 
 static bool init_backend_attempt(bgfx_renderer_type_t type,
                                  const bgfx_platform_data_t *pd,
@@ -801,16 +759,22 @@ static bool init_backend_attempt(bgfx_renderer_type_t type,
     if (launch && launch->invalid) { renderer_launch_diagnostics_observe(launch, NULL, 0); return false; }
     bgfx_init_t init;
     JceRendererApiInfo api;
+    int gl_maximum = 46, gl_rung = 0;
     JceRendererLaunchVsync candidate = {0}; candidate.requested = (reset_flags & BGFX_RESET_VSYNC) != 0;
 
 retry_adapter:
     jce_renderer_caps_api_begin_attempt(from_bgfx_type(type));
+#if JCE_PLATFORM_APPLE
+    bgfx_platform_data_t live = *pd;
+    if (!apple_platform_data(window, type, &live, &width, &height)) return false;
+    /* SDL GL swaps and UIKit operations stay on the main thread. bgfx
+     * resets this mode at shutdown, so select it on every retry. */
+    if (JCE_PLATFORM_MACOS || live.context) bgfx_render_frame(-1);
+#endif
     bgfx_init_ctor(&init);
     init.type              = type;
-#if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
-    /* The JCE ladder, not the provider, admits each packaged candidate. */
+    /* Assign each attempt to one backend so JCE owns the fallback order. */
     init.fallback          = false;
-#endif
     apply_adapter_preference(&init);
     (void)jce_renderer_apply_display_adapter(&init,window,display_adapter,jce_window_observe_display_adapter,jce_window_observe_performance_adapter);
     apply_transient_limits(&init);
@@ -818,16 +782,18 @@ retry_adapter:
     init.resolution.height = height;
     init.resolution.reset  = renderer_presentation_vsync_refresh(&candidate, type, window, reset_flags);
     renderer_launch_diagnostics_apply(launch, &init);
+#if JCE_PLATFORM_APPLE
+    init.platformData      = live;
+#else
     init.platformData      = *pd;
-    /* Desktop GL only: swap in a context at the highest core version this
-     * driver grants at or above the floor.  A no-op for every other backend
-     * and for a legacy (< 3.1) floor. */
-    if (type == BGFX_RENDERER_TYPE_OPENGL)
-        gl_ladder_acquire(&init.platformData);
+#endif
+    /* Zero delegates to the platform provider. Negative means exhausted. */
+    if (type == BGFX_RENDERER_TYPE_OPENGL && !init.platformData.context)
+        gl_rung = gl_ladder_acquire(&init, gl_maximum);
     init.callback          = jce_rcb_callback_interface();
     init.debug             = debug;
 
-    if (!bgfx_init(&init)) {
+    if (gl_rung < 0 || !bgfx_init(&init)) {
         renderer_launch_diagnostics_observe(launch, &init, 1);
         /* bgfx init(false) deletes its Context, joining any owned render thread,
          * before returning. There is no admitted backend to shut down here. */
@@ -836,13 +802,15 @@ retry_adapter:
         /* Our context is useless to any other backend, and leaving it
          * current would have the next attempt inherit it. */
         gl_ladder_release();
+        if (gl_rung)
+            jce_renderer_caps_api_reset();
         goto retry_or_fail;
     }
-    const char *backend_refusal = NULL;
+    const bgfx_renderer_type_t active_type = bgfx_get_renderer_type();
+    const char *backend_refusal = active_type != type
+        ? "provider_selected_unrequested_backend" : NULL;
 #if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
-    if (bgfx_get_renderer_type() != type) {
-        backend_refusal = "provider_selected_unrequested_backend";
-    } else if (type == BGFX_RENDERER_TYPE_DIRECT3D11) {
+    if (!backend_refusal && type == BGFX_RENDERER_TYPE_DIRECT3D11) {
         const bgfx_caps_t *caps = bgfx_get_caps();
         /* In the pinned D3D11 provider this bit means feature level >= 11_0.
          * The embedded D3D stock was compiled for Shader Model 5. */
@@ -855,8 +823,9 @@ retry_adapter:
         }
     }
 #endif
-    /* Post-init Web API admission uses that exact active context. */
-    const bool web_api_ok = from_bgfx_type(type) != JCE_BACKEND_OPENGLES ||
+    /* Validate the negotiated WebGL context before shaders or frames use it. */
+    const bool web_api_ok = backend_refusal ||
+        active_type != BGFX_RENDERER_TYPE_OPENGLES ||
         jce_renderer_caps_api_admit_web_context();
     if (!backend_refusal && web_api_ok && jce_renderer_caps_api_accept_active_backend()) {
         s_device.frame_index = 0;
@@ -869,7 +838,7 @@ retry_adapter:
 
     api = jce_renderer_get_api_info();
     if (backend_refusal) {
-        LOG_WARN(LOG_TAG, "backend %s refused: %s; trying the next backend",
+        LOG_WARN(LOG_TAG, "backend %s refused: %s; continuing renderer selection",
                  bgfx_get_renderer_name(type), backend_refusal);
     } else if (api.runtime_version_verified) {
         LOG_WARN(LOG_TAG,
@@ -904,6 +873,11 @@ retry_adapter:
     jce_renderer_caps_api_reset();
 
 retry_or_fail:
+    if (gl_rung < 0) return false;
+    if (gl_rung) {
+        gl_maximum = gl_rung - 1;
+        goto retry_adapter;
+    }
     if (display_adapter && display_adapter->performance_applied) {
         /* The preferred device is optional. Retire the failed attempt first,
          * then try the same backend once with the legacy adapter policy. */
@@ -915,70 +889,75 @@ retry_or_fail:
 
 /* Platform-preferred bgfx fallback chain.
    Single source of truth lives in jce_renderer_caps_preferred_chain();
-   we just translate JceRendererBackend → bgfx_renderer_type_t and append
-   the BGFX_RENDERER_TYPE_COUNT sentinel.
+   we translate JceRendererBackend → bgfx_renderer_type_t for each launch.
    Stays automatically aligned with the preferences UI dropdown and with
    JCE_SHADER_PROFILES (we never list a backend whose .bin shaders weren't
    built — see CMakeLists.txt). */
-static const bgfx_renderer_type_t *get_platform_fallback_chain(void)
+static bool webgpu_backend_available(void);
+
+enum { BACKEND_CHAIN_CAP = 8 };
+static int get_platform_fallback_chain(bgfx_renderer_type_t chain[BACKEND_CHAIN_CAP])
 {
-    enum  { CAP = 8 };
-    static bgfx_renderer_type_t chain[CAP + 1];
-    static bool                 initialised = false;
-    if (!initialised) {
-        enum JceRendererBackend pref[CAP];
-        int n = jce_renderer_caps_preferred_chain(pref, CAP);
-        if (n > CAP) n = CAP;
-        int o = 0;
-        for (int i = 0; i < n; ++i) {
-            bgfx_renderer_type_t t = to_bgfx_type(pref[i]);
-            if (t != BGFX_RENDERER_TYPE_COUNT) chain[o++] = t;
-        }
-        chain[o] = BGFX_RENDERER_TYPE_COUNT;  /* sentinel */
-        initialised = true;
+    enum JceRendererBackend pref[BACKEND_CHAIN_CAP];
+    const int count = jce_renderer_caps_preferred_chain(pref, BACKEND_CHAIN_CAP);
+    int written = 0;
+    for (int i = 0; i < count && i < BACKEND_CHAIN_CAP && written < BACKEND_CHAIN_CAP; ++i) {
+        const bgfx_renderer_type_t type = to_bgfx_type(pref[i]);
+#if JCE_PLATFORM_WEB
+        if (type == BGFX_RENDERER_TYPE_WEBGPU && !webgpu_backend_available()) continue;
+#endif
+        if (type != BGFX_RENDERER_TYPE_COUNT &&
+            (written == 0 || chain[0] != type))
+            chain[written++] = type;
     }
-    return chain;
+    return written;
 }
 
 /* -- Lifecycle ------------------------------------------------------ */
 
-/* JCE_BACKEND=auto|d3d11|d3d12|vulkan|opengl|gles|metal|noop — overrides the
+/* JCE_BACKEND=auto|d3d11|d3d12|vulkan|vk|opengl|gl|gles|metal|webgpu|noop — overrides the
  * caller-selected backend (same diagnostic env family as JCE_FORCE_FALLBACK).
- * Primary consumer: tools/render_parity.py, which boots the SAME binary on
- * several backends and pixel-compares the output to catch backend-divergent
- * shader/render behavior (the class of bug where a raw mat3 ctor flipped TBN
- * on GLSL only) without touching any per-user config.
+ * Render parity tools use this override without touching per-user settings.
  *
  * Resolved BEFORE the native-window handle is acquired so the windowless NOOP
  * backend is reachable (dependency audit P0 `headless-forced-window-init`). */
-static int resolve_backend_choice(int cfg_backend)
+static bool webgpu_backend_available(void)
 {
-    int backend_choice = cfg_backend;
-    const char *bv = getenv("JCE_BACKEND");
-    if (bv && bv[0]) {
-        char   low[16];
-        size_t bi;
-        for (bi = 0; bi + 1 < sizeof(low) && bv[bi]; bi++)
-            low[bi] = (char)((bv[bi] >= 'A' && bv[bi] <= 'Z')
-                             ? bv[bi] + ('a' - 'A') : bv[bi]);
-        low[bi] = '\0';
-        if      (strcmp(low, "auto")   == 0) backend_choice = JCE_BACKEND_AUTO;
-        else if (strcmp(low, "d3d11")  == 0) backend_choice = JCE_BACKEND_D3D11;
-        else if (strcmp(low, "d3d12")  == 0) backend_choice = JCE_BACKEND_D3D12;
-        else if (strcmp(low, "vulkan") == 0) backend_choice = JCE_BACKEND_VULKAN;
-        else if (strcmp(low, "opengl") == 0 || strcmp(low, "gl") == 0)
-            backend_choice = JCE_BACKEND_OPENGL;
-        else if (strcmp(low, "gles") == 0 || strcmp(low, "opengles") == 0)
-            backend_choice = JCE_BACKEND_OPENGLES;
-        else if (strcmp(low, "metal")  == 0) backend_choice = JCE_BACKEND_METAL;
-        else if (strcmp(low, "noop")   == 0) backend_choice = JCE_BACKEND_NOOP;
-        else
-            LOG_WARN(LOG_TAG, "JCE_BACKEND=%s not recognized — ignored", bv);
-        if (backend_choice != cfg_backend)
-            LOG_WARN(LOG_TAG,
-                "DEBUG TOGGLE: JCE_BACKEND=%s -> backend override", bv);
+#if JCE_PLATFORM_WEB
+    if (!jce_web_has_gpu_api()) return false;
+#endif
+    bgfx_renderer_type_t types[BGFX_RENDERER_TYPE_COUNT];
+    const uint8_t count = bgfx_get_supported_renderers(
+        (uint8_t)BGFX_RENDERER_TYPE_COUNT, types);
+    for (uint8_t i = 0; i < count; ++i) {
+        if (types[i] == BGFX_RENDERER_TYPE_WEBGPU)
+            return true;
     }
-    return backend_choice;
+    return false;
+}
+
+int jce_renderer_backend_override_internal(bool *webgl_only)
+{
+    if (webgl_only) *webgl_only = false;
+#if JCE_PLATFORM_WEB
+    switch (jce_web_backend_request()) {
+    case JCE_WEB_BACKEND_GL:
+        if (webgl_only) *webgl_only = true;
+        return JCE_BACKEND_OPENGLES;
+    case JCE_WEB_BACKEND_GPU: return JCE_BACKEND_WEBGPU;
+    case JCE_WEB_BACKEND_AUTO: return JCE_BACKEND_AUTO;
+    case JCE_WEB_BACKEND_UNSET: break;
+    }
+#endif
+    const char *value = s_backend_argument ? s_backend_argument : getenv("JCE_BACKEND");
+    const int requested = jce_renderer_parse_backend_override(value);
+    if (webgl_only && value && *value) {
+        if (requested < 0)
+            LOG_WARN(LOG_TAG, "JCE_BACKEND=%s not recognized, ignored", value);
+        else
+            LOG_INFO(LOG_TAG, "JCE_BACKEND=%s overrides backend selection", value);
+    }
+    return requested;
 }
 
 JceRenderer *jce_renderer_create_impl(JceWindow *win,
@@ -1010,7 +989,9 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
      * `headless-forced-window-init`).  The dedicated headless entry point is
      * jce_renderer_create_headless(); this keeps the windowed entry honest
      * when a caller forces JCE_BACKEND=noop. */
-    int backend_choice = resolve_backend_choice(cfg->backend);
+    bool webgl_only;
+    const int requested = jce_renderer_backend_override_internal(&webgl_only);
+    const int backend_choice = requested >= 0 ? requested : cfg->backend;
     const bool want_noop = (backend_choice == JCE_BACKEND_NOOP);
 
     bgfx_platform_data_t pd;
@@ -1038,7 +1019,9 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
 
         pd.nwh = nw.nwh;
         pd.ndt = nw.ndt;
+#if !JCE_PLATFORM_APPLE
         bgfx_set_platform_data(&pd);
+#endif
     } else {
         LOG_WARN(LOG_TAG, "JCE_BACKEND=noop — initialising the null backend "
                  "without a native window handle");
@@ -1070,13 +1053,6 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
         "init request: backend=%s nwh=%p ndt=%p size=%ux%u",
         backend_name, pd.nwh, pd.ndt, w, h);
 
-    /* macOS CAMetalLayer creation calls the main thread via GCD: pre-init
-     * render_frame selects single-threaded bgfx to avoid that init deadlock.
-     * iOS UIKit permits its render thread and keeps the default mode. */
-#if JCE_PLATFORM_MACOS
-    bgfx_render_frame(-1);
-#endif
-
     /* Try to initialise bgfx.  When the user picked a specific backend we
      * attempt that first; on failure (or AUTO) we walk the platform-specific
      * preferred list until one succeeds. */
@@ -1085,7 +1061,10 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
     JceRendererLaunchVsync presentation = {0};
 
     if (requested_type != BGFX_RENDERER_TYPE_COUNT) {
-        if (!backend_probe(requested_type)) {
+        if (requested_type == BGFX_RENDERER_TYPE_WEBGPU &&
+            !webgpu_backend_available()) {
+            LOG_WARN(LOG_TAG, "requested WebGPU backend is unavailable; trying fallback chain");
+        } else if (!backend_probe(requested_type)) {
             LOG_WARN(LOG_TAG, "requested backend %s probe failed — trying fallback chain",
                      bgfx_get_renderer_name(requested_type));
         } else {
@@ -1097,9 +1076,10 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
         }
     }
 
-    if (!ok) {
-        const bgfx_renderer_type_t *chain = get_platform_fallback_chain();
-        for (int i = 0; chain[i] != BGFX_RENDERER_TYPE_COUNT; i++) {
+    if (!ok && !webgl_only) {
+        bgfx_renderer_type_t chain[BACKEND_CHAIN_CAP];
+        const int count = get_platform_fallback_chain(chain);
+        for (int i = 0; i < count; ++i) {
             if (chain[i] == requested_type) continue; /* already tried */
             if (!backend_probe(chain[i])) {
                 LOG_INFO(LOG_TAG, "skipping backend %s (probe failed)",
@@ -1136,7 +1116,7 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
         if (api.runtime_version_verified) {
             jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
                      "renderer: %s API %u.%u.%u (%s floor %u.%u.%u)",
-                     bgfx_get_renderer_name(bgfx_get_renderer_type()),
+                     jce_renderer_backend_name(api.backend),
                      (unsigned)api.runtime_version.major,
                      (unsigned)api.runtime_version.minor,
                      (unsigned)api.runtime_version.patch,
@@ -1150,6 +1130,13 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
                      bgfx_get_renderer_name(bgfx_get_renderer_type()),
                      jce_graphics_api_tier_name(api.build_tier));
         }
+        if (api.backend == JCE_BACKEND_OPENGL && s_gl_ladder_version)
+            jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
+                          "GL selected request=%d.%d", s_gl_ladder_version / 10, s_gl_ladder_version % 10);
+        const char *details = jce_renderer_caps_device_description();
+        if (*details)
+            jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
+                          "active device: %s", details);
     }
     log_gpu_adapters();
     log_display_adapter(win,&display_adapter,bgfx_get_caps());
@@ -1201,6 +1188,9 @@ JceRenderer *jce_renderer_create_impl(JceWindow *win,
     if (debug_flags)
         bgfx_set_debug(debug_flags);
 
+#if JCE_PLATFORM_APPLE
+    if (!want_noop) jce_window_get_size(win, &w, &h);
+#endif
     /* View 0 (3D): clear color + depth. */
     bgfx_set_view_clear(JCE_VIEW_MAIN_3D,
         BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
@@ -1550,7 +1540,7 @@ JceRenderer *jce_renderer_create_fallback_impl(JceWindow *win)
     SDL_Window *sdl_win = jce_window_sdl(win);
 
     /* This path is reached after the entire bgfx fallback chain
-     * (D3D12 → Vulkan → D3D11 → OpenGL on Windows; Vulkan → GL on
+     * (D3D12 → D3D11 → Vulkan → OpenGL on Windows; Vulkan → GL on
      * Linux; Metal → Vulkan on macOS; Vulkan → GLES on Android) has
      * been exhausted, which means every GPU driver path on this
      * machine refused to initialise.  Per the engine policy
@@ -1939,6 +1929,37 @@ uint32_t jce_renderer_submit_frame(const JceRenderer *r)
     (void)renderer_submit_frame_checked(r);
     return s_device.frame_index;
 }
+bool jce_renderer_set_custom_model_params(
+    JceRenderer *r, const float *values, uint32_t vec4_count)
+{
+    if (!r || r->is_fallback || r->headless ||
+        vec4_count > JCE_CUSTOM_MODEL_PARAM_VECS || (vec4_count && !values))
+        return false;
+    if (vec4_count && !r->custom_model.allocated) {
+        const bgfx_uniform_handle_t uniform = bgfx_create_uniform(
+            "u_customMaterialParams", BGFX_UNIFORM_TYPE_VEC4,
+            JCE_CUSTOM_MODEL_PARAM_VECS);
+        if (!BGFX_HANDLE_IS_VALID(uniform)) return false;
+        r->custom_model.uniform = uniform;
+        r->custom_model.allocated = true;
+    }
+    const size_t bytes = (size_t)vec4_count * 4u * sizeof(float);
+    if (bytes) memcpy(r->custom_model.values, values, bytes);
+    memset((char *)r->custom_model.values + bytes, 0,
+           sizeof(r->custom_model.values) - bytes);
+    return true;
+}
+
+void jce_renderer_bind_custom_model_params(const JceRenderer *r)
+{
+    if (r && r->custom_model.allocated)
+        jce_enc_set_uniform(r->custom_model.uniform, r->custom_model.values,
+                            JCE_CUSTOM_MODEL_PARAM_VECS);
+}
+
+#include "jce_renderer_fixed_lights.inc.h"
+#include "jce_renderer_frame_params.inc.h"
+
 void jce_renderer_destroy_impl(JceRenderer *r)
 {
     if (!r) return;
@@ -1977,6 +1998,10 @@ void jce_renderer_destroy_impl(JceRenderer *r)
         bgfx_destroy_uniform(r->u_light_dir);
     if (r->u_light_color.idx != UINT16_MAX)
         bgfx_destroy_uniform(r->u_light_color);
+    if (r->custom_model.allocated)
+        bgfx_destroy_uniform(r->custom_model.uniform);
+    if (r->fixed_point_overflow.allocated)
+        bgfx_destroy_uniform(r->fixed_point_overflow.uniform);
 
     /* Subsystems and path-keyed bgfx-handle caches, torn down while bgfx is
      * still alive: FreeType (bgfx-agnostic today, but routing it through
@@ -2157,94 +2182,7 @@ void jce_renderer_present_splash(const JceRenderer *r,
     jce_renderer_submit_frame(r);
 }
 
-/* Most recent backend snapshot, not a GPU-completion or all-heap claim.
- * Sample counters at a bounded cadence; no readback, query or allocation. */
-void jce_renderer_trace_snapshot(const JceRenderer *r)
-{
-    if (!r || r->is_fallback || r->headless ||
-        !jce_renderer_snapshot_due_at_submission(s_device.frame_index,
-            s_device.offscreen_submission_index))
-        return;
-    /* PERF_LOG independently consumes this existing bounded node. Read its
-     * environment flag only after cadence admission, never on every frame. */
-    const bool trace_on = jce_trace_enabled();
-    const bool perf_on = jce_env_flag_enabled(getenv("JCE_PERF_LOG"));
-    if (!trace_on && !perf_on) return;
-    if (trace_on)
-        jce_bgfx_trace_summary(&s_device.allocation_trace, JCE_BGFX_ALLOC_SUMMARY_SNAPSHOT);
-    const bgfx_stats_t *st = bgfx_get_stats();
-    if (!st) return;
-    const bgfx_caps_t *caps = bgfx_get_caps();
-    const JceRendererSnapshot snapshot = {
-        .draw_count = st->numDraw,
-        .compute_count = st->numCompute,
-        .texture_count = st->numTextures,
-        .framebuffer_count = st->numFrameBuffers,
-        .program_count = st->numPrograms,
-        .shader_count = st->numShaders,
-        .vertex_buffer_count = st->numVertexBuffers,
-        .index_buffer_count = st->numIndexBuffers,
-        .transient_vb_used_bytes = st->transientVbUsed,
-        .transient_ib_used_bytes = st->transientIbUsed,
-        .texture_estimate_bytes = st->textureMemoryUsed,
-        .rt_estimate_bytes = st->rtMemoryUsed,
-        .adapter_reported_used_bytes = st->gpuMemoryUsed,
-        .gpu_timer_frequency = st->gpuTimerFreq,
-        .gpu_time_begin = st->gpuTimeBegin,
-        .gpu_time_end = st->gpuTimeEnd,
-        .encoder_frame_used = st->numEncoders,
-        .adapter_reported_vendor_id = caps ? caps->vendorId : 0,
-        .adapter_reported_device_id = caps ? caps->deviceId : 0,
-        .bgfx_renderer_type = caps ? (uint32_t)caps->rendererType : 0,
-        .host_submission_ordinal = s_device.offscreen_submission_index,
-        .device_epoch = r->submitted_payload.valid ? r->submitted_payload.context_generation : 0,
-        .gpu_frame_num = st->gpuFrameNum,
-        .gpu_view_count = st->numViews,
-        .gpu_view_data_available = st->numViews == 0 || st->viewStats != NULL,
-    };
-    if (trace_on)
-        jce_renderer_snapshot_emit(s_device.frame_index, &snapshot,
-            caps ? &caps->limits.maxEncoders : NULL);
-    if (trace_on && st->viewStats) {
-        /* numViews bounds this borrowed provider array; no sampled view is
-         * silently truncated to the public overlay's smaller view list. */
-        for (uint16_t i = 0; i < st->numViews; ++i) {
-            const bgfx_view_stats_t *source = &st->viewStats[i];
-            const JceRendererViewSnapshot view = {
-                .view_id = source->view,
-                .gpu_frame_num = source->gpuFrameNum,
-                .gpu_time_begin = source->gpuTimeBegin,
-                .gpu_time_end = source->gpuTimeEnd,
-            };
-            jce_renderer_snapshot_emit_view(s_device.frame_index, &snapshot, &view);
-        }
-    }
-    if (perf_on) {
-        /* Explicit diagnostic survives DIST; all raw values stay integers.
-         * This one line is timing provenance, never a GPU/present fence. */
-        jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
-            "gpu-provenance: api_frame=%u submission=%u device_epoch=%llu epoch_available=%u "
-            "source_frame=%u begin_ticks=%lld end_ticks=%lld frequency=%lld interval_available=%u "
-            "views=%u view_data_available=%u",
-            s_device.frame_index, snapshot.host_submission_ordinal,
-            (unsigned long long)snapshot.device_epoch,
-            jce_renderer_snapshot_epoch_available(snapshot.device_epoch) ? 1u : 0u,
-            snapshot.gpu_frame_num, (long long)snapshot.gpu_time_begin,
-            (long long)snapshot.gpu_time_end, (long long)snapshot.gpu_timer_frequency,
-            jce_renderer_gpu_interval_available(snapshot.gpu_timer_frequency,
-                snapshot.gpu_time_begin, snapshot.gpu_time_end) ? 1u : 0u,
-            (unsigned)snapshot.gpu_view_count, snapshot.gpu_view_data_available ? 1u : 0u);
-        JceRendererViewNames names = jce_renderer_view_names_begin(st->numViews,
-            snapshot.host_submission_ordinal, snapshot.gpu_view_data_available);
-        if (st->viewStats) for (uint16_t i = 0; i < st->numViews; ++i) {
-            const uint16_t index = (uint16_t)(((uint32_t)names.start + i) % st->numViews);
-            const bgfx_view_stats_t *view = &st->viewStats[index];
-            if (!jce_renderer_view_names_append(&names, view->view, view->gpuFrameNum,
-                    view->name, sizeof(view->name))) break;
-        }
-        jce_renderer_snapshot_log_view_names(s_device.frame_index, &snapshot, &names);
-    }
-}
+#include "jce_renderer_trace_snapshot.inc.h"
 
 bool jce_renderer_end_frame_impl(const JceRenderer *r)
 {
@@ -2405,6 +2343,13 @@ bool jce_renderer_end_frame_impl(const JceRenderer *r)
     }
 
     const bool submitted = renderer_submit_frame_checked(r);
+#if JCE_PLATFORM_WEB
+    /* Hand the completed window frame to the browser before yielding to RAF.
+     * Otherwise queued WebGL draws can drain in bursts across callbacks.
+     * Do not wait for completion or flush intermediate offscreen advances. */
+    if (submitted && !r->headless && bgfx_get_renderer_type() == BGFX_RENDERER_TYPE_OPENGLES)
+        glFlush();
+#endif
 
     /* Surface allocator + renderer stats to Tracy each frame. */
 #if defined(JCE_PROFILER_ENABLED)
@@ -2441,19 +2386,18 @@ void jce_renderer_resize(const JceRenderer *r, uint32_t w, uint32_t h)
     if (!jce_renderer_frame_admission_current_internal(r)) return;
     if (r->is_fallback) return;
 
-    /* Sanitize dimensions before handing them to bgfx:
-     *  - bgfx_reset(0, 0) leaves the backbuffer in an invalid state which
-     *    typically manifests as a permanent black screen after restoring
-     *    from a minimized window.
-     *  - Some D3D11/D3D12 drivers reject backbuffer widths that are not a
-     *    multiple of 4, falling back silently and leaving the previous
-     *    swap chain — the user sees a frozen / flickering image while the
-     *    window is dragged across DPI boundaries that produce odd pixel
-     *    widths. Round the width up so reset always succeeds. */
+    /* A zero extent cannot be presented. Retain the D3D backbuffer
+     * alignment workaround on the two backends that require it. A browser
+     * surface configure also resizes the canvas, so its drawable extent
+     * must agree with the window and viewport down to the last pixel. */
     const uint32_t requested_w = w, requested_h = h;
     if (w < 1u) w = 1u;
     if (h < 1u) h = 1u;
-    w = (w + 3u) & ~3u;
+    const bgfx_renderer_type_t backend = bgfx_get_renderer_type();
+    if ((backend == BGFX_RENDERER_TYPE_DIRECT3D11 || backend == BGFX_RENDERER_TYPE_DIRECT3D12)
+        && w <= UINT32_MAX - 3u) {
+        w = (w + 3u) & ~3u;
+    }
 
     renderer_reset_cpu(JCE_RENDERER_RESET_RESIZE, requested_w, requested_h, w, h, r->reset_flags);
 }
@@ -2474,6 +2418,13 @@ void jce_renderer_rebind_platform(JceRenderer *r, JceWindow *win)
     memset(&pd, 0, sizeof(pd));
     pd.nwh = nw.nwh;
     pd.ndt = nw.ndt;
+#if JCE_PLATFORM_APPLE
+    if (s_apple_gl_owner) {
+        JceAppleGlBridge *bridge;
+        if (s_apple_gl_owner != win || !jce_window_apple_prepare(win, true, &bridge)) return;
+        pd.context = bridge;
+    }
+#endif
     bgfx_set_platform_data(&pd);
 
     uint32_t w, h;
@@ -2820,7 +2771,7 @@ bgfx_uniform_handle_t jce_renderer_get_light_color_uniform(const JceRenderer *r)
 const char *jce_renderer_get_backend_name(const JceRenderer *r)
 {
     (void)r;
-    return bgfx_get_renderer_name(bgfx_get_renderer_type());
+    return jce_renderer_running_backend_name();
 }
 
 JceRendererBackend jce_renderer_get_backend(const JceRenderer *r)
@@ -2831,6 +2782,7 @@ JceRendererBackend jce_renderer_get_backend(const JceRenderer *r)
     case BGFX_RENDERER_TYPE_DIRECT3D12: return JCE_BACKEND_D3D12;
     case BGFX_RENDERER_TYPE_VULKAN:     return JCE_BACKEND_VULKAN;
     case BGFX_RENDERER_TYPE_METAL:      return JCE_BACKEND_METAL;
+    case BGFX_RENDERER_TYPE_WEBGPU:     return JCE_BACKEND_WEBGPU;
     case BGFX_RENDERER_TYPE_OPENGL:     return JCE_BACKEND_OPENGL;
     case BGFX_RENDERER_TYPE_OPENGLES:   return JCE_BACKEND_OPENGLES;
     case BGFX_RENDERER_TYPE_NOOP:       return JCE_BACKEND_NOOP;

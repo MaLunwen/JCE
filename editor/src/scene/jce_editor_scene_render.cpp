@@ -321,6 +321,20 @@ static void sr_apply_content_context(void)
                                         : nullptr);
 
     if (!s_sr.scene_renderer) return;
+    /* Preserve editor/project shader parity without allowing host paths to
+     * leak into an isolated Bundle Preview. */
+    jce_postfx_set_custom_asset_root(
+        jce_scene_renderer_get_postfx(s_sr.scene_renderer),
+        (!isolated && !paths.particle_asset_root.empty())
+            ? paths.particle_asset_root.c_str() : nullptr);
+    /* FullscreenEffect is a separate scene component, not PostFX/Custom.
+     * Route its shader overlay to this project's authored assets as well.
+     * Its existing setter invalidates cached programs on project switch;
+     * isolated Bundle Preview must never fall back to host project files. */
+    jce_scene_renderer_set_project_shader_dir(
+        s_sr.scene_renderer,
+        (!isolated && !paths.particle_asset_root.empty())
+            ? paths.particle_asset_root.c_str() : nullptr);
 
     /* Same composition the packager uses -- authored file for the Look Profile
      * and the grass gate, active quality level on top -- so what Play shows is
@@ -935,7 +949,7 @@ void jce_editor_scene_render_frame(uint32_t width, uint32_t height)
     /* REFLECTION PROBE CAPTURE, driven once before panel layout.
      * Yield even when that poll completed: this host frame's capture uses
      * this viewport's base id. Hidden/clipped Scene panels no longer own its
-     * progress; the admitted host pump retains focus/drawable restrictions.
+     * progress; the host pumps every drawable frame, including unfocused frames.
      *
      * The capture renders the scene from THIS viewport's base id,
      * because a full scene render claims 117 view ids and bgfx's 256 do not

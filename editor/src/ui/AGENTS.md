@@ -42,7 +42,8 @@ emits no cleanup work; actual owned teardown publishes the existing CPU trace
 scope and bounded ownership counters. Its complete-owner CPU controls are
 separate from native callback races, rendered output and GPU lifetime evidence.
 
-Startup Welcome resolves once from admitted content: an authoring project,
+An admitted positional document batch suppresses the automatic startup Welcome.
+Otherwise Welcome resolves once from content: an authoring project,
 a nonempty current scene path (including read-only Bundle preview), or an
 in-flight scene load. A launch environment string or an empty default scene
 pointer is not evidence of admitted content. With no content, preserve the
@@ -59,8 +60,8 @@ Keep both dock windows' Begin/End calls while an overlay is present. Their
 covered content does not render; only the overlay owner admits its content.
 Scene's covered path still services pending CPU results and closes interactions;
 do not cancel Scene's own live interaction through its empty dock shell.
-The probe maintenance pump remains before layout and retains its existing
-focus/drawable admission. No viewport optimization may replace its lifecycle.
+The probe maintenance pump runs before layout on every admitted positive
+drawable, including unfocused frames. No viewport optimization may replace its lifecycle.
 The existing layout-routes Native fixture consumes strict actual state, dock,
 frame-snapshot/overlay and Scene entry-prefix extracts with counted UI ports.
 Its old-covered guard is an ordinary failing control. These prove CPU routing
@@ -246,3 +247,12 @@ ImGui viewport IDs. Game or Scene maximization covers only the same host; a
 Console on another viewport still presents. Toolbar maximize/restore changes
 the next frame's owner and must not switch Console policy partway through the
 current frame. Timeline remains its independent existing shim.
+
+Deferred Game View focus requests belong to the visible content owner. While
+Game View is maximized, its retained empty dock must not consume the request;
+the existing maximized overlay consumes it once before Begin. A toolbar Play
+may enqueue the request after that frame's dock submission. Retain it until the
+next live owner admission without forcing focus on later frames or broadening
+keyboard ownership to sibling docks. Exact dock/overlay request extracts with
+real ImGui reproduce the former next-frame focus theft; these CPU controls
+remain distinct from native OS key delivery and rendered modal acceptance.

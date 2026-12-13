@@ -115,8 +115,12 @@ static inline void engine_host_lifecycle_event(JceEngineHostLifecycle *state,
         jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED); break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST); break;
+    case SDL_EVENT_WINDOW_HIDDEN:
     case SDL_EVENT_WINDOW_MINIMIZED:
         state->render_blocked = true;
+        state->drawable_reason |= JCE_ENGINE_DRAWABLE_MINIMIZED;
+        /* Notify even when the window was already unfocused. Visibility can
+         * stop app updates, and existing listeners recheck the window flags. */
         jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST); break;
     case SDL_EVENT_WINDOW_RESTORED:
     case SDL_EVENT_WINDOW_SHOWN: {

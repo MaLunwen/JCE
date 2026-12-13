@@ -432,7 +432,7 @@ void draw_toolbar(void)
                                          "Export clips")))
         export_clips_from_rig();
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", jce_editor_i18n_id(
+        ImGui::SetTooltip("%s", jce_editor_i18n_text(
             "animationEditor.button.exportClips.tip",
             "Write the focused rig's animation clips beside its skeleton as "
             ".animclip.json, where the runtime looks for a clip name the "

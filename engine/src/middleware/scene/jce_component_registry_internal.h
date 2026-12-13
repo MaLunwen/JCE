@@ -10,7 +10,7 @@
 #ifndef JCE_COMPONENT_REGISTRY_INTERNAL_H
 #define JCE_COMPONENT_REGISTRY_INTERNAL_H
 
-#include <jce/middleware/scene/jce_component_registry.h>
+#include "jce_component_presence_internal.h"
 
 typedef struct cJSON cJSON;
 

@@ -11,6 +11,16 @@ static inline double jce_video_timestamp_interval(double fps)
     return 1.0 / fps;
 }
 
+/* A queued PTS proves that a long hold is part of the timeline. With
+ * an empty queue, one nominal interval is the underrun allowance.
+ * At EOF the final picture can remain visible during the audio tail. */
+static inline bool jce_video_timestamp_covers(double displayed_pts, double deadline,
+    double interval, bool has_next, double next_pts, bool eof)
+{
+    return deadline <= displayed_pts + interval
+        || (has_next ? deadline < next_pts : eof);
+}
+
 /*
  * Normalize backend timestamps to a monotonic local playback clock.
  * Some files expose large/non-zero starts or repeated timestamps,

@@ -35,6 +35,7 @@
 #define JCE_BUNDLE_LOADER_H
 
 
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_defs.h>
 #include <jce/resource/jce_pak_loader.h>
 
@@ -153,6 +154,18 @@ JCE_API const char *jce_bundle_file_id        (const JceBundleFile *bf);
 JCE_API const char *jce_bundle_file_scene_path(const JceBundleFile *bf);
 JCE_API const char *jce_bundle_file_kind      (const JceBundleFile *bf);
 JCE_API JcePakArchive *jce_bundle_file_pak    (const JceBundleFile *bf);
+
+/* Copied identity from the actual validated package, never its catalog-local
+ * id, mount name or filename. capacity>=33 is required; VALID copies32+NUL,
+ * other statuses clear output. Invalid/oversized identity does not reject
+ * ordinary legacy loading. Caller retains package/catalog and serializes its
+ * mount lifecycle. Catalog lookup requires an already-mounted exact bundle id;
+ * unknown/unmounted input is INVALID and never triggers a load/discovery. */
+JCE_API JceProjectIdentityStatus JCE_CALL jce_bundle_file_project_identity(
+    const JceBundleFile *bundle, char *out, size_t capacity);
+JCE_API JceProjectIdentityStatus JCE_CALL jce_bundle_catalog_project_identity(
+    const JceBundleCatalog *catalog, const char *bundle_id,
+    char *out, size_t capacity);
 
 JCE_EXTERN_C_END
 

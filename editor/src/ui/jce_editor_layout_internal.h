@@ -36,6 +36,7 @@ typedef enum {
     PGA_OPEN_RECENT_SCENE,
     PGA_OPEN_RECENT_PROJECT,
     PGA_NEW_PROJECT,
+    PGA_EXTERNAL_FILES,
 } PendingGatedAction;
 
 typedef enum {

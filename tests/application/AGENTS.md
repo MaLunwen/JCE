@@ -1,5 +1,80 @@
 # Application CPU fixtures
 
+The launch policy fixture checks inline backend arguments, environment
+tokens, GL request starting versions and the end of options. The F3
+fixture keeps the feature level separate from the FPS row.
+
+## Renderer launch policy
+
+`test_jce_renderer_backend_policy.c` covers the shared C99 launch decisions,
+case-insensitive tokens, host Auto, per-run overrides, cached Auto fallback
+window flags and persistence eligibility. Native GPU startup, live backend
+availability and INI I/O need separate runtime verification.
+
+## Engine F3 overlay geometry
+
+`perf_overlay_controls.cmake` exercises the complete private
+`jce_engine_perf_overlay.h` through typed renderer, font, clock, window and
+sensor boundaries. Assertions inspect the owner's submitted backgrounds,
+text and graph geometry over small, high-resolution and dense viewports.
+The ordinary oversized-policy and fixed-cap controls must compile and fail the
+same proportional geometry assertions. The Web adapter receives the same C
+scale policy after measuring CSS bounds; its browser-boundary checks remain
+distinct from native GPU/pixel acceptance and physical font readability.
+`perf_overlay/CMakeLists.txt` is a dependency-free focused entry that includes
+the same controls; it does not configure the global test registry or run Conan.
+`perf_overlay/run_checks.py` owns this focused invocation and uses the existing
+build driver's compiler environment. Its output belongs under
+`build/validation/f3-overlay`. Use the existing `editor --iterate` build path
+for product integration; focused validation is not a full repository gate.
+The optional Rml document HUD is not a substitute for this engine F3 path.
+
+`entry_factory` separates real Engine sized-copy behavior, complete SDL/JNI host
+registration controls, and explicit entry-symbol link refusals. JCE_MAIN emits
+only the fixed v1 registration entry. Legacy/manual factory objects need rebuild;
+the exported sized setter retains its real short-prefix contract. Do not report
+intentional unresolved-entry links as ordinary runtime assertion negatives.
+
+`runtime_store_hosts/controls.cmake` is the sole canonical/focused host lifecycle
+recipe. C99 executes the complete opt-in stock Store owner; C++20 executes the
+actual extracted Editor Stop functions with the existing snapshot transaction.
+Typed identity/stats/Runtime/stream/renderer/Store boundaries constrain ownership,
+final submissions before DRAIN, timeout/uncertain cleanup retention, automatic
+closing advancement and reentry. Seven compiled ordinary omission variants must
+fail assertions. Source wiring checks cover all descriptor paths and the existing
+Editor update's closing-only band, with preserved before-source failure. These
+controls do not certify a complete Editor TU, real VM/file IO, refreshed SDK,
+SDL provider retirement, rendered entries or CK Session persistence.
+
+`runtime_store/controls.cmake` registers actual Runtime/Lua/HostStore integration
+with current Runtime, bridges, Lua/generated bindings, Core text and native
+Platform owners before SDK dependencies. Transparent real-function observers
+check startup/retirement order; stats callbacks are an explicit independent
+service. Keep bounded native IO, constructor failure controls and ordinary
+omitted-bind/early-unbind variants. Neither an old SDK VM nor transport ports
+qualify new Lua wiring. No Engine window, GPU or project gameplay participates.
+Fixture namespace cleanup additionally requires pre-open authoritative ABSENT,
+exclusive matching sibling claim and the exact absolute child containment guard.
+PRESENT/UNKNOWN control artifacts are preserved without inferred ownership;
+an ordinary omitted-absence variant constrains this test cleanup policy.
+
+The complete existing Engine async-retirement fixture also observes one JSON
+parser acquisition through real init, failure rollback, deferred constructor
+cleanup, application/subsystem callbacks and final real trace export. Actual
+Core lease APIs execute in the focused native entry. Missing acquire/release
+and premature-release source variants must compile then ordinary-fail; orphan
+retentions are explicitly reclaimed after observing a negative so no leak is
+used as the oracle. SDL dummy/headless mode creates no renderer/GPU window.
+
+
+
+The complete Rml scene-overlay header controls also compile host-root creation
+in C99 and C++20. They retain the original logical ui/hud.rml and markup bytes,
+separate the renderer PAK, refuse NULL/empty roots before creation and roll back
+a refused document. Omitted host-source/refusal controls must compile and fail
+ordinary assertions. Typed UI ports are not native Rml, PNG or pixel evidence;
+the existing real-Rml Noop fixture validates resource consumption separately.
+
 Stock FrameLog `natural` removes only FrameLog's draw-capture override. Empty
 FrameLog paths never force draw; default/invalid selectors retain prior capture
 behavior, and explicit game screenshots keep precedence. The actual stock draw
@@ -502,6 +577,17 @@ semantics, not native ECS/RmlUi timing, installed-SDK compatibility or FPS. The
 complete-header per_binding variant must compile and exit normally with failed
 unchanged scan-budget assertions. Preserve that direct receipt in addition to
 CTest WILL_FAIL. Regenerate private include ports only under the build cache.
+Absent legacy help/page targets must preserve declarative key mailboxes without
+creating invisible modal/input ownership. Existing legacy targets retain their
+hotkey toggles and Escape dismissal; the unchanged old header must fail those
+missing-target assertions normally in both C99 and C++20.
+The same complete-header controls exercise legacy PAK and explicit borrowed-FS
+open through one binding parser, preserving admitted markup and ui/hud.rml as
+logical source URL. Missing FS/invalid policy, invalid bindings and document-load
+refusal retain cleanup rules. old_memory_url, missing_fs_source and
+missing_fs_refusal must compile and fail ordinary source assertions. The typed
+UI ports verify call arguments and ownership, not native RmlUi dependency
+resolution, image/font decoding or graphics.
 
 The existing test_jce_runtime_script_cost target also selects an exact authored
 script path through the same native C runtime environment consumed by the
@@ -513,3 +599,13 @@ Application CMake registration is unchanged. Separate complete-owner/actual-loop
 CPU ports exercise selector refusal, skipped updates, multiple runtime calls,
 zero durations and ordinary missing-wire/misclassification/gating failures; they
 are not execution of the native Lua/Engine test or a graphical acceptance run.
+
+## Non-activating runtime windows
+
+`test_jce_runtime_host_policy.c` drives the actual lifecycle registry with
+controlled window visibility and counted audio/FPS ports. A non-focusable
+native host with background simulation off requires positive visibility even
+when startup focus is stale. Repeated hiding, nested manual and OS pauses,
+the one discarded resume interval and ordinary focusable hosts are covered.
+The missing creation flag and stale focus mutations must each fail. These
+fixtures cover simulation admission, not physical presentation or OS focus.

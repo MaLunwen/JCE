@@ -161,10 +161,10 @@ static void draw_render_targets(void)
         /* Naming the reason, because an empty section and "the renderer has
          * not drawn a frame with any of these enabled" are the same picture
          * and two different facts. */
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "frameDebugger.targets.none",
             "No intermediate target holds real pixels this frame."));
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "frameDebugger.targets.noneHint",
             "Entries appear as features turn on: the depth pre-pass with "
             "SSAO or SSR, a shadow map with a shadow-casting light, velocity "
@@ -223,12 +223,12 @@ static void draw_render_targets(void)
 
     if (info.width && info.height)
         ImGui::TextDisabled("%s: %u x %u",
-            jce_editor_i18n_id("frameDebugger.targets.size", "Size"),
+            jce_editor_i18n_text("frameDebugger.targets.size", "Size"),
             (unsigned)info.width, (unsigned)info.height);
     else
         ImGui::TextDisabled("%s: %s",
-            jce_editor_i18n_id("frameDebugger.targets.size", "Size"),
-            jce_editor_i18n_id("frameDebugger.targets.unknownSize",
+            jce_editor_i18n_text("frameDebugger.targets.size", "Size"),
+            jce_editor_i18n_text("frameDebugger.targets.unknownSize",
                                "not recorded by the renderer"));
 
     /* The note is not decoration.  Most of these are not pictures of a

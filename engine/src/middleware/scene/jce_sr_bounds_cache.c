@@ -42,12 +42,11 @@ SrWorldCacheEntry *sr_wcache_find(JceSceneRenderer *sr, JceEntity entity,
     return NULL;
 }
 
-/* Grow + rehash the table to `new_cap` (power of two).  Drops untouched-style
-   bookkeeping; pure capacity grow.  No-op on OOM (caller then skips caching). */
-static bool sr_wcache_grow(JceSceneRenderer *sr, uint32_t need)
+/* Double the power-of-two table. Allocation failure leaves existing entries valid. */
+static bool sr_wcache_grow(JceSceneRenderer *sr)
 {
-    uint32_t new_cap = sr->wcache_cap ? sr->wcache_cap : 1024;
-    while (new_cap < need * 2u) new_cap *= 2u;   /* keep load factor < 0.5 */
+    if (sr->wcache_cap > UINT32_MAX / 2u) return false;
+    const uint32_t new_cap = sr->wcache_cap ? sr->wcache_cap * 2u : 1024u;
     SrWorldCacheEntry *ns =
         (SrWorldCacheEntry *)JCE_CALLOC(new_cap, sizeof(SrWorldCacheEntry));
     if (!ns) return false;
@@ -74,13 +73,19 @@ void sr_wcache_store(JceSceneRenderer *sr, JceEntity entity,
                             uint64_t xform_gen)
 {
     if (entity == 0) return;
-    if (sr->wcache_cap == 0 || (sr->wcache_count + 1) * 2u >= sr->wcache_cap) {
-        if (!sr_wcache_grow(sr, sr->wcache_count + 1)) return;
-    }
+    if (!sr->wcache_cap && !sr_wcache_grow(sr)) return;
+    const uint32_t hash = sr_bounds_cache_hash(entity);
     uint32_t mask = sr->wcache_cap - 1;
-    uint32_t h = sr_bounds_cache_hash(entity) & mask;
+    uint32_t h = hash & mask;
     while (sr->wcache[h].used && sr->wcache[h].entity != entity)
         h = (h + 1) & mask;
+    /* A refresh must never allocate. Only a new key can exceed half load. */
+    if (!sr->wcache[h].used && sr->wcache_count >= sr->wcache_cap / 2u) {
+        if (!sr_wcache_grow(sr)) return;
+        mask = sr->wcache_cap - 1;
+        h = hash & mask;
+        while (sr->wcache[h].used) h = (h + 1) & mask;
+    }
     SrWorldCacheEntry *en = &sr->wcache[h];
     if (!en->used) {
         en->used = true; en->entity = entity; sr->wcache_count++;
@@ -168,10 +173,10 @@ struct SrFocusAabbEntry *sr_focus_aabb_find(JceSceneRenderer *sr,
     return NULL;
 }
 
-static bool sr_focus_aabb_grow(JceSceneRenderer *sr, uint32_t need)
+static bool sr_focus_aabb_grow(JceSceneRenderer *sr)
 {
-    uint32_t new_cap = sr->focus_aabb_cap ? sr->focus_aabb_cap : 1024;
-    while (new_cap < need * 2u) new_cap *= 2u;   /* load factor < 0.5 */
+    if (sr->focus_aabb_cap > UINT32_MAX / 2u) return false;
+    const uint32_t new_cap = sr->focus_aabb_cap ? sr->focus_aabb_cap * 2u : 1024u;
     struct SrFocusAabbEntry *ns = (struct SrFocusAabbEntry *)
         JCE_CALLOC(new_cap, sizeof(struct SrFocusAabbEntry));
     if (!ns) return false;
@@ -196,14 +201,19 @@ void sr_focus_aabb_store(JceSceneRenderer *sr, JceEntity entity,
                                jce_vec3 wmin, jce_vec3 wmax)
 {
     if (entity == 0) return;
-    if (sr->focus_aabb_cap == 0 ||
-        (sr->focus_aabb_count + 1) * 2u >= sr->focus_aabb_cap) {
-        if (!sr_focus_aabb_grow(sr, sr->focus_aabb_count + 1)) return;
-    }
+    if (!sr->focus_aabb_cap && !sr_focus_aabb_grow(sr)) return;
+    const uint32_t hash = sr_bounds_cache_hash(entity);
     uint32_t mask = sr->focus_aabb_cap - 1;
-    uint32_t h = sr_bounds_cache_hash(entity) & mask;
+    uint32_t h = hash & mask;
     while (sr->focus_aabb[h].used && sr->focus_aabb[h].entity != entity)
         h = (h + 1) & mask;
+    /* A refresh must never allocate. Only a new key can exceed half load. */
+    if (!sr->focus_aabb[h].used && sr->focus_aabb_count >= sr->focus_aabb_cap / 2u) {
+        if (!sr_focus_aabb_grow(sr)) return;
+        mask = sr->focus_aabb_cap - 1;
+        h = hash & mask;
+        while (sr->focus_aabb[h].used) h = (h + 1) & mask;
+    }
     struct SrFocusAabbEntry *en = &sr->focus_aabb[h];
     if (!en->used) { en->used = true; en->entity = entity; sr->focus_aabb_count++; }
     en->wmin = wmin; en->wmax = wmax;

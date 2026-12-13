@@ -13,6 +13,7 @@
  */
 
 #include <jce/os/platform/jce_host_paths.h>
+#include <jce/os/core/jce_path.h>
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_stdinc.h>
@@ -29,6 +30,38 @@
 /* ------------------------------------------------------------------ */
 /* User folders                                                        */
 /* ------------------------------------------------------------------ */
+
+static bool app_data_component_valid(const char *name)
+{
+    if (!name || !name[0] || name[0] == ' ') return false;
+    const char *p = name;
+    for (; *p; ++p) {
+        const unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == ' ')) return false;
+    }
+    return p[-1] != ' ';
+}
+
+bool JCE_CALL jce_host_get_app_data_folder(
+    const char *org, const char *app, char *out, size_t capacity)
+{
+    if (!out || !capacity) return false;
+    out[0] = '\0';
+    if (!app_data_component_valid(org) || !app_data_component_valid(app)) return false;
+#if defined(__unix__) && !defined(__APPLE__) && !defined(__ANDROID__)
+    /* The selected SDL Unix backend directly indexes and creates from this
+     * effective environment root. Refuse empty/relative before entering SDL. */
+    const char *root = SDL_getenv("XDG_DATA_HOME");
+    if (!root) root = SDL_getenv("HOME");
+    if (!root || root[0] != '/') return false;
+#endif
+    char *path = SDL_GetPrefPath(org, app);
+    if (!path) return false;
+    const bool ok = jce_path_normalize_host_absolute(out, capacity, path);
+    SDL_free(path);
+    return ok;
+}
 
 bool jce_host_get_user_folder(JceUserFolder kind, char *dst, size_t cap)
 {

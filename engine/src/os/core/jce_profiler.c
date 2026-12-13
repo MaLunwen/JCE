@@ -76,22 +76,25 @@ JceProfileZone jce_profile_zone_begin(const char *name, uint32_t color,
                                       const char *function)
 {
     JceProfileZone out = { 0u, 0 };
-    uint64_t srcloc;
-    TracyCZoneCtx ctx;
-
-    srcloc = ___tracy_alloc_srcloc_name(
-        line,
-        file ? file : "",
-        jce_profile_strlen(file),
-        function ? function : "",
-        jce_profile_strlen(function),
-        name ? name : "",
-        jce_profile_strlen(name),
-        color);
-
-    ctx = ___tracy_emit_zone_begin_alloc_callstack(srcloc, TRACY_CALLSTACK, 1);
-    out.id = ctx.id;
-    out.active = ctx.active;
+    /* On-demand Tracy discards dynamic source locations immediately while
+     * disconnected. Keep the independent trace ring active in that case. */
+#ifdef TRACY_ON_DEMAND
+    if (TracyCIsConnected)
+#endif
+    {
+        uint64_t srcloc = ___tracy_alloc_srcloc_name(
+            line,
+            file ? file : "", jce_profile_strlen(file),
+            function ? function : "", jce_profile_strlen(function),
+            name ? name : "", jce_profile_strlen(name),
+            color);
+        TracyCZoneCtx ctx = ___tracy_emit_zone_begin_alloc_callstack(
+            srcloc, TRACY_CALLSTACK, 1);
+        if (ctx.active) {
+            out.id = ctx.id;
+            out.active = ctx.active;
+        }
+    }
 
     if (jce_trace_enabled()) {
         /* Anonymous zones carry no name; fall back to the function so the
@@ -130,9 +133,11 @@ void jce_profile_zone_end(JceProfileZone zone)
         }
     }
 
-    ctx.id = zone.id;
-    ctx.active = zone.active;
-    ___tracy_emit_zone_end(ctx);
+    if (zone.active) {
+        ctx.id = zone.id;
+        ctx.active = zone.active;
+        ___tracy_emit_zone_end(ctx);
+    }
 }
 
 void jce_profile_frame_mark(const char *name)

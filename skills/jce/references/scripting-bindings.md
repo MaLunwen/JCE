@@ -35,3 +35,10 @@ that also risks overwriting independently owned fields. Custom ScriptHost
 callbacks must follow their own documented patch semantics. Test actual VM
 behavior against the original input/math with missing components and external
 field changes; counted host ports do not certify the native merger or FPS.
+
+Animation parameter calls consume the same public
+[animation state-machine contract](../../../contracts/animation-state-machine.md)
+as native code. Follow its wire/type/operator mappings, AND conditions,
+declaration-order priority and latched triggers. Exit gates use speed-scaled
+seconds; active blends cannot be preempted. Do not assume AnyState or normalized
+clip-end behavior.

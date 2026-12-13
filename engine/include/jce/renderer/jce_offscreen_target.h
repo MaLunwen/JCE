@@ -65,6 +65,16 @@ JCE_API bool jce_offscreen_target_prepare_keep(JceOffscreenTarget *bridge,
                                       bool keep_depth,
                                       const char *view_name);
 
+/* prepare_keep() with an optional scene-linear RGBA clear on an HDR target.
+ * The four finite components are copied during the call. A NULL or invalid
+ * color, an RGBA8 target or an unavailable float clear slot uses fallback_rgba.
+ * Keep flags and the first-frame clear follow prepare_keep(). */
+JCE_API bool jce_offscreen_target_prepare_keep_linear(
+    JceOffscreenTarget *bridge, uint32_t width, uint32_t height,
+    const float *view16, const float *proj16, uint32_t fallback_rgba,
+    const float clear_linear_rgba[4], bool keep_color, bool keep_depth,
+    const char *view_name);
+
 /* True while the target still owes itself the full clear described above --
  * i.e. it was created or resized and has not been prepared since.  Exposed so
  * a measurement can tell "the keep was overridden because the target is new"

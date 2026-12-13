@@ -55,9 +55,8 @@ VM and its own JceScriptApi — one process run per mode.
              policy is actually tested: Lua's `""` for a missing string, its
              zero-filled out arrays, the manifest's absent_value for `tr` and
              music_request_transition
-  norelease  ok, except json_free is NULL.  NOT compared for equality: it is
-             the one place the C ABI and Lua genuinely disagree, and it is
-             pinned rather than hidden -- see check_norelease_divergence.
+  norelease  ok, except both json_free and save_text_free are NULL. Both surfaces must refuse the
+             producer and leave no live strings; see check_norelease_refusal.
 """
 
 from __future__ import annotations
@@ -433,50 +432,17 @@ def diff(lua: str, py: str, mode: str) -> list[str]:
     return out
 
 
-def check_norelease_divergence(lua: str, py: str) -> list[str]:
-    """The ONE place the C ABI and Lua genuinely disagree, asserted rather than
-    excused.
-
-    With the producer present and json_free NULL, the two surfaces cannot
-    agree, and neither of them is this backend's code:
-
-      Lua      jce_script_bindings.gen.c calls the producer, pushes the string
-               and skips the free -- so the script gets a value and the host
-               LEAKS it (live = 2 after both entries).
-      C ABI    jce_script_api.gen.c refuses: `if (!api || !api->host.<member>
-               || !api->host.<release>) return -1;`.  Nothing is produced and
-               nothing leaks, and the Python binding sees None.
-
-    Pinning it here means the divergence is a recorded decision of the C ABI
-    rather than something a future reader discovers as a Python bug.  If either
-    side changes, this goes red and names which one moved."""
+def check_norelease_refusal(lua: str, py: str) -> list[str]:
+    """No owned-string producer may run without its matching releaser."""
     problems: list[str] = []
-    if "CALL comp_get_json" not in lua:
-        problems.append(
-            "norelease: the Lua side did NOT call comp_get_json — its binding "
-            "guards only the producer, so it is expected to call it and leak")
-    if "CALL comp_get_json" in py:
-        problems.append(
-            "norelease: the Python side DID call comp_get_json — the C ABI "
-            "forwarder is supposed to refuse when the release member is NULL, "
-            "which is the only reason nothing leaks on this path")
-    if "RESULT nil" in lua:
-        problems.append(
-            "norelease: the Lua side answered nil — its binding guards the "
-            "producer alone, so with the producer present it is expected to "
-            "answer the STRING and leak it")
-    if "RESULT nil" not in py:
-        problems.append(
-            "norelease: the Python side did not answer None — the C ABI "
-            "forwarder returns -1 when the release member is NULL")
-    if not re.search(r"^LIVE 2$", lua, re.M):
-        problems.append(
-            f"norelease: expected the Lua side to leave 2 strings live "
-            f"(comp_get and render_get, both leaked); stream ends "
-            f"{lua.strip().splitlines()[-1:]}")
-    if not re.search(r"^LIVE 0$", py, re.M):
-        problems.append(
-            "norelease: expected the Python side to leave 0 strings live")
+    for side, text in (("Lua", lua), ("Python", py)):
+        for member in ("comp_get_json", "render_get_json", "save_read", "save_write", "save_poll"):
+            if f"CALL {member}" in text:
+                problems.append(f"norelease: {side} called {member}")
+        if len(re.findall(r"^RESULT nil$", text, re.M)) != 5:
+            problems.append(f"norelease: {side} did not answer nil/None for all five owned-string entries")
+        if not re.search(r"^LIVE 0$", text, re.M):
+            problems.append(f"norelease: {side} retained an owned string")
     return problems
 
 
@@ -732,22 +698,17 @@ def main() -> int:
                     f"  mode {mode}: the {side} side recorded {n} CASE lines, "
                     f"expected {len(mine)} — a run that tested nothing must "
                     f"fail, not compare two empty streams")
-        if mode != "norelease":
-            # LIVE compared between the two sides is NOT enough, and that is a
-            # measured gap rather than a precaution: a mutation that stopped
-            # the mock accounting for releases moves BOTH sides to the same
-            # wrong number and the diff stays green.  The absolute zero is what
-            # makes "the release happened" an assertion instead of a
-            # coincidence.
-            for side, text in (("lua", lua), ("python", py)):
-                if not re.search(r"^LIVE 0$", text, re.M):
-                    tail = text.strip().split("\n")[-1:]
-                    problems.append(
-                        f"  mode {mode}: the {side} side ended with {tail} — "
-                        f"every owned string this mode produced must have been "
-                        f"released, and LIVE says how many were not")
+        # Compare absolute zero as well as the two streams, including refusal.
+        # Matching leaks on both sides are still failures.
+        for side, text in (("lua", lua), ("python", py)):
+            if not re.search(r"^LIVE 0$", text, re.M):
+                tail = text.strip().split("\n")[-1:]
+                problems.append(
+                    f"  mode {mode}: the {side} side ended with {tail} — "
+                    f"every owned string this mode produced must have been "
+                    f"released, and LIVE says how many were not")
         if mode == "norelease":
-            problems += ["  " + p for p in check_norelease_divergence(lua, py)]
+            problems += ["  " + p for p in check_norelease_refusal(lua, py)]
         else:
             d = diff(lua, py, mode)
             problems += d
@@ -773,8 +734,7 @@ def main() -> int:
           f"{len(entries)}/{len(api_json['expose'])} entries in "
           f"{len(MODES)} host modes; {compared} streams byte-identical "
           f"between the Lua VM and the ctypes binding, "
-          f"{len(jce_script.ENTRY_NAMES)} Python names against 79 live Lua "
-          f"table keys")
+          f"{len(jce_script.ENTRY_NAMES)} Python names verified against the live Lua table")
     return 0
 
 

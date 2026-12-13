@@ -1,9 +1,32 @@
 cmake_minimum_required(VERSION 3.20)
 include(render_pipeline_publish_controls.cmake)
 include(graphics_api_admission_controls.cmake)
+
+# Test all four WGL admission floors with controlled GL queries and no driver.
+if(WIN32)
+    foreach(_floor IN ITEMS 31 43 46 21)
+        set(_target "test_jce_gl_ladder_${_floor}")
+        jce_add_unit_test(${_target} SOURCES test_jce_gl_ladder.c
+            INCLUDES "${CMAKE_SOURCE_DIR}/engine/src"
+                "$<TARGET_PROPERTY:bgfx::bgfx,INTERFACE_INCLUDE_DIRECTORIES>"
+                "$<TARGET_PROPERTY:sdl::sdl,INTERFACE_INCLUDE_DIRECTORIES>")
+        target_compile_definitions(${_target} PRIVATE JCE_TEST_GL_FLOOR=${_floor})
+        if(MSVC)
+            target_compile_options(${_target} PRIVATE /Zc:preprocessor)
+        endif()
+    endforeach()
+endif()
 include(render_pipeline_persistence_controls.cmake)
 include(postfx_taa_ownership_controls.cmake)
 include(model_colour_submit_controls.cmake)
+include(water_normal_detail_controls.cmake)
+include(gltf_sampler_address_controls.cmake)
+
+# Real glTF CPU decode. No renderer context or GPU result is required.
+jce_add_unit_test(test_jce_gltf_vertex_channels
+    SOURCES test_jce_gltf_vertex_channels.c
+    LINK jce_core jce_animation jce_renderer jce_resource)
+target_include_directories(test_jce_gltf_vertex_channels PRIVATE "${CMAKE_SOURCE_DIR}/engine/src")
 
 # ----------------------------------------------------------------------- #
 #  L3 renderer-layer unit tests.                                          #
@@ -225,6 +248,11 @@ jce_add_unit_test(test_jce_local_shadow
 jce_add_unit_test(test_jce_csm_caster_coverage
     SOURCES test_jce_csm_caster_coverage.c
     LINK    jce_core jce_renderer)
+
+jce_add_unit_test(test_jce_csm_ortho
+    SOURCES test_jce_csm_ortho.c
+    LINK    jce_core jce_renderer
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src")
 
 # A shadow bias has to mean a distance.  This one used to mean a fraction of
 # whatever depth range the cascade fit produced -- 89 mm in cascade 0 and
@@ -484,6 +512,8 @@ jce_add_unit_test(test_jce_cloud_shadow
 target_include_directories(test_jce_cloud_shadow PRIVATE
     "${CMAKE_SOURCE_DIR}/engine/src/renderer"
     "${CMAKE_SOURCE_DIR}/engine/src")
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cloud_shape_rejection_controls.cmake")
 
 # Sky stylisation grade.  Design acceptance criterion 7: provably a no-op at
 # identity parameters -- a drifting "disabled" grade is a global colour shift
@@ -969,7 +999,7 @@ target_include_directories(test_jce_render_pipeline_request_quality PRIVATE
     "${CMAKE_SOURCE_DIR}/engine/src")
 set_tests_properties(test_jce_render_pipeline_request_quality PROPERTIES
     ENVIRONMENT "${JCE_TEST_ENVIRONMENT};JCE_RP_FORCE=")
-foreach(_request_force_case IN ITEMS off on numeric)
+foreach(_request_force_case IN ITEMS off on numeric shadow shadow-invalid)
     set(_request_force_test "test_jce_render_pipeline_request_quality_force_${_request_force_case}")
     add_test(NAME ${_request_force_test}
         COMMAND test_jce_render_pipeline_request_quality "force-${_request_force_case}")
@@ -977,8 +1007,12 @@ foreach(_request_force_case IN ITEMS off on numeric)
         set(_request_force_value "stylized_look=0")
     elseif(_request_force_case STREQUAL "on")
         set(_request_force_value "stylized_look=1")
-    else()
+    elseif(_request_force_case STREQUAL "numeric")
         set(_request_force_value "render_scale=0.75")
+    elseif(_request_force_case STREQUAL "shadow")
+        set(_request_force_value "shadow_resolution=4096,csm_cascade_count=3,shadow_filter_quality=0")
+    else()
+        set(_request_force_value "shadow_resolution=nan,csm_cascade_count=-1,shadow_filter_quality=256")
     endif()
     set_tests_properties(${_request_force_test} PROPERTIES
         TIMEOUT 60
@@ -1077,6 +1111,16 @@ target_include_directories(test_jce_mesh_create_lifecycle PRIVATE "${CMAKE_SOURC
 target_link_libraries(test_jce_mesh_create_lifecycle PRIVATE bgfx::bgfx)
 if(MSVC)
     target_compile_options(test_jce_mesh_create_lifecycle PRIVATE /Zc:preprocessor)
+endif()
+
+# HEIC pixel requirements track the effective distribution policy.
+jce_add_unit_test(test_jce_image_heic
+    KIND integration
+    SOURCES test_jce_image_heic.c
+    LINK jce_core jce_platform jce_renderer
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src")
+if(JCE_PATENTED_CODECS_ENABLED)
+    target_compile_definitions(test_jce_image_heic PRIVATE JCE_ENABLE_PATENTED_CODECS=1)
 endif()
 
 # Actual SDL_image bytes/pixels and Bundle -> JCEA cooked decode, no GPU.
@@ -1309,14 +1353,14 @@ set(_web_api_renderer_path "${CMAKE_SOURCE_DIR}/engine/src/renderer/jce_renderer
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_web_api_owner_path}" "${_web_api_renderer_path}")
 file(READ "${_web_api_owner_path}" _web_api_owner)
 file(READ "${_web_api_renderer_path}" _web_api_renderer)
-string(FIND "${_web_api_renderer}" "    /* Post-init Web API admission uses that exact active context. */" _web_api_tail_start)
+string(FIND "${_web_api_renderer}" "    const bgfx_renderer_type_t active_type = bgfx_get_renderer_type();" _web_api_tail_start)
 string(FIND "${_web_api_renderer}" "\n}\n\n/* Platform-preferred bgfx fallback chain." _web_api_tail_end)
 if(_web_api_tail_start LESS 0 OR _web_api_tail_end LESS _web_api_tail_start)
     message(FATAL_ERROR "Web API requires its exact actual renderer post-init tail")
 endif()
 math(EXPR _web_api_tail_length "${_web_api_tail_end} - ${_web_api_tail_start}")
 string(SUBSTRING "${_web_api_renderer}" ${_web_api_tail_start} ${_web_api_tail_length} _web_api_tail)
-foreach(_web_api_variant IN ITEMS current old_namespace missing_publish old_epoch_carry missing_init_wire)
+foreach(_web_api_variant IN ITEMS current old_namespace missing_publish old_epoch_carry missing_init_wire requested_backend)
     set(_web_api_header "${_web_api_owner}")
     set(_web_api_body "${_web_api_tail}")
     set(_web_api_kind unit)
@@ -1332,11 +1376,14 @@ foreach(_web_api_variant IN ITEMS current old_namespace missing_publish old_epoc
         elseif(_web_api_variant STREQUAL "old_epoch_carry")
             set(_web_api_needle "        observation.epoch_begin == state->epoch && observation.epoch_end == state->epoch)")
             set(_web_api_replacement "        observation.context_id != 0)")
+        elseif(_web_api_variant STREQUAL "requested_backend")
+            set(_web_api_needle "const bgfx_renderer_type_t active_type = bgfx_get_renderer_type();")
+            set(_web_api_replacement "const bgfx_renderer_type_t active_type = type;")
         else()
-            set(_web_api_needle "    const bool web_api_ok = from_bgfx_type(type) != JCE_BACKEND_OPENGLES ||\n        jce_renderer_caps_api_admit_web_context();")
+            set(_web_api_needle "    const bool web_api_ok = backend_refusal ||\n        active_type != BGFX_RENDERER_TYPE_OPENGLES ||\n        jce_renderer_caps_api_admit_web_context();")
             set(_web_api_replacement "    const bool web_api_ok = true;")
         endif()
-        if(_web_api_variant STREQUAL "missing_init_wire")
+        if(_web_api_variant STREQUAL "missing_init_wire" OR _web_api_variant STREQUAL "requested_backend")
             set(_web_api_before "${_web_api_body}")
         else()
             set(_web_api_before "${_web_api_header}")
@@ -1347,7 +1394,7 @@ foreach(_web_api_variant IN ITEMS current old_namespace missing_publish old_epoc
             message(FATAL_ERROR "Web API ${_web_api_variant} requires one exact owner wire")
         endif()
         string(REPLACE "${_web_api_needle}" "${_web_api_replacement}" _web_api_after "${_web_api_before}")
-        if(_web_api_variant STREQUAL "missing_init_wire")
+        if(_web_api_variant STREQUAL "missing_init_wire" OR _web_api_variant STREQUAL "requested_backend")
             set(_web_api_body "${_web_api_after}")
         else()
             set(_web_api_header "${_web_api_after}")
@@ -1729,3 +1776,23 @@ include("${CMAKE_CURRENT_LIST_DIR}/gpu_profile_admission_controls.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/postfx_agx_controls.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/csm_dynamic_filter_controls.cmake")
+
+jce_add_cxx_test(test_jce_webgpu_bind_group_cache
+    SOURCES test_jce_webgpu_bind_group_cache.cpp
+    INCLUDES "${CMAKE_SOURCE_DIR}/tools/build/webgpu")
+
+jce_add_cxx_test(test_jce_webgl_bindings
+    SOURCES test_jce_webgl_bindings.cpp
+    INCLUDES "${CMAKE_SOURCE_DIR}/tools/build/webgpu")
+
+jce_add_cxx_test(test_jce_webgpu_pacing
+    SOURCES test_jce_webgpu_pacing.cpp
+    INCLUDES "${CMAKE_SOURCE_DIR}/tools/build/webgpu")
+
+jce_add_cxx_test(test_jce_webgpu_opaque
+    SOURCES test_jce_webgpu_opaque.cpp
+    INCLUDES "${CMAKE_SOURCE_DIR}/tools/build/webgpu")
+
+jce_add_cxx_test(test_jce_webgpu_shade_batch
+    SOURCES test_jce_webgpu_shade_batch.cpp
+    INCLUDES "${CMAKE_SOURCE_DIR}/tools/build/webgpu")

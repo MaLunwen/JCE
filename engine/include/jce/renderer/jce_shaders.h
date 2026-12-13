@@ -54,6 +54,20 @@ JceShaderHandle shader_load_program_overlay_named(
     const char *dev_dir, const JcePakArchive *pak,
     const char *vs_base, const char *fs_base);
 
+/* Startup programs known to be needed together. Stage names use the same
+ * backend-suffixed PAK keys and embedded fallback as the individual loaders.
+ * On the renderer API thread, acquire all the group's stages before linking.
+ * Each result is an independent owned handle, or invalid on that pair's
+ * failure. Release prior results before reusing the array. */
+typedef struct JceShaderProgramRequest {
+    const char *vs_base;
+    const char *fs_base;
+    JceShaderHandle program;
+} JceShaderProgramRequest;
+
+JCE_API void jce_shaders_acquire_group(const JcePakArchive *pak,
+    JceShaderProgramRequest *requests, uint16_t count);
+
 /* Destroy a program created by the loaders above.  No-op on an invalid
  * handle.  Non-renderer layers that own program lifetimes (the resource
  * shader cache) must release through this instead of unwrapping the
@@ -65,6 +79,13 @@ JCE_API void jce_shader_program_destroy(JceShaderHandle prog);
  * backend, or NULL when the backend ships no compiled variants.  Single
  * source of truth for anyone that has to name a .bin on disk. */
 JCE_API const char *jce_shaders_backend_suffix(void);
+/* Optional authoring-mode compiled shader lookup. A user-project source-assets
+ * directory (not a release PAK) is preferred for shaders/vs_*, fs_*, cs_* .bin
+ * stages; the standard PAK/embedded fallback remains when the stage is absent.
+ * Borrowed path is copied; set NULL on Play exit. Set/read only on the render
+ * submission thread between sessions, never from concurrent loading threads.
+ * This does NOT compile .sc source into backend binaries. */
+JCE_API void jce_shaders_set_authoring_asset_root(const char *source_assets_root);
 
 /* Stock shader set (color + textured + mesh + PBR). Web prepares expensive
  * families for first actual renderer submission. Handles remain opaque;

@@ -84,7 +84,7 @@ JCE_EXTERN_C_BEGIN
  * project-level `bundle_roots.json`). */
 #define JCE_BUNDLE_DEPS_CONTRACT_NAME       "jce.bundle.dependencies"
 #define JCE_BUNDLE_DEPS_CONTRACT_MAJOR      1u
-#define JCE_BUNDLE_DEPS_CONTRACT_MINOR      0u
+#define JCE_BUNDLE_DEPS_CONTRACT_MINOR      1u
 
 /* Container-independent cooked graph snapshot consumed by Bundle/Dist. */
 #define JCE_BUNDLE_GRAPH_CONTRACT_NAME       "jce.bundle.graph"

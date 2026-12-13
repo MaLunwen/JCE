@@ -32,6 +32,10 @@ Local scratch documents and private extensions are not required by a clone.
   helpers. scripts/jce.py forwards to tools/build/jce.py without a second recipe.
   Users invoke these scripts; dependency/compiler command construction belongs
   to the shared implementation, not hand-written per-machine commands.
+- Reuse matching build trees, installed SDKs, and compiled shader/asset caches.
+  Rebuild only affected targets and relink existing objects when possible.
+  Avoid clean builds, repeated asset packing, and extra large artifact copies
+  unless the corresponding inputs changed or the existing cache is invalid.
 - examples/<project>/: single-file Bundle catalogs, source/terms and provenance.
   Caged Kingdom retains its game-project source. Consumer regression projects,
   dedicated fixtures and their tools belong under tests/consumers/<project>/.

@@ -1,3 +1,4 @@
+#include <jce/os/core/jce_json.h>
 /* Thin public-API scene bundle command; no separate packing policy. */
 #include "cli/jce_tool_main.h"
 #include <jce/os/core/jce_filesystem.h>
@@ -46,7 +47,7 @@ static int usage(void)
     return 2;
 }
 
-int jce_tool_main(int argc, char **argv)
+static int bundle_pack_cli_run(int argc, char **argv)
 {
     JceBundlePackOptions options = {0};
     char shader_root[1024] = {0};
@@ -108,5 +109,18 @@ invalid:
     result = usage();
 done:
     free(scenes);
+    return result;
+}
+
+/* One explicit host retention covers every ordinary operation return. */
+int jce_tool_main(int argc, char **argv)
+{
+    JceJsonParserLease *lease = jce_json_parser_acquire();
+    if (!lease) {
+        fprintf(stderr, "[jce_bundle_pack] JSON parser lease: %s\n", jce_json_last_error());
+        return 1;
+    }
+    int result = bundle_pack_cli_run(argc, argv);
+    jce_json_parser_release(&lease);
     return result;
 }

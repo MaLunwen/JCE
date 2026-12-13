@@ -230,6 +230,13 @@ def preset_binary_dir(t: dict, kind: str) -> Path:
     return preset_cmake_dir(ROOT, t["preset_stem"], kind)
 
 
+def sdk_build_dir(t: dict, kind: str) -> Path:
+    """Return the SDK build tree without routing Web through desktop presets."""
+    if t.get("emscripten"):
+        return ROOT / "build" / "web" / "wasm" / "obj" / "sdk" / kind
+    return preset_binary_dir(t, kind)
+
+
 def host_build_profile() -> str:
     """Conan profile for the native build machine (matrix-driven)."""
     ha = host_arch()
@@ -623,9 +630,7 @@ def _cache_owned(resources):
 def _sdk_cache_paths(values):
     target, variant, config = values["t"], values["variant"], values["config"]
     kind = "debug" if config == "Debug" else f"{variant}-sdk"
-    tree = preset_binary_dir(target, kind)
-    if target.get("emscripten"):
-        tree = ROOT / "build/web/wasm/obj/sdk" / kind
+    tree = sdk_build_dir(target, kind)
     prefix = sdk_install_dir(target, variant)
     if config == "Debug":
         prefix = prefix.parent / (prefix.name + "-debug")
@@ -670,12 +675,28 @@ def _test_ai_dispatch_flags(args) -> list[str]:
     return ["-DJCE_ENABLE_AI_DISPATCH=" + selected.upper()]
 
 
+def _test_build_dir(target, variant, suite):
+    tree = preset_binary_dir(target, variant)
+    return tree.with_name(tree.name + "-midi") if suite == "midi" else tree
+
+
+def _midi_graph_ready(tree):
+    cache = tree / "CMakeCache.txt"
+    owners = (tree, tree / "tests", tree / "tests/os/resource", tree / "tests/middleware/audio",
+              tree / "tests/editor/midi_roll")
+    if (not cache.is_file() or not (tree / "build.ninja").is_file() or
+            not all((owner / "CTestTestfile.cmake").is_file() for owner in owners)):
+        return False
+    lines = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+    return "JCE_TEST_SUITE:STRING=midi" in lines and "JCE_BUILD_TESTS:BOOL=ON" in lines
+
+
 def _test_cache_paths(values):
     args = values["args"]
     # Refuse invalid scope changes before even acquiring build/cache ownership.
     _test_ai_dispatch_flags(args)
     target = resolve_target(getattr(args, "arch", None))
-    return [preset_binary_dir(target, getattr(args, "variant", "release")),
+    return [_test_build_dir(target, getattr(args, "variant", "release"), getattr(args, "suite", "all")),
             conan_dir(target)]
 
 
@@ -718,9 +739,21 @@ def _app_build_dir(project: Path, target: dict, variant: str) -> Path:
     return project / "build/desktop" / target["key"] / variant
 
 
+def _app_asset_closure(args, target) -> bool:
+    """Admit this explicit mode before SDK probes or cache ownership."""
+    selected = bool(getattr(args, "asset_closure", False))
+    if selected and (getattr(args, "variant", None) not in ("release", "dist") or
+                     _delivery_module().profile(args) != "embedded" or
+                     target.get("host") != HOST or target.get("cross") or
+                     target.get("emscripten") or HOST not in ("windows", "linux", "darwin")):
+        die("app --asset-closure requires an embedded native host release/dist target")
+    return selected
+
+
 def _app_cache_paths(values):
     args = values["args"]
     target = resolve_target(args.arch)
+    _app_asset_closure(args, target)
     sdk = resolve_sdk(args, target)
     args._sdk_host_tools = _sdk_host_tools(sdk, target)
     host_paths = [] if len(args._sdk_host_tools) == 3 else _host_cache_paths()
@@ -749,12 +782,15 @@ def _smoke_cache_paths(values, scripting=False):
                              values.get("build_dir"), scripting), values["sdk"]]
 
 
+def _web_toolchain():
+    spec = importlib.util.spec_from_file_location("jce_web_toolchain", Path(__file__).with_name("web_toolchain.py"))
+    web = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(web)
+    return web
+
+
 def web_toolchain_conan_args(em: dict, env: dict) -> list[str]:
-    """Probe actual compiler identity before constructing reusable graph inputs."""
-    web_path = Path(__file__).with_name("web_toolchain.py")
-    web_spec = importlib.util.spec_from_file_location("jce_web_toolchain", web_path)
-    web = importlib.util.module_from_spec(web_spec)
-    web_spec.loader.exec_module(web)
+    web = _web_toolchain()
     try:
         identity = web.probe_toolchain(em, env)
         host_args = web.conan_host_args(identity, ROOT / "conan/profiles/wasm")
@@ -763,9 +799,10 @@ def web_toolchain_conan_args(em: dict, env: dict) -> list[str]:
                 "jce_conan_config", Path(__file__).with_name("conan_config.py"))
             overlay = importlib.util.module_from_spec(overlay_spec)
             overlay_spec.loader.exec_module(overlay)
-            config = overlay.prepare_toolchain_home(
-                env.get("CONAN_HOME", str(Path.home() / ".conan2")),
-                ROOT / "build/conan-config/web", identity["clang_major"])
+            base_home = env.get("CONAN_HOME", str(Path.home() / ".conan2"))
+            clang_major = identity["clang_major"]
+            overlay_home = overlay.web_hook_overlay(ROOT, base_home, clang_major)
+            config = overlay.prepare_toolchain_home(base_home, overlay_home, clang_major)
             env["CONAN_HOME"] = config["home"]
             env["JCE_WEB_CONAN_CONFIG_SHA256"] = hashlib.sha256(
                 json.dumps(config, sort_keys=True).encode()).hexdigest()
@@ -790,13 +827,17 @@ def conan_rebuild_names(names) -> tuple[str, ...]:
     return tuple(result)
 
 
-@_cache_owned(lambda values: [conan_dir(values["t"])])
-def conan_install(t: dict, config: str, env: dict, *, rebuild_dependencies=()) -> Path:
+@_cache_owned(lambda values: [Path(values["output_dir"]) if values.get("output_dir") is not None else conan_dir(values["t"])])
+def conan_install(t: dict, config: str, env: dict, *, rebuild_dependencies=(), output_dir=None) -> Path:
     """Reuse generated Conan metadata only while all owned graph inputs match."""
     rebuild_dependencies = conan_rebuild_names(rebuild_dependencies)
     env = dict(env)
     env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-    tc = toolchain_path(t, config)
+    conan_output = (Path(output_dir) if output_dir is not None
+                    else conan_dir(t))
+    tc = (conan_output / "build" / config / "generators" /
+          "conan_toolchain.cmake" if output_dir is not None
+          else toolchain_path(t, config))
     graphics_tier = graphics_api_tier(env)
     if t.get("emscripten") and graphics_tier != "stable":
         die("WebGL 2 maps to the stable GLES 3.0 tier; "
@@ -814,7 +855,7 @@ def conan_install(t: dict, config: str, env: dict, *, rebuild_dependencies=()) -
                           f"{{'c': '{em['cc']}', 'cpp': '{em['cxx']}'}}"),
                    *bgfx_graphics_conan_args(env), *system_package_conan_args(env),
                    *conan_jobs_args(env),
-                   "--output-folder", str(conan_dir(t)), "--build=missing"]
+                   "--output-folder", str(conan_output), "--build=missing"]
     else:
         extra = ["-s", "build_type=Debug"] if config == "Debug" else []
         if config == "Debug" and t["host"] == "windows":
@@ -825,7 +866,7 @@ def conan_install(t: dict, config: str, env: dict, *, rebuild_dependencies=()) -
         command = ["conan", "install", ".",
                    "-pr:h", f"conan/profiles/{t['profile']}",
                    "-pr:b", f"conan/profiles/{host_build_profile()}",
-                   "--output-folder", str(conan_dir(t)), "--build=missing",
+                   "--output-folder", str(conan_output), "--build=missing",
                    *bgfx_graphics_conan_args(env),
                    *conan_jobs_args(env),
                    *system_package_conan_args(env), *vs_conf, *extra]
@@ -875,7 +916,39 @@ def _tool_runs(path: Path) -> bool:
 
 
 def _shaderc_runs(path: Path) -> bool:
-    """Return whether bgfx shaderc is native to and healthy on this host."""
+    """Use the PE header to reject foreign Windows shaderc BEFORE launch.
+
+    Windows may show a modal Machine Type Mismatch dialog rather than merely
+    returning an OSError when CreateProcess probes an ARM64/foreign binary.
+    Never execute a Conan cache candidate until its architecture is admitted.
+    """
+    if HOST == "windows" and path.suffix.lower() == ".exe":
+        try:
+            with path.open("rb") as image:
+                dos = image.read(64)
+                if len(dos) != 64 or dos[:2] != b"MZ":
+                    return False
+                offset = int.from_bytes(dos[0x3c:0x40], "little")
+                if offset < 64 or offset > 64 * 1024 * 1024:
+                    return False
+                image.seek(offset)
+                header = image.read(6)
+            if len(header) != 6 or header[:4] != b"PE\0\0":
+                return False
+            machine = int.from_bytes(header[4:6], "little")
+            os_machine = (os.environ.get("PROCESSOR_ARCHITEW6432") or
+                          os.environ.get("PROCESSOR_ARCHITECTURE") or "").upper()
+            if not os_machine:
+                # Unknown Windows host: fail closed rather than presenting a GUI.
+                return False
+            supported = ({0x8664, 0x014c} if os_machine in ("AMD64", "X86_64")
+                         else {0x014c} if os_machine in ("X86", "I386")
+                         else {0xAA64} if os_machine in ("ARM64", "AARCH64")
+                         else set())
+            if machine not in supported:
+                return False
+        except (OSError, ValueError, OverflowError):
+            return False
     try:
         proc = subprocess.run([str(path), "--version"],
                               stdout=subprocess.DEVNULL,
@@ -1334,6 +1407,17 @@ def cmd_agent_bridge(args) -> None:
     print(exe)
 
 
+def cmd_desktop(args) -> None:
+    from tools.build.desktop_registration import configure
+    if DRY_RUN:
+        log(f"desktop {args.action} -> {args.editor}")
+        return
+    try:
+        configure(HOST, args.action, args.editor)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        die(str(exc))
+
+
 def cmd_targets(_args) -> None:
     print(f"host = {HOST}-{host_arch()}\n")
     print(f"{'target':16} {'arch':9} {'bits':4} {'profile':16} preset_stem")
@@ -1544,16 +1628,14 @@ def _prune_install_prefix(bdir: Path, install: Path) -> None:
 def _sdk_one(t: dict, variant: str, config: str, do_clean: bool,
              tolerate_missing_tools: bool = False,
              codec_flags: list = None, script_java: str = "auto",
-             delivery_profile: str = "authoring") -> None:
+             delivery_profile: str = "authoring",
+             webgpu_bgfx_source: Path | None = None) -> None:
     is_wasm = t.get("emscripten", False)
     kind = "debug" if config == "Debug" else f"{variant}-sdk"   # release-sdk|dist-sdk
-    preset  = preset_name(t, kind)
-    bdir    = preset_binary_dir(t, kind)
+    preset = None if is_wasm else preset_name(t, kind)
+    bdir = sdk_build_dir(t, kind)
     install = sdk_install_dir(t, variant)
-    if is_wasm:
-        # Web SDK lives under build/web (matches build-web.bat) and configures
-        # via explicit -S/-B Ninja, NOT a preset (there is no wasm preset).
-        bdir = ROOT / "build/web/wasm/obj/sdk" / kind
+    # Web uses explicit -S/-B Ninja configuration, not a CMake preset.
     if config == "Debug":
         # Debug SDK is release-flavoured (no -dist-debug preset) and installs to
         # its own tree so it never clobbers the Release SDK at the same path.
@@ -1582,6 +1664,8 @@ def _sdk_one(t: dict, variant: str, config: str, do_clean: bool,
     overrides += _delivery_module().cmake_flags(delivery_profile, java=script_java != "off",
         restore_authoring=_delivery_module().restore_authoring(bdir / "CMakeCache.txt"))
     overrides += ["-DJCE_BUILD_EDITOR=OFF"]
+    if is_wasm:
+        overrides += _web_toolchain().browser_provider_args(webgpu_bgfx_source, env, log, DRY_RUN)
     overrides += ["-DJCE_BUILD_SCRIPT_JAVA=" +
                   ("OFF" if script_java == "off" or delivery_profile == "embedded" else "ON")]
     if config == "Debug":
@@ -1770,6 +1854,13 @@ def cmd_sdk(args) -> None:
     t = resolve_target(args.arch)
     delivery_profile = _delivery_module().profile(args)
     _standalone_module().sdk_outputs().admit(die, args, t, delivery_profile)
+    webgpu_bgfx_source = getattr(args, "webgpu_bgfx_source", None)
+    if webgpu_bgfx_source is not None:
+        if not t.get("emscripten"):
+            die("--webgpu-bgfx-source requires --arch wasm")
+        webgpu_bgfx_source = webgpu_bgfx_source.resolve()
+        if not (webgpu_bgfx_source / "bgfx/src/amalgamated.cpp").is_file():
+            die("--webgpu-bgfx-source must contain the pinned bgfx, bx and bimg sources")
     if delivery_profile == "embedded" and not t.get("emscripten"):
         _sdk_standalone(args)
         return
@@ -1796,7 +1887,7 @@ def cmd_sdk(args) -> None:
         die("--script-java requires a native JVM; the Web target cannot provide JNI.")
     for v in variants:
         _sdk_one(t, v, "Release", args.clean, tolerate,
-                 codec_flags, script_java, delivery_profile)
+                 codec_flags, script_java, delivery_profile, webgpu_bgfx_source)
     # Debug SDK is release-flavoured only: there is no -dist-debug preset, and
     # `dist` is a royalty-free *ship* build. Build Debug once, for release, and
     # only when a release SDK was requested.  Web ships Release-only (the wasm
@@ -2340,13 +2431,13 @@ def attach_binsize_reports(t: dict, variant: str, bdir: Path) -> None:
         return
     try:
         script = ROOT / "tools" / "gen_binsize_report.py"
-        # The linker map is emitted under <build>/reports/ (see jce_emit_link_map
-        # in CMakeLists.txt), not next to the exe.
-        mp = bdir / "reports" / "JCE_Editor.map"
+        reports = bdir / "reports"
+        config = "Debug" if variant == "debug" else "Release"
+        multi_map = reports / config / "JCE_Editor.map"
+        mp = multi_map if multi_map.is_file() else reports / "JCE_Editor.map"
         if not script.exists() or not mp.exists():
             log("binsize: map/script missing — report skipped")
             return
-        reports = bdir / "reports"
         reports.mkdir(parents=True, exist_ok=True)
         cur_html = reports / "binsize_report.html"
         cur_json = reports / "binsize_report.json"
@@ -2417,8 +2508,8 @@ def codec_overrides(args) -> list:
     """Configure flags for the patented-codec switch — and, by design, usually
     none at all.
 
-    The contract is: dist is always royalty-free, release carries AAC/H.264/
-    H.265 by default, and a release build can opt out.  Only the first two were
+    The contract is: dist excludes these decoders, release enables AAC/H.264/
+    H.265 and HEVC-based HEIC/HEIF by default, and a release build can opt out.  Only the first two were
     actually true.  This function used to pin
     -DJCE_ENABLE_PATENTED_CODECS={OFF if dist else ON} on EVERY configure, and
     CMakePresets.json's `_desktop-base` stamped the same value a second time
@@ -2430,17 +2521,16 @@ def codec_overrides(args) -> list:
     The fix is to stop writing the preference unless the user asked for a
     change.  The value the option() carries is a *preference* and lives in the
     cache; the *effective* switch is derived from it per variant by the root
-    CMakeLists (which forces OFF for dist and Web and asserts that it held).
+    CMakeLists (which forces OFF for dist on every platform).
     So dist needs no flag from us at all, and release needs one only when
     --patented-codecs was actually passed."""
     want = getattr(args, "patented_codecs", None)
     if want is None:
         return []
     if getattr(args, "variant", None) == "dist":
-        # Not an error: dist is royalty-free by construction, and the root
-        # CMakeLists asserts it.  Say so rather than implying we honoured it.
+        # Dist uses the effective build policy independently of the cached preference.
         log("note: --patented-codecs is ignored for --variant dist "
-            "(dist is always royalty-free)")
+            "(these decoders are always disabled in dist)")
         return []
     return [f"-DJCE_ENABLE_PATENTED_CODECS={'ON' if want == 'on' else 'OFF'}"]
 
@@ -2643,49 +2733,38 @@ def _project_pak_key(project: Path) -> bytes:
 
 
 def _write_pak_key_shares_c(out_c: Path, key: bytes) -> None:
-    """Emit the two-XOR-share key TU the runtime links for encrypted PAKs.
+    """Emit the CLI's two-share translation unit for the runtime."""
+    if not DRY_RUN:
+        from tools.build import asset_pack_cache
+        asset_pack_cache.write_key_source(out_c, key)
 
-    Byte-for-byte the same contract as the editor emitter
-    (`jce_pak_key_write_shares_c`) and the engine default
-    (`engine/src/application/jce_pak_key_default.c`):
 
-        const unsigned char jce_embedded_pak_key_shares[64];  // mask||key^mask
-        const int           jce_embedded_pak_key_present;     // 1 here, 0 there
-
-    The mask is fresh per build, which is exactly what makes an encrypted
-    executable non-bit-reproducible -- intended, not a defect.
-    """
-    mask = secrets.token_bytes(32)
-    shares = mask + bytes(k ^ m for k, m in zip(key, mask))
-    rows = []
-    for i in range(0, 64, 8):
-        rows.append("    " + ", ".join(f"0x{b:02X}" for b in shares[i:i + 8]))
-    body = ("," + "\n").join(rows)
-    src = (
-        "/* Auto-generated by scripts/jce.py - DO NOT EDIT, DO NOT COMMIT." "\n"
-        " * Two XOR shares of the project asset key (share_a ^ share_b = key)" "\n"
-        " * so the raw key never appears as a contiguous 32-byte constant." "\n"
-        " * Mirrors editor/src/core/jce_pak_key.cpp; the shape is pinned by" "\n"
-        " * tools/lint/check_pak_key_shares_contract.py. */" "\n"
-        "const unsigned char jce_embedded_pak_key_shares[64] = {" "\n"
-        + body + "\n" + "};" "\n"
-        "const int jce_embedded_pak_key_present = 1;" "\n")
-    if DRY_RUN:
-        return
-    out_c.parent.mkdir(parents=True, exist_ok=True)
-    out_c.write_text(src, encoding="ascii", newline="\n")
-
-def _stage_runtime_boot_settings(project: Path, cooked: Path, boot: Path) -> None:
-    """Match CMake's canonical cooked RP staging before prebuilt packing."""
-    pipeline = project / "Settings" / "RenderPipeline.rp.json"
-    canonical = cooked / "settings" / "render_pipeline.rp.json"
-    if pipeline.is_file():
-        data = pipeline.read_bytes()
-        if not canonical.is_file() or canonical.read_bytes() != data:
-            canonical.parent.mkdir(parents=True, exist_ok=True)
-            canonical.write_bytes(data)
-    # Without an authored RP, independent cooked policy remains untouched.
-    # Do not add a second canonical key to the generated boot resource root.
+def _stage_runtime_boot_settings(project: Path, cooked: Path, boot: Path,
+                                 resources: Path | None = None, *,
+                                 include_pipeline: bool = True) -> Path | None:
+    """Stage project settings; loose RP selection belongs to public Bundle pack."""
+    source = (resources if resources is not None else project / "resources")
+    authored = project / "Settings" / "RenderPipeline.rp.json"
+    # Settings is the project authoring location; the lower-case address is
+    # runtime-facing. Retain the packer's canonical-only compatibility when
+    # staging a declared Bundle request, without adopting prepared cache data.
+    candidates = (authored, source / "settings" / "render_pipeline.rp.json") if include_pipeline else ()
+    pipeline = next((path for path in candidates if path.exists() or path.is_symlink()), None)
+    output = boot / "settings" / "render_pipeline.rp.json"
+    if pipeline is not None:
+        if not pipeline.is_file():
+            die("Render pipeline source is not a readable regular file: " + str(pipeline))
+        try:
+            data = pipeline.read_bytes()
+            policy = json.loads(data)
+        except (OSError, ValueError) as error:
+            die("Invalid render pipeline source " + str(pipeline) + ": " + str(error))
+        if not isinstance(policy, dict):
+            die("Render pipeline source must contain a JSON object: " + str(pipeline))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(data)  # One snapshot for the existing PAK conflict owner.
+    else:
+        output.unlink(missing_ok=True)
     for name in ("input_actions.json", "project-settings.json"):
         source = project / ".jce" / name
         output = boot / "settings" / name
@@ -2694,17 +2773,24 @@ def _stage_runtime_boot_settings(project: Path, cooked: Path, boot: Path) -> Non
             shutil.copyfile(source, output)
         else:
             output.unlink(missing_ok=True)
+    return pipeline
 
 
 def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
                           manifest: dict, env: dict, sdk: Path,
                           sdk_tools: dict | None = None,
-                          bundle_admission: dict | None = None) -> list:
-    """Encrypt the public cooked graph and declared Bundle union in one PAK.
+                          bundle_admission: dict | None = None,
+                          variant: str = "dist") -> list:
+    """Encrypt the public selected graph and declared Bundle union in one PAK.
 
     Public Bundle/Archive owners inspect and import actual payloads. A sidecar
     cannot supply typed truth. Stock remains an explicitly unaudited superset.
+    Dist keeps its cooked path; explicit Release selection preserves authored
+    representations instead of introducing texture encoding or model conversion.
     """
+    if variant not in ("release", "dist"):
+        die("selected asset graph requires release/dist")
+    label = "Dist" if variant == "dist" else "Release asset closure"
     if sdk_tools is None:
         sdk_tools = _sdk_host_tools(sdk, t)
     gen = bdir / "jce_generated"
@@ -2720,24 +2806,27 @@ def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
         if bundle_admission is None:
             bundle_admission = delivery.inspect_project_bundles(owner, project, manifest, sdk, t, sdk_tools)
         delivery.verify_bundle_inputs(owner, bundle_admission)
+        source_identity = delivery.authored_project_identity(project, manifest)
+        if bundle_admission and source_identity != bundle_admission['source_project_identity']:
+            raise ValueError('source project_id changed after Bundle admission')
         startup = bundle_admission['startup_scene'] if bundle_admission else manifest.get("startup_scene")
         delivery._admission_address(startup)
     except (ValueError, OSError) as error:
-        die("Dist requires a validated startup scene: " + str(error))
+        die(label + " requires a validated startup scene: " + str(error))
     use_loose = bundle_admission is None or bundle_admission['use_loose_scene']
     resources = (project / (manifest.get("source_assets") or "resources")).resolve()
     scene = (resources / startup).resolve()
     bundle_tool = None
     if use_loose:
         if not scene.is_relative_to(resources) or not scene.is_file():
-            die("Dist startup scene missing or outside source assets: " + str(scene))
+            die(label + " startup scene missing or outside source assets: " + str(scene))
         bundle_tool = sdk_tools.get("jce_bundle_pack")
         if bundle_tool is None:
             name = "jce_bundle_pack" + (".exe" if HOST == "windows" else "")
             bundle_tool = next((sdk / folder / name for folder in ("bin", "bin/host")
                                 if (sdk / folder / name).is_file()), sdk / "bin" / name)
         if not bundle_tool.is_file():
-            die("Selected SDK lacks public cooked graph resolver; refresh SDK: " + str(bundle_tool))
+            die("Selected SDK lacks public dependency graph resolver; refresh SDK: " + str(bundle_tool))
     graph_dir = gen / "content_graph"
     selected_archive = graph_dir / "admission.jbundle"
     generated_graph_files = (selected_archive, graph_dir / "admission.jbundle.json",
@@ -2749,33 +2838,43 @@ def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
     boot = gen / "runtime_boot"
     if not DRY_RUN:
         graph_dir.mkdir(parents=True, exist_ok=True)
-        for path in (*generated_graph_files, bom, receipt, pak, gen / "project_assets.obj",
-                     gen / "project_assets.h", gen / "project_assets.cmake"):
+        for path in generated_graph_files:
             path.unlink(missing_ok=True)
         (boot / "jce").mkdir(parents=True, exist_ok=True)
-        (boot / "jce" / "runtime_boot.json").write_text(
-            json.dumps({"contract": "jce.runtime_boot", "schema": 1,
-                        "startup_scene": startup}, indent=2) + "\n",
-            encoding="utf-8", newline="\n")
-        _stage_runtime_boot_settings(project, cooked, boot)
+        # The selected graph must admit identity before any boot metadata is written.
+        (boot / "jce" / "runtime_boot.json").unlink(missing_ok=True)
+        _stage_runtime_boot_settings(project, cooked, boot, resources,
+                                      include_pipeline=not use_loose)
     if use_loose:
         stock = delivery.shader_stock_root(sdk)
         stock_flags = ["--shader-root", str(stock)] if stock else []
-        run([str(bundle_tool), "--resource-root", str(resources), "--scene", str(scene),
+        run([str(bundle_tool), "--project", str(project),
+             "--resource-root", str(resources), "--scene", str(scene),
              "--out", str(graph_dir), "--single-file", "--id", "admission",
-             "--cook-assets", "--target", delivery.bundle_platform(t), *stock_flags], env=env, cwd=ROOT)
+             *(["--cook-assets"] if variant == "dist" else []),
+             "--target", delivery.bundle_platform(t), *stock_flags], env=env, cwd=ROOT)
     selected_sources, selected_assets, provenance, identities = [], [], {}, {}
     if not DRY_RUN:
         try:
             if use_loose:
                 _, assets = delivery._single_admission_assets(graph_dir, startup)
-                metadata = json.loads(graph_files[1].read_text(encoding="utf-8"))
+                metadata = delivery._read_public_json(graph_files[1])
+                graph_identity = delivery.project_identity_declaration(metadata)
+                if graph_identity != source_identity:
+                    raise ValueError('public graph lost or changed source project_id; refresh SDK')
                 selected_sources.append({'path': str(selected_archive), 'size': selected_archive.stat().st_size,
-                                         'content_id': metadata.get('content_hash'), 'assets': assets})
+                                         'content_id': metadata.get('content_hash'), 'assets': assets,
+                                         'project_identity': graph_identity})
             if bundle_admission:
                 selected_sources.extend(bundle_admission['bundles'])
             selected_assets, provenance = delivery.merge_selected_assets(
                 (source['path'], source['assets']) for source in selected_sources)
+            identity = source_identity if use_loose else bundle_admission['project_identity']
+            boot_metadata = {"contract": "jce.runtime_boot", "schema": 1, "startup_scene": startup}
+            if identity['status'] == 'valid':
+                boot_metadata['project_id'] = identity['id']
+            (boot / "jce" / "runtime_boot.json").write_text(
+                json.dumps(boot_metadata, indent=2) + "\n", encoding="utf-8", newline="\n")
             if bundle_admission:
                 native = delivery.native_registry_module().plan(manifest, selected_assets,
                     manifest.get('target') or manifest.get('name') or project.name)
@@ -2789,13 +2888,15 @@ def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
                         proof_files.append(Path(source['path'] + '.json'))
             identities = {str(path): _sha256(path) for path in proof_files}
         except (ValueError, OSError) as error:
-            die("Dist typed content admission failed: " + str(error))
+            die(label + " typed content admission failed: " + str(error))
         addresses = set(provenance)
-        for name in ("render_pipeline.rp.json", "input_actions.json", "project-settings.json"):
+        # Loose RP bytes already belong to the admitted graph. Declared-only
+        # requests staged their one snapshot above; never re-read host/cooked RP.
+        for name in ("input_actions.json", "project-settings.json"):
             address = "settings/" + name
-            source = cooked / address if name == "render_pipeline.rp.json" else project / ".jce" / name
+            source = project / ".jce" / name
             output = boot / address
-            if source.is_file() and (name == "render_pipeline.rp.json" or address not in addresses):
+            if source.is_file() and address not in addresses:
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, output)
             else:
@@ -2811,9 +2912,12 @@ def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
     embed = pak if web else gen / "project_assets.obj"
     roots = [sdk / "share" / "jce" / name for name in ("engine_resources", "engine_ui")
              if (sdk / "share" / "jce" / name).is_dir()]
+    from tools.build import asset_pack_cache
+    try:
+        asset_pack_cache.stage_sdk_notices(sdk, gen, roots, provenance, dry_run=DRY_RUN)
+    except (ValueError, OSError) as error:
+        die(label + " SDK notice staging failed: " + str(error))
     res_flags = [part for root in (*roots, boot) for part in ("--resource-dir", str(root))]
-    # No raw Bundle is separately embedded: validated entries enter this same
-    # authenticated PAK, and runtime_boot chooses their actual selected scene.
     archives = [source['path'] for source in selected_sources] if not DRY_RUN else [str(selected_archive)]
     selected_flags = [part for path in archives for part in ("--selected-archive", path)]
     cmd = [str(packer), *res_flags, *selected_flags,
@@ -2827,35 +2931,77 @@ def _dist_prebuilt_assets(project: Path, t: dict, bdir: Path,
     if not web:
         arch = t.get("eng_arch", t["arch"])
         if arch not in ("x64", "arm64", "x86", "arm"):
-            die("Dist host wrapper lacks admitted object architecture: " + str(arch))
+            die(label + " host wrapper lacks admitted object architecture: " + str(arch))
         cmd += ["--obj-file", str(embed), "--obj-arch", arch]
-    run(cmd, env=env, cwd=ROOT)
-    if not DRY_RUN:
+    def verify_asset_result():
         try:
             if any(_sha256(Path(path)) != digest for path, digest in identities.items()):
                 raise ValueError("selected content proof changed during packing")
             delivery.verify_bundle_inputs(owner, bundle_admission)
+            if delivery.authored_project_identity(project, manifest) != source_identity:
+                raise ValueError('source project_id changed during packing')
             report = json.loads(bom.read_text(encoding="utf-8"))
             count = delivery.verify_selected_pack(report, pak, embed, selected_sources, selected_assets, provenance)
-            result = {"schema": "jce.dist.asset-receipt.v1",
-                      "project_assets": "declared-bundle-union" if bundle_admission else "selected-cooked-graph",
-                      "startup_scene": startup, "stock_assets": "safe-superset; closure not verified",
+            asset_pack_cache.verify_sdk_notice(sdk, gen, roots, report)
+            result = {"schema": "jce.dist.asset-receipt.v1" if variant == "dist" else "jce.app.asset-receipt.v1",
+                      "project_assets": "declared-bundle-union" if bundle_admission else
+                          ("selected-cooked-graph" if variant == "dist" else "selected-authored-graph"),
+                      "startup_scene": startup, "project_identity": identity,
+                      "stock_assets": "safe-superset; closure not verified",
                       "selected_count": len(selected_assets), "packed_count": count,
                       "inputs_sha256": identities, "pak_sha256": _sha256(pak),
                       "bom_sha256": _sha256(bom), "embed_sha256": _sha256(embed),
                       "deep_verification": "PASS", "runtime_parity": "NOT VERIFIED"}
+            if variant == "release":
+                result.update(variant="release", delivery="embedded", cook_assets=False)
             if bundle_admission:
                 result['bundle_inputs'] = [{field: source[field] for field in
                     ('path', 'sha256', 'sidecar_sha256', 'sidecar_verified', 'sidecar_compatible',
                      'content_id', 'size')} for source in bundle_admission['bundles']]
                 result['raw_bundle_embedding'] = 'OFF; entries share authenticated PAK'
-            receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+            return result
         except (ValueError, OSError, TypeError, AttributeError) as error:
-            die("Dist asset proof failed: " + str(error))
-    _write_pak_key_shares_c(gen / "jce_pak_key.c", key)
+            die(label + " asset proof failed: " + str(error))
+    if DRY_RUN:
+        run(cmd, env=env, cwd=ROOT)
+    else:
+        outputs = list(dict.fromkeys((pak, bom, embed, gen / "project_assets.h",
+                                      gen / "project_assets.cmake", receipt)))
+        def snapshot():
+            files = [*proof_files, packer, key_file, project / "jce_project.json",
+                     sdk / "jce-sdk-product.json", sdk / "VERSION.txt",
+                     sdk / "delivery-profile.json", sdk / "lib" / "Release" / "jce-sdk-target.json",
+                     Path(__file__), Path(delivery.__file__), Path(asset_pack_cache.__file__)]
+            sdk_options = sdk / "sdk-build-options.json"  # Optional on Web.
+            if not web or os.path.lexists(sdk_options):
+                files.append(sdk_options)
+            if bundle_tool is not None:
+                files.append(bundle_tool)
+            selection = json.dumps({"assets": selected_assets, "provenance": provenance},
+                                   sort_keys=True, separators=(",", ":"))
+            return asset_pack_cache.fingerprint(files=files, roots=[*roots, boot],
+                options={"command": cmd, "variant": variant, "target": t,
+                         "selection_sha256": hashlib.sha256(selection.encode("utf-8")).hexdigest()},
+                identity={"source": source_identity, "selected": identity, "startup": startup},
+                key_digest=hashlib.sha256(key).hexdigest())
+        try:
+            asset_pack_cache.execute(directory=gen, outputs=outputs, pak=pak, bom=bom, embed=embed,
+                key_file=key_file, packer=packer, snapshot=snapshot,
+                read_json=delivery._read_public_json,
+                run=lambda words: run(words, env=env, cwd=ROOT),
+                pack=lambda: run(cmd, env=env, cwd=ROOT), validate=verify_asset_result,
+                publish=lambda result: receipt.write_text(json.dumps(result, indent=2) + "\n",
+                    encoding="utf-8", newline="\n"), log=log)
+        except (ValueError, OSError, TypeError, AttributeError) as error:
+            die(label + " asset cache/rebuild failed: " + str(error))
+    key_source = gen / "jce_pak_key.c"
+    if DRY_RUN or not asset_pack_cache.key_source_current(key_source, key):
+        _write_pak_key_shares_c(key_source, key)
+    else:
+        log("asset key source unchanged; reusing linker input")
     var = "JCE_PROJECT_PREBUILT_ASSETS_PAK" if web else "JCE_PROJECT_PREBUILT_ASSETS_OBJ"
     result = [f"-D{var}={embed}",
-              f"-DJCE_PROJECT_PREBUILT_PAK_KEY_C={gen / 'jce_pak_key.c'}",
+              f"-DJCE_PROJECT_PREBUILT_PAK_KEY_C={key_source}",
               "-DJCE_PROJECT_STAGE_LOOSE_ASSETS=OFF"]
     if bundle_admission:
         result.append("-DJCE_PROJECT_BUNDLES=")
@@ -2869,6 +3015,7 @@ def cmd_app(args) -> None:
         die(f"project dir not found: {project}")
     manifest = read_manifest(project)
     t = resolve_target(args.arch)
+    asset_closure = _app_asset_closure(args, t)
     if t["host"] != HOST:
         die(f"app target {t['key']} must be built on host '{t['host']}'.")
     proof = getattr(args, "registry_proof", None)
@@ -2928,23 +3075,26 @@ def cmd_app(args) -> None:
            "-U", "JCE_COOK_EXECUTABLE",
            "-U", "JCE_BIN2OBJ_EXECUTABLE",
            f"-DJCE_DIR={jce_cmake}", *_delivery_module().bundle_cmake_args(project, manifest)]
+    if getattr(args, "size_report", False):
+        cfg.append("-DJCE_EMIT_LINK_MAP=ON")
     cfg.extend(_delivery_module().native_registry_cmake_args(args))
     for name, variable in (("jce_pak", "JCE_PAK_EXECUTABLE"),
                            ("jce_cook", "JCE_COOK_EXECUTABLE"),
                            ("jce_bin2obj", "JCE_BIN2OBJ_EXECUTABLE")):
         if name in sdk_tools:
             cfg.append(f"-D{variable}={sdk_tools[name]}")
-    # dist: the SDK helper will not pack raw resources -- supply the prebuilt
-    # authenticated PAK and key shares ourselves (see _dist_prebuilt_assets).
+    # Dist and explicit Release closure use the same authenticated PAK owner.
+    # Other Release builds keep the SDK helper's existing raw-resource behavior.
     cfg.extend(["-U", "JCE_PROJECT_PREBUILT_ASSETS_PAK",
                 "-U", "JCE_PROJECT_PREBUILT_ASSETS_OBJ",
                 "-U", "JCE_PROJECT_PREBUILT_ASSETS_ASM",
                 "-U", "JCE_PROJECT_PREBUILT_ASSETS_C",
                 "-U", "JCE_PROJECT_PREBUILT_PAK_KEY_C"])
-    if args.variant == "dist":
+    if args.variant == "dist" or asset_closure:
+        selection = {"variant": "release"} if args.variant == "release" else {}
         cfg.extend(_dist_prebuilt_assets(project, t, bdir,
                                          manifest, env, sdk, sdk_tools=sdk_tools,
-                                         bundle_admission=getattr(args, "_bundle_admission", None)))
+                                         bundle_admission=getattr(args, "_bundle_admission", None), **selection))
     if _delivery_module().profile(args) == "embedded":
         if args.variant == "debug":
             die("embedded SDK is release/dist; use authoring for debug applications")
@@ -2962,7 +3112,11 @@ def cmd_app(args) -> None:
             "-DCMAKE_CXX_LINKER_DEPFILE_SUPPORTED=FALSE",
         ])
     elif HOST == "windows":
-        cfg.append("-DCMAKE_C_COMPILER=cl")
+        # CMake caches the absolute compiler path. Reusing the bare name after
+        # toolchain detection can reset the cache and discard the SDK prefix.
+        search_path = env.get("PATH") or env.get("Path") or ""
+        compiler = shutil.which("cl.exe", path=search_path)
+        cfg.append("-DCMAKE_C_COMPILER=" + (Path(compiler).as_posix() if compiler else "cl"))
     run(cfg, env=env, cwd=ROOT)
     if args.configure_only:
         log(f"app: configured {project.name} (via SDK at {sdk}) [--configure-only]")
@@ -3015,25 +3169,13 @@ def _host_exe(base: str) -> str:
 
 
 def _announce_codec_policy(variant: str, what: str) -> None:
-    """Say plainly what a bundle carries, at the moment it is staged.
-
-    `package editor` and `package game` both default to variant=release, and
-    release deliberately carries the vendored AAC / H.264 / H.265 adapters —
-    the editor needs them to import legacy assets.  That is the decided
-    policy, not an accident.  What was missing is that the person running the
-    command was never told: a plain `jce.py package game` produced a
-    royalty-bearing bundle with nothing in the output saying so.
-
-    Not a prompt and not a default change: the release bundle is supposed to
-    have them.  Just a line that makes the choice visible where it is made,
-    so shipping royalty-free is a decision rather than a discovery."""
+    """Report the variant policy; a Release SDK can be built with either setting."""
     if variant == "dist":
-        log(f"{what}: dist variant — royalty-free "
-            "(AAC / H.264 / H.265 adapters compiled OUT)")
+        log(f"{what}: dist disables AAC, H.264, H.265 and HEVC-based HEIC/HEIF decoders")
     else:
-        log(f"{what}: {variant} variant — INCLUDES patent-encumbered codec "
-            "adapters (AAC / H.264 / H.265). You are responsible for "
-            "licensing. Use --variant dist for a royalty-free bundle.")
+        log(f"{what}: {variant} enables the optional decoders by default; "
+            "Help > About JCE shows which decoders this editor includes.")
+
 
 def _package_editor_cache_paths(values):
     paths = _editor_cache_paths(values)
@@ -3478,7 +3620,8 @@ def cmd_bundle(args):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.execute(args, argparse.Namespace(HOST=HOST, ROOT=ROOT,
-        ensure_host_tools=ensure_host_tools, run=run))
+        ensure_host_tools=ensure_host_tools, run=run,
+        shader_stock_root=_delivery_module().shader_stock_root))
 
 
 def cmd_stock_app(args):
@@ -3546,6 +3689,55 @@ def cmd_accept(args):
     run(cmd)
 
 
+MIDI_TEST_CASES = ("test_jce_midi", "test_jce_midi_codec_independence",
+                   "test_jce_audio_import_settings", "test_jce_midi_roll_viewer")
+
+
+def _midi_ctest_filter(build_dir, env, name_filter, rerun_failed):
+    """Select within the four contracts even when a local graph registers extra tests."""
+    def exact(names):
+        return "^(" + "|".join(names) + ")$"
+
+    def inventory(*options):
+        command = ["ctest", "--test-dir", str(build_dir), "--show-only=json-v1", *options]
+        log("$ " + " ".join(command))
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE)
+        if result.returncode:
+            die("test: CTest could not list the MIDI test graph", result.returncode)
+        try:
+            return json.loads(result.stdout)["tests"]
+        except (ValueError, KeyError, TypeError) as exc:
+            die(f"test: could not read the CTest test inventory: {exc}")
+
+    all_cases = exact(MIDI_TEST_CASES)
+    if DRY_RUN:
+        if name_filter or rerun_failed:
+            log(f"dry run: CTest inventory will narrow the MIDI cases using filter={name_filter!r}, "
+                f"rerun_failed={rerun_failed}")
+        return all_cases
+
+    tests = inventory("-R", all_cases)
+    registered = [test["name"] for test in tests]
+    if sorted(registered) != sorted(MIDI_TEST_CASES):
+        die(f"test: MIDI registration mismatch: expected {', '.join(MIDI_TEST_CASES)}; "
+            f"CTest listed {', '.join(registered) or '(none)'}")
+
+    selected = set(registered)
+    if name_filter and name_filter != all_cases:
+        selected.intersection_update(test["name"] for test in inventory("-R", name_filter))
+    if rerun_failed:
+        # CTest's execution-time --rerun-failed ignores every name/label filter.
+        # Ask CTest for its own failed set, intersect here, then execute by exact name.
+        selected.intersection_update(test["name"] for test in inventory("--rerun-failed"))
+    if not selected:
+        die("test: no MIDI tests match the requested selection")
+    for test in tests:
+        if test["name"] in selected and any(prop["name"] == "DISABLED" and prop["value"]
+                                             for prop in test.get("properties", [])):
+            die(f"test: selected MIDI case is disabled: {test['name']}")
+    return exact(name for name in MIDI_TEST_CASES if name in selected)
+
+
 @_cache_owned(_test_cache_paths)
 def cmd_test(args) -> None:
     """Build the unit-test binary, then run it.
@@ -3558,8 +3750,8 @@ def cmd_test(args) -> None:
     existed.
     """
     suite = getattr(args, "suite", "all")
-    if suite not in ("all", "engine", "editor", "consumer"):
-        die("test: invalid --suite (expected all, engine, editor or consumer)")
+    if suite not in ("all", "engine", "editor", "consumer", "midi"):
+        die("test: invalid --suite (expected all, engine, editor, consumer or midi)")
     ai_flags = _test_ai_dispatch_flags(args)
     sdk = getattr(args, "sdk", None)
     sdk_variant = getattr(args, "sdk_variant", None)
@@ -3569,7 +3761,13 @@ def cmd_test(args) -> None:
         die("test: installed-SDK selection requires --configure")
     if (sdk_variant or sdk_delivery) and not sdk_selected:
         die("test: --sdk-variant/--sdk-delivery-profile require --sdk")
-    targets = getattr(args, "target", None) or ["jce_tests" if suite == "all" else "jce_tests_" + suite]
+    targets = getattr(args, "target", None)
+    if not targets:
+        if suite == "midi":
+            targets = ["test_jce_midi", "jce_midi_engine_pcm", "jce_midi_reference_pcm",
+                       "test_jce_audio_import_settings", "test_jce_midi_roll_viewer"]
+        else:
+            targets = ["jce_tests" if suite == "all" else "jce_tests_" + suite]
     if getattr(args, "target", None) and not getattr(args, "filter", None):
         die("test: explicit --target requires --filter for the CTest run range")
     if any(not isinstance(target, str) or
@@ -3581,8 +3779,8 @@ def cmd_test(args) -> None:
     tgt = resolve_target(getattr(args, "arch", None))
     env = msvc_env(tgt)
     variant = getattr(args, "variant", "release")
-    build_dir = preset_binary_dir(tgt, variant)
-    if getattr(args, "configure", False):
+    build_dir = _test_build_dir(tgt, variant, suite)
+    if getattr(args, "configure", False) or (suite == "midi" and not _midi_graph_ready(build_dir)):
         conan_install(tgt, "Debug" if variant == "debug" else "Release", env)
         # CMakeUserPresets.json belongs to local IDE configuration.
         sdk_flags = []
@@ -3591,7 +3789,8 @@ def cmd_test(args) -> None:
                          f"-DJCE_TEST_SDK_ARCH={tgt['arch']}",
                          f"-DJCE_TEST_SDK_VARIANT={sdk_variant or 'release'}",
                          f"-DJCE_TEST_SDK_DELIVERY={sdk_delivery or 'authoring'}"]
-        run(["cmake", "--preset", preset_name(tgt, variant),
+        suite_flags = ["-B", str(build_dir), "-DJCE_TEST_SUITE:STRING=midi"] if suite == "midi" else []
+        run(["cmake", "--preset", preset_name(tgt, variant), *suite_flags,
              "-DJCE_BUILD_TESTS=ON", "-DJCE_BUILD_EDITOR=OFF", f"-DJCE_BUILD_VARIANT={variant}",
              *sdk_flags, *ai_flags,
              *_delivery_module().cmake_flags(getattr(args, "delivery_profile", "authoring"),
@@ -3604,14 +3803,16 @@ def cmd_test(args) -> None:
     run(["cmake", "--build", str(build_dir), "--target", *targets], env=env, cwd=ROOT)
     ctest = ["ctest", "--test-dir", str(build_dir),
              "-j", ctest_jobs(getattr(args, "jobs", None))]
-    if suite != "all":
+    if suite == "midi":
+        ctest.extend(["--output-on-failure", "--verbose"])
+    elif suite != "all":
         ctest += ["-L", "^domain:" + suite + "$"]
     ctest.append("--no-tests=error")
-    if getattr(args, "filter", None):
+    if suite != "midi" and getattr(args, "filter", None):
         ctest += ["-R", args.filter]
     if repeat is not None:
         ctest += ["--repeat", "until-fail:%u" % repeat]
-    if getattr(args, "rerun_failed", False):
+    if suite != "midi" and getattr(args, "rerun_failed", False):
         ctest.append("--rerun-failed")
     configured_python = None
     cache = build_dir / "CMakeCache.txt"
@@ -3645,6 +3846,9 @@ def cmd_test(args) -> None:
                         "PATH")
         test_env[path_key] = os.pathsep.join(
             runtime_dirs + [test_env.get(path_key, "")])
+    if suite == "midi":
+        ctest += ["-R", _midi_ctest_filter(build_dir, test_env, getattr(args, "filter", None),
+                                            getattr(args, "rerun_failed", False))]
     run(ctest, env=test_env, cwd=ROOT)
 
     # Independent acceptance is part of a complete all-suite run. A caller
@@ -3785,6 +3989,17 @@ def _run_xp_tool(name, command):
         die(name + " failed or remains unverified (exit " + str(result.returncode) + ")")
 
 
+def cmd_web_conan(args) -> None:
+    """Prepare the public Web platform Conan metadata via the shared owner."""
+    if HOST != "windows":
+        die("web-conan currently requires Windows")
+    target = dict(TARGETS["wasm"])
+    output_dir = ROOT / "build" / "web" / "wasm" / "conan" / "platform"
+    tc = conan_install(target, "Release", os.environ.copy(),
+                       output_dir=output_dir)
+    log("Web platform Conan toolchain ready: " + str(tc))
+
+
 def cmd_platform_build(args) -> None:
     # JCE_BUILD_CONSISTENCY_XP_V3: Windows Android/Web public .bat entry
     # participates in the same jce.py progress/timing/error contract.
@@ -3801,6 +4016,8 @@ def cmd_platform_build(args) -> None:
 
 def dispatch_editor(args) -> None:
     # JCE_XP_PROGRESS_EMBEDDED_V2: XP stages routed by jce.py, visible in CMD.
+    if getattr(args, "iterate", False) and (args.xp or _delivery_module().profile(args) != "embedded"):
+        die("editor --iterate requires the native embedded editor")
     if not args.xp:
         if (args.toolchain_root is not None or args.jobs is not None or args.phase != "build"):
             die("editor: --toolchain-root, --jobs and --phase require --xp")
@@ -3959,14 +4176,13 @@ def build_parser() -> argparse.ArgumentParser:
         # The release opt-out.  Default None == "don't touch the cache", which
         # is what makes the preference persistent: passing -D on every
         # configure is exactly how this switch got silently reverted before
-        # (see codec_overrides()).  dist ignores this — it is forced
-        # royalty-free by the root CMakeLists and asserted there.
+        # (see codec_overrides()). The root always disables these decoders in dist.
         sp.add_argument("--patented-codecs", choices=["on", "off"], default=None,
                         dest="patented_codecs",
-                        help="compile the AAC / H.264 / H.265 adapters "
+                        help="compile AAC, H.264, H.265 and HEVC-based HEIC/HEIF decoders "
                              "(default: keep whatever this build dir was last "
                              "configured with; ON for a fresh dir). Ignored for "
-                             "--variant dist, which is always royalty-free.")
+                             "--variant dist, which always disables them.")
 
     def add_graphics_api_tier(sp):
         sp.add_argument(
@@ -3979,7 +4195,14 @@ def build_parser() -> argparse.ArgumentParser:
                  "compatibility=GL2.1/GLES2.0/Vulkan1.0. "
                  "WebGL2 supports stable only.")
 
+    sp = sub.add_parser("web-conan",
+                        help="prepare Web platform Conan metadata")
+    sp.set_defaults(func=cmd_web_conan)
+
     sp = sub.add_parser("sdk", help="build + install the redistributable SDK")
+    sp.add_argument("--webgpu-bgfx-source", type=Path, metavar="DIR",
+                    help="require WebGPU with WebGL 2 fallback from DIR (default probes the pinned "
+                         "Conan cache, JCE_WEBGL_ONLY=1 opts out of auto-detection)")
     sp.add_argument("--delivery-profile", choices=("embedded", "authoring"), default="embedded",
                     help="embedded shipment (default) or optional external-VM authoring SDK")
     sp.add_argument("--standalone", action="store_true",
@@ -4050,6 +4273,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_smoke)
 
     sp = sub.add_parser("app", help="build a project via the SDK (consumer)")
+    sp.add_argument("--size-report", action="store_true",
+                    help="enable linker maps and a target inventory in the SDK consumer build cache")
     sp.add_argument("--delivery-profile", choices=("embedded", "authoring"), default="embedded",
                     help="embedded shipment (default) or optional external-VM authoring SDK")
     sp.add_argument("project")
@@ -4060,6 +4285,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--exe", help="expected artifact filename")
     sp.add_argument("--registry-proof", help="actual Web registry receipt; audit the previous artifact without rebuilding")
     sp.add_argument("--configure-only", action="store_true", help="configure, skip build")
+    sp.add_argument("--asset-closure", action="store_true",
+                    help="embedded native Release: select/authenticate authored asset dependencies; Dist already selects its cooked closure")
     sp.add_argument("--clean", action="store_true")
     sp.set_defaults(func=cmd_app)
 
@@ -4091,6 +4318,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(func=cmd_platform_build)
 
     sp = sub.add_parser("editor", help="build the first-party editor")
+    sp.add_argument("--iterate", action="store_true", help="reuse an admitted native Ninja graph for source and asset iteration")
     sp.add_argument("--delivery-profile", choices=("embedded", "authoring"), default="embedded",
                     help="embedded shipment (default) or optional external-VM authoring SDK")
     add_arch(sp)
@@ -4204,8 +4432,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-j", "--jobs", type=int, default=None,
                     help="ctest parallelism (default 8, or "
                          "$CTEST_PARALLEL_LEVEL when set)")
-    sp.add_argument("--suite", choices=("all", "engine", "editor", "consumer"), default="all",
-                    help="build and run one ownership domain (default: every registered test)")
+    sp.add_argument("--suite", choices=("all", "engine", "editor", "consumer", "midi"), default="all",
+                    help="build and run one domain, or MIDI in a dedicated test tree (default: all)")
     sp.add_argument("--filter", help="CTest test-name regular expression")
     sp.add_argument("--target", action="append",
                     help="explicit build target (repeatable; requires --filter; default suite aggregate)")
@@ -4292,6 +4520,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("xp-guest-exports", help="Read-only pinned XP DLL export inventory",
                         parents=[_xp_tool("xp_guest_exports").build_parser()], add_help=False)
     sp.set_defaults(func=cmd_xp_guest_exports)
+
+    sp = sub.add_parser("desktop", help="manage the current user's Open With JCE Editor registration")
+    sp.add_argument("action", choices=("install", "remove"))
+    sp.add_argument("--editor", required=True, help="exact native editor executable path")
+    sp.set_defaults(func=cmd_desktop)
 
     sp = sub.add_parser("targets", help="print the desktop target matrix")
     sp.set_defaults(func=cmd_targets)

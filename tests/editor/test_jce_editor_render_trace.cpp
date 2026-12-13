@@ -40,9 +40,10 @@ static struct {
     JceRenderer *renderer;
     JceOffscreenTarget *bridge;
     JceCamera *play_camera;
+    bool stats_frame_completed;
 } g;
 static struct {
-    bool impostor, probe;
+    bool impostor, probe, loading;
     unsigned impostor_queries, probe_queries, probe_polls, scene_admitted, game_admitted;
     unsigned cancels, scene_destroys, scene_clears, renderer_releases, edits;
     unsigned bake_cancels, bake_polls, bake_submits, capture_submits, progress_bars;
@@ -57,6 +58,7 @@ static struct {
     JceReflectionProbeComponent *panel_probe = nullptr;
 } ports;
 static JceScene *jce_state_get_scene() { return ports.scene; }
+static bool jce_state_is_scene_loading() { return ports.loading; }
 static int jce_state_get_play_state() { return ports.play_state; }
 static JceSceneRenderer *jce_editor_get_scene_renderer() { return s_sr.scene_renderer; }
 static JceCamera *game_display_camera_internal() { return ports.camera; }
@@ -79,7 +81,6 @@ extern "C" void jce_scene_probe_capture_cancel() { ++ports.cancels; ports.probe 
 
 /* Exact production pre-layout callsite, with real ImGui focus observations. */
 static void production_probe_host(uint32_t w = 800, uint32_t h = 600) {
-    const ImGuiIO &io = ImGui::GetIO();
 #include JCE_TEST_EDITOR_PROBE_HOST_BODY
 }
 
@@ -90,6 +91,8 @@ static std::vector<int> g_entity_order, g_entity_sidecar;
 static uint64_t g_entity_order_gen;
 static void jce_roots_invalidate() {}
 static void jce_state_clear_selection() {}
+/* Document/borrowed-FS retirement has its complete-owner fixture separately. */
+extern "C" void jce_editor_game_render_release_document_context(void) {}
 static void probe_renderer_release_port() {
     CHECK_FALSE(ports.probe); CHECK(ports.cancels > 0);
     ++ports.renderer_releases; ports.renderer_alive = false;
@@ -299,13 +302,14 @@ TEST_CASE("phase collection remains independent from disabled canonical tracing"
     CHECK(stats.recorded_events == 0); CHECK(stats.tasks_submitted == 0);
 }
 
-TEST_CASE("real ImGui focus clip invalid and explicit capture keep original policy and typed causes") {
+TEST_CASE("real ImGui reports one visibility or capture decision independent of focus") {
     TraceFixture trace; GuiFixture gui;
     const ImVec2 start(16, 24), size(200, 100);
     JceEditorViewportPolicyReason reason = JceEditorViewportPolicyReason::Admitted;
     bool expected = true;
     SUBCASE("visible") {}
-    SUBCASE("focus lost") { ImGui::GetIO().AppFocusLost = true; reason = JceEditorViewportPolicyReason::FocusLost; expected = false; }
+    SUBCASE("visible while unfocused") { ImGui::GetIO().AppFocusLost = true; }
+    SUBCASE("clipped while unfocused") { ImGui::GetIO().AppFocusLost = true; reason = JceEditorViewportPolicyReason::Clipped; expected = false; }
     SUBCASE("clipped") { reason = JceEditorViewportPolicyReason::Clipped; expected = false; }
     SUBCASE("invalid before capture") { reason = JceEditorViewportPolicyReason::InvalidLayout; expected = false; }
     SUBCASE("capture overrides focus and clip") { ImGui::GetIO().AppFocusLost = true; reason = JceEditorViewportPolicyReason::Capture; }
@@ -325,6 +329,7 @@ TEST_CASE("actual Scene early admission preserves precedence probe progress and 
     uint32_t width = 640;
     SUBCASE("admitted") { expected_admit = 1; }
     SUBCASE("uninitialized wins over zero extent and both bakes") { s_sr.initialized = false; width = 0; ports.impostor = ports.probe = true; reason = JceEditorViewportRenderReason::Unavailable; }
+    SUBCASE("scene still loading") { ports.loading = true; reason = JceEditorViewportRenderReason::SceneLoading; }
     SUBCASE("renderer missing") { s_sr.renderer = nullptr; reason = JceEditorViewportRenderReason::Unavailable; }
     SUBCASE("zero extent wins over bakes") { width = 0; ports.impostor = ports.probe = true; reason = JceEditorViewportRenderReason::EmptyExtent; }
     SUBCASE("impostor wins over probe without polling") { ports.impostor = ports.probe = true; reason = JceEditorViewportRenderReason::ImpostorBusy; }
@@ -355,6 +360,7 @@ TEST_CASE("actual Game early admission preserves missing-owner Play guard and ba
     SUBCASE("impostor busy") { ports.impostor = ports.probe = true; reason = JceEditorViewportRenderReason::ImpostorBusy; }
     SUBCASE("probe yields without owning progress") { ports.probe = true; reason = JceEditorViewportRenderReason::ProbeBusy; }
     SUBCASE("renderer owner missing") { s_sr.scene_renderer = nullptr; }
+    SUBCASE("scene still loading") { ports.loading = true; reason = JceEditorViewportRenderReason::SceneLoading; }
     SUBCASE("scene missing") { ports.scene = nullptr; }
     SUBCASE("display camera missing") { ports.camera = nullptr; }
     SUBCASE("target missing") { g.bridge = nullptr; }
@@ -422,22 +428,22 @@ TEST_CASE("host pump progresses capture with Scene hidden and retains terminal-f
     balanced();
 }
 
-TEST_CASE("actual host wire preserves focus explicit-capture and positive-drawable policy") {
+TEST_CASE("actual host pumps probe capture on every positive drawable frame") {
     TraceFixture trace; GuiFixture gui;
     JceTestEnvironment frame("JCE_KPI_FRAME_LOG", nullptr), draw("JCE_KPI_DRAW_LOG", nullptr);
     JceTestEnvironment policy("JCE_KPI_FRAME_LOG_VIEWPORT", nullptr);
     ports.probe = true;
     uint32_t width = 800, height = 600;
     unsigned expected = 0;
-    SUBCASE("focus lost") { ImGui::GetIO().AppFocusLost = true; }
+    SUBCASE("focus lost") { ImGui::GetIO().AppFocusLost = true; expected = 1; }
     SUBCASE("zero width") { width = 0; }
     SUBCASE("zero height") { height = 0; }
     SUBCASE("foreground") { expected = 1; }
-    SUBCASE("explicit capture retains its prior background override") {
+    SUBCASE("explicit capture continues while unfocused") {
         ImGui::GetIO().AppFocusLost = true; frame.set("capture.csv"); expected = 1;
     }
-    SUBCASE("natural FrameLog does not override focus") {
-        ImGui::GetIO().AppFocusLost = true; frame.set("natural.csv"); policy.set("natural");
+    SUBCASE("natural FrameLog continues while unfocused") {
+        ImGui::GetIO().AppFocusLost = true; frame.set("natural.csv"); policy.set("natural"); expected = 1;
     }
     production_probe_host(width, height);
     CHECK(ports.probe_polls == expected); CHECK(ports.cancels == 0);

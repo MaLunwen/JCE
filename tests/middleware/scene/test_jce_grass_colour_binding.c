@@ -1,6 +1,10 @@
 /* Exact colour emission, geometry, directional lighting and view-mode owners.
  * Counted typed CPU ports model bgfx's uniform-name aliasing and ALL discard.
  * They establish command state/admission, never GPU completion or pixels. */
+/* Rename declarations, included-owner calls and port definitions together.
+ * The SDK support archive may also extract real camera/texture owners. */
+#define jce_camera_get_position fixture_camera_get_position
+#define jce_texture_colour_space fixture_texture_colour_space
 #include "unity.h"
 #include "middleware/scene/jce_sr_grass_colour.h"
 #include "renderer/jce_lighting_system_internal.h"
@@ -348,6 +352,7 @@ jce_mat4 sr_foliage_instance_matrix(const JceFoliageInstance *instance, float al
 static JceLightEnv light_env;
 void setUp(void)
 {
+    jce_pbr_set_receive_shadows_override(false);
     memset(&renderer, 0, sizeof renderer); memset(&field, 0, sizeof field);
     memset(&light_env, 0, sizeof light_env); memset(uniforms, 0, sizeof uniforms);
     memset(draws, 0, sizeof draws); memset(&s_lu, 0, sizeof s_lu);
@@ -415,7 +420,7 @@ void setUp(void)
     TEST_ASSERT_EQUAL_UINT16(renderer.u_grass_camera.idx, s_lu.camera_pos.idx);
     clear_writes();
 }
-void tearDown(void) {}
+void tearDown(void) { jce_pbr_set_receive_shadows_override(false); }
 
 static JceGrassColourReceipt submit_range(uint32_t start, uint32_t count, uint32_t layer)
 {
@@ -591,6 +596,52 @@ static void shadow_geometry_route_keeps_camera_and_deformation_without_colour_in
     TEST_ASSERT_EQUAL_UINT(0u, named(uniforms, "u_normalScale")->writes);
     TEST_ASSERT_EQUAL_UINT(0u, shadow_calls); TEST_ASSERT_EQUAL_UINT(0u, draw_count);
 }
+/* This fixture includes the complete real PBR binder, unlike the model
+ * producer's typed binder port. Check actual final u_normalScale.w here. */
+static void model_receive_scope_binds_each_original_material_and_restores(void)
+{
+    JcePbrMaterial material[2] = {jce_pbr_material_default(), jce_pbr_material_default()};
+    material[0].albedo_map.idx = 11u;
+    material[0].normal_map.idx = 21u;
+    material[0].normal_scale = .7f;
+    material[0].double_sided = true;
+    material[0].base_color_factor[0] = .2f;
+    material[1].albedo_map.idx = 12u;
+    material[1].receive_shadows_off = true;
+    material[1].base_color_factor[1] = .6f;
+    JcePbrMaterial before[2];
+    memcpy(before, material, sizeof before);
+    const bool outer = jce_pbr_set_receive_shadows_override(true);
+    TEST_ASSERT_FALSE(outer);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        clear_writes();
+        jce_pbr_material_bind(&material[i], NULL, 24u);
+        const float normal[4] = {i == 0u ? .7f : 0.0f, i == 0u ? 1.0f : 0.0f, 9.0f, 1.0f};
+        TEST_ASSERT_EQUAL_FLOAT_ARRAY(normal, named(uniforms, "u_normalScale")->value, 4u);
+        TEST_ASSERT_EQUAL_FLOAT_ARRAY(material[i].base_color_factor,
+            named(uniforms, "u_baseColorFactor")->value, 4u);
+        TEST_ASSERT_EQUAL_UINT16(11u+i, named(uniforms, "s_albedo")->texture);
+        TEST_ASSERT_EQUAL_UINT(1u, named(uniforms, "u_normalScale")->writes);
+    }
+    const bool inner = jce_pbr_set_receive_shadows_override(false);
+    TEST_ASSERT_TRUE(inner);
+    clear_writes();
+    jce_pbr_material_bind(&material[0], NULL, 24u);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, named(uniforms, "u_normalScale")->value[3]);
+    clear_writes();
+    jce_pbr_material_bind(&material[1], NULL, 24u);
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, named(uniforms, "u_normalScale")->value[3]);
+    jce_pbr_set_receive_shadows_override(inner);
+    TEST_ASSERT_TRUE(jce_pbr_force_receive_shadows_off);
+    jce_pbr_set_receive_shadows_override(outer);
+    TEST_ASSERT_FALSE(jce_pbr_force_receive_shadows_off);
+    clear_writes();
+    jce_pbr_material_bind(&material[0], NULL, 24u);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, named(uniforms, "u_normalScale")->value[3]);
+    TEST_ASSERT_EQUAL_MEMORY(before, material, sizeof before);
+    clear_writes();
+}
+
 static void expanded_range_uses_no_instance_buffer(void)
 {
     expanded_grass = true;
@@ -603,6 +654,51 @@ static void expanded_range_uses_no_instance_buffer(void)
     TEST_ASSERT_EQUAL_UINT32(2u, draws[0].count);
     TEST_ASSERT_EQUAL_UINT(0u, allocation_calls + availability_calls + roots_calls);
     assert_no_pending_writes();
+}
+static void transparent_pbr_modes_bind_expected_colour_and_alpha_factors(void)
+{
+    static const struct {
+        JceBlendMode mode;
+        uint64_t source_rgb, destination_rgb, source_alpha, destination_alpha;
+    } cases[] = {
+        {JCE_BLEND_NONE, BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+         BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA},
+        {JCE_BLEND_ALPHA, BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+         BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA},
+        {JCE_BLEND_ADD, BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_ONE,
+         BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_ONE},
+        {JCE_BLEND_MULTIPLY, BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
+         BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO},
+        {JCE_BLEND_PREMULTIPLIED_ALPHA, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+         BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA},
+    };
+    JcePbrMaterial material = jce_pbr_material_default();
+    material.alpha_mode = JCE_ALPHA_BLEND;
+    TEST_ASSERT_EQUAL_INT(JCE_BLEND_ALPHA, material.blend_mode);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        TEST_ASSERT_EQUAL_UINT(i, cases[i].mode);
+        material.blend_mode = cases[i].mode;
+        const uint64_t state = jce_pbr_material_render_state(&material);
+        const uint64_t expected = BGFX_STATE_BLEND_FUNC_SEPARATE(
+            cases[i].source_rgb, cases[i].destination_rgb,
+            cases[i].source_alpha, cases[i].destination_alpha);
+        TEST_ASSERT_EQUAL_HEX64(expected, state & BGFX_STATE_BLEND_MASK);
+        TEST_ASSERT_EQUAL_HEX64(0, state & BGFX_STATE_WRITE_Z);
+        TEST_ASSERT_EQUAL_HEX64(BGFX_STATE_DEPTH_TEST_LESS, state & BGFX_STATE_DEPTH_TEST_MASK);
+    }
+}
+
+static void opaque_and_mask_ignore_premultiplied_blend(void)
+{
+    JcePbrMaterial material = jce_pbr_material_default();
+    material.blend_mode = JCE_BLEND_PREMULTIPLIED_ALPHA;
+    const JceAlphaMode opaque_modes[] = {JCE_ALPHA_OPAQUE, JCE_ALPHA_MASK};
+    for (unsigned i = 0; i < sizeof opaque_modes / sizeof opaque_modes[0]; ++i) {
+        material.alpha_mode = opaque_modes[i];
+        const uint64_t state = jce_pbr_material_render_state(&material);
+        TEST_ASSERT_EQUAL_HEX64(0, state & BGFX_STATE_BLEND_MASK);
+        TEST_ASSERT_EQUAL_HEX64(BGFX_STATE_WRITE_Z, state & BGFX_STATE_WRITE_Z);
+    }
 }
 int main(void)
 {
@@ -617,5 +713,8 @@ int main(void)
     RUN_TEST(zero_directional_lights_publish_current_zero_counts_and_ambient);
     RUN_TEST(final_camera_view_modes_and_disabled_frame_inputs_keep_exact_values);
     RUN_TEST(shadow_geometry_route_keeps_camera_and_deformation_without_colour_inputs);
+    RUN_TEST(model_receive_scope_binds_each_original_material_and_restores);
+    RUN_TEST(transparent_pbr_modes_bind_expected_colour_and_alpha_factors);
+    RUN_TEST(opaque_and_mask_ignore_premultiplied_blend);
     return UNITY_END();
 }

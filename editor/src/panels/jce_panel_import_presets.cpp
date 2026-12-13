@@ -18,6 +18,7 @@
 
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_path.h>
+#include <jce/resource/jce_asset_format.h>
 #include <jce/tools/jce_imgui.hpp>
 #include "dialogs/jce_path_input.h"
 #include "core/jce_assetdb.h"
@@ -256,19 +257,12 @@ void load_presets(void)
 
 bool ext_is_texture(const std::string &ext)
 {
-    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga"
-        || ext == ".bmp" || ext == ".dds" || ext == ".ktx" || ext == ".ktx2";
+    return jce_asset_ext_is_texture(ext.c_str());
 }
 
-/* The extensions jce_cook_detect_type maps to JCEASSET_TYPE_SOUND.  Kept in
- * step with it by hand, as the texture and model lists above already are --
- * the alternative is reaching the cooker's table from the editor, which is a
- * bigger change than this unit and would be the right one to make when a
- * fourth list appears. */
 bool ext_is_audio(const std::string &ext)
 {
-    return ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac"
-        || ext == ".opus" || ext == ".m4a" || ext == ".aac";
+    return jce_asset_type_from_ext(ext.c_str()) == JCEASSET_TYPE_SOUND;
 }
 
 bool ext_is_model(const std::string &ext)
@@ -627,8 +621,12 @@ void draw_scan_section(void)
     ImGui::InputText(jce_editor_i18n("importPresets.scan.filter"), s.filter, sizeof(s.filter));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120);
+    static const char *const kind_keys[] = {
+        "lightExplorer.type.all", "importPresets.kind.texture",
+        "importPresets.kind.model", "preferences.audio.title"
+    };
     ImGui::Combo(jce_editor_i18n("importPresets.scan.kind"), &s.kind_filter,
-                 "All\0Texture\0Model\0Audio\0");
+                 jce_editor_i18n_combo(kind_keys, IM_ARRAYSIZE(kind_keys)));
     ImGui::SameLine();
     ImGui::Checkbox(jce_editor_i18n("importPresets.scan.onlyMissing"), &s.only_missing);
 
@@ -666,7 +664,7 @@ void draw_scan_section(void)
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(r.path.c_str());
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(jce_editor_i18n(r.kind == PK_TEXTURE ? "importPresets.kind.texture" : "importPresets.kind.model"));
+            ImGui::TextUnformatted(jce_editor_i18n(kind_keys[r.kind + 1]));
             ImGui::TableSetColumnIndex(2);
             if (!r.summary.empty()) {
                 if (r.report.ok && !r.report.warnings.empty())
@@ -811,8 +809,13 @@ void draw_preset_editor(Preset &p)
 {
     ImGui::InputText(jce_editor_i18n("importPresets.editor.name"), p.name, sizeof(p.name));
     int k = (int)p.kind;
+    static const char *const kinds[] = {
+        "importPresets.kind.texture",
+        "importPresets.kind.model",
+        "preferences.audio.title"
+    };
     if (ImGui::Combo(jce_editor_i18n("importPresets.editor.kind"), &k,
-                     "Texture\0Model\0Audio\0")) p.kind = (PresetKind)k;
+                     jce_editor_i18n_combo(kinds, IM_ARRAYSIZE(kinds)))) p.kind = (PresetKind)k;
     ImGui::Separator();
 
     if (p.kind == PK_AUDIO) {
@@ -826,7 +829,7 @@ void draw_preset_editor(Preset &p)
                                             "Decode to PCM"),
                          &p.aud.cook_mode, kModes, 3);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", jce_editor_i18n_id(
+                ImGui::SetTooltip("%s", jce_editor_i18n_text(
                     "importPresets.editor.cookMode.tip",
                     "Auto decodes sources under 2 MB. Always pays the decode "
                     "at cook time for a clip triggered often; Never keeps a "
@@ -852,13 +855,13 @@ void draw_preset_editor(Preset &p)
                              &sel, kRateNames, 6))
                 p.aud.sample_rate = kRates[sel];
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", jce_editor_i18n_id(
+                ImGui::SetTooltip("%s", jce_editor_i18n_text(
                     "importPresets.editor.sampleRate.tip",
                     "Source keeps the recorded rate. Halving the rate halves "
                     "the cooked bytes; 22050 is transparent for UI blips and "
                     "audibly wrong for music."));
         }
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "importPresets.editor.audioNoCodec",
             "No compression format or quality: this engine has no audio "
             "encoder, so a cooked clip is always PCM."));
@@ -876,7 +879,7 @@ void draw_preset_editor(Preset &p)
                                             "Colour space"),
                          &p.tex.colour_space, kSpaces, 3);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", jce_editor_i18n_id(
+                ImGui::SetTooltip("%s", jce_editor_i18n_text(
                     "importPresets.editor.colourSpace.tip",
                     "Auto keeps what the model importer recorded for this "
                     "texture, or the cooker's own guess. Only override when "
@@ -938,7 +941,7 @@ void draw_content(void)
         ImGui::PushID(i);
         char label[80];
         std::snprintf(label, sizeof(label), "[%c] %s",
-                      s.presets[i].kind == PK_TEXTURE ? 'T' : 'M',
+                      s.presets[i].kind == PK_TEXTURE ? 'T' : (s.presets[i].kind == PK_AUDIO ? 'A' : 'M'),
                       s.presets[i].name);
         if (ImGui::Selectable(label, s.selected == i)) s.selected = i;
         if (ImGui::BeginPopupContextItem("preset_ctx")) {

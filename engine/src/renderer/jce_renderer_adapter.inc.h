@@ -13,33 +13,49 @@
  * then, for native D3D Auto, the DXGI high-performance hardware order.
  * Unavailable, unrepresentable or refused choices use the display and driver
  * fallback. Values: "auto" (default), "integrated", "discrete",
- * "intel", "nvidia", "amd", or a raw hex vendor id such as "0x10DE". */
-static uint16_t adapter_vendor_from_name(const char *v)
+ * "intel", "nvidia", "amd", or a hex PCI vendor[:device] selection. */
+static uint16_t s_adapter_vendor_pref = BGFX_PCI_ID_NONE;
+static uint16_t s_adapter_device_pref;
+
+static bool adapter_parse_pci_id(const char *text, const char **end, uint16_t *id)
 {
-    if (!v || !v[0]) return BGFX_PCI_ID_NONE;
-    if (jce_strcasecmp(v, "auto") == 0)       return BGFX_PCI_ID_NONE;
-    if (jce_strcasecmp(v, "integrated") == 0 ||
-        jce_strcasecmp(v, "intel") == 0)      return BGFX_PCI_ID_INTEL;
-    if (jce_strcasecmp(v, "nvidia") == 0)     return BGFX_PCI_ID_NVIDIA;
-    if (jce_strcasecmp(v, "amd") == 0 ||
-        jce_strcasecmp(v, "ati") == 0)        return BGFX_PCI_ID_AMD;
-    /* "discrete": prefer NVIDIA, fall back to AMD if that adapter is absent.
-     * bgfx has no "any discrete" selector, so this is a best-effort hint --
-     * an unmatched vendor id makes bgfx fall back to the default adapter
-     * rather than fail, which is the behaviour we want. */
-    if (jce_strcasecmp(v, "discrete") == 0)   return BGFX_PCI_ID_NVIDIA;
-    if (v[0] == '0' && (v[1] == 'x' || v[1] == 'X'))
-        return (uint16_t)strtoul(v + 2, NULL, 16);
-    LOG_WARN(LOG_TAG, "unknown GPU adapter preference '%s'; using auto", v);
+    if (text[0] != '0' || (text[1] != 'x' && text[1] != 'X')) return false;
+    char *tail = NULL;
+    const unsigned long value = strtoul(text, &tail, 16);
+    if (tail == text + 2 || value == 0 || value > UINT16_MAX) return false;
+    *end = tail;
+    *id = (uint16_t)value;
+    return true;
+}
+
+static uint16_t adapter_vendor_from_name(const char *name, uint16_t *device)
+{
+    *device = 0;
+    if (!name || !name[0] || jce_strcasecmp(name, "auto") == 0) return BGFX_PCI_ID_NONE;
+    if (jce_strcasecmp(name, "integrated") == 0 ||
+        jce_strcasecmp(name, "intel") == 0) return BGFX_PCI_ID_INTEL;
+    if (jce_strcasecmp(name, "discrete") == 0 ||
+        jce_strcasecmp(name, "nvidia") == 0) return BGFX_PCI_ID_NVIDIA;
+    if (jce_strcasecmp(name, "amd") == 0 ||
+        jce_strcasecmp(name, "ati") == 0) return BGFX_PCI_ID_AMD;
+    const char *end;
+    uint16_t vendor, parsed_device;
+    if (adapter_parse_pci_id(name, &end, &vendor)) {
+        if (!*end) return vendor;
+        if (*end == ':' && adapter_parse_pci_id(end + 1, &end, &parsed_device) && !*end) {
+            *device = parsed_device;
+            return vendor;
+        }
+    }
+    LOG_WARN(LOG_TAG, "unknown GPU adapter preference '%s'; using auto", name);
     return BGFX_PCI_ID_NONE;
 }
 
-static uint16_t s_adapter_vendor_pref = BGFX_PCI_ID_NONE;
 static bool     s_adapter_pref_read;
 
 void jce_renderer_set_gpu_adapter_preference(const char *name)
 {
-    s_adapter_vendor_pref = adapter_vendor_from_name(name);
+    s_adapter_vendor_pref = adapter_vendor_from_name(name, &s_adapter_device_pref);
     s_adapter_pref_read   = true;
 }
 
@@ -53,9 +69,10 @@ static void apply_adapter_preference(bgfx_init_t *init)
         jce_renderer_set_gpu_adapter_preference(getenv("JCE_GPU_ADAPTER"));
     }
     init->vendorId = s_adapter_vendor_pref;
+    init->deviceId = s_adapter_device_pref;
     if (s_adapter_vendor_pref != BGFX_PCI_ID_NONE)
-        LOG_INFO(LOG_TAG, "GPU adapter preference: vendor 0x%04X",
-                 (unsigned)s_adapter_vendor_pref);
+        LOG_INFO(LOG_TAG, "GPU adapter preference: vendor 0x%04X device 0x%04X",
+                 (unsigned)s_adapter_vendor_pref, (unsigned)s_adapter_device_pref);
 }
 
 uint32_t jce_renderer_get_gpu_adapters(JceGpuAdapter *out, uint32_t cap)
@@ -87,6 +104,21 @@ static void log_gpu_adapters(void)
         jce_log_write(JCE_LOG_LEVEL_WARN, LOG_TAG, __FILE__, __LINE__,
             "GPU selected identity unavailable: backend=%s",
             bgfx_get_renderer_name(bgfx_get_renderer_type()));
+    }
+    if (s_adapter_vendor_pref != BGFX_PCI_ID_NONE) {
+        const uint16_t vendor = selected ? selected->vendorId : 0;
+        const uint16_t device = selected ? selected->deviceId : 0;
+        const char *result = "matched";
+        if (!vendor || (vendor == s_adapter_vendor_pref && s_adapter_device_pref && !device))
+            result = "unverified";
+        else if (vendor != s_adapter_vendor_pref || (s_adapter_device_pref && device != s_adapter_device_pref))
+            result = "driver-selected-other-device";
+        jce_log_write(strcmp(result, "matched") == 0 ? JCE_LOG_LEVEL_INFO : JCE_LOG_LEVEL_WARN,
+            LOG_TAG, __FILE__, __LINE__,
+            "GPU request result: %s backend=%s requested=0x%04X:0x%04X active=0x%04X:0x%04X",
+            result, bgfx_get_renderer_name(bgfx_get_renderer_type()),
+            (unsigned)s_adapter_vendor_pref, (unsigned)s_adapter_device_pref,
+            (unsigned)vendor, (unsigned)device);
     }
     JceGpuAdapter list[8];
     const uint32_t total = jce_renderer_get_gpu_adapters(list, 8);

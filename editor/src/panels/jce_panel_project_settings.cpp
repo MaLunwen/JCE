@@ -629,7 +629,7 @@ void draw_quality(void)
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(jce_editor_i18n_or(PS_KEY "shadowFilter", "Shadow Filter"));
-            static const char *k_filter_names[] = { "1-tap", "3x3", "5x5" };
+            static const char *k_filter_names[] = { "1×1", "3×3", "5×5" };
             for (int c = 1; c <= 4; ++c) {
                 ImGui::TableSetColumnIndex(c);
                 bool hi = (c - 1 == s_tier_idx);
@@ -665,7 +665,7 @@ void draw_quality(void)
 
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextDisabled("%s", jce_editor_i18n_id(PS_KEY "quality.applyNote",
+    ImGui::TextDisabled("%s", jce_editor_i18n_text(PS_KEY "quality.applyNote",
         "Apply writes Settings/RenderPipeline.rp.json so a BUILT game uses "
         "this tier too; it replaces a hand-authored pipeline."));
     if (ImGui::Button(jce_editor_i18n_id(PS_KEY "quality.apply", "q_apply"))) {
@@ -724,7 +724,7 @@ void draw_graphics(void)
         jce_texture_set_colour_space(cs != 0);
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+    ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
         PS_KEY "color_space.hint",
         "Linear decodes sRGB textures in the sampler and encodes the frame; "
         "Gamma does neither"));
@@ -770,7 +770,7 @@ void draw_graphics(void)
         "-- the default at High/Ultra -- the 3D scene is drawn to an offscreen "
         "target that is single-sampled, so this affects UI edges only; scene "
         "antialiasing there is TAA."));
-    static const char *aniso[] = {
+    const char *aniso[] = {
         jce_editor_i18n_or(PS_KEY "aniso.disabled", "Disabled"),
         jce_editor_i18n_or(PS_KEY "aniso.perTexture", "Per Texture"),
         jce_editor_i18n_or(PS_KEY "aniso.forced",   "Forced On"),
@@ -1593,10 +1593,10 @@ void draw_quality_levels(void)
                     const int live = jce_lighting_get_pixel_light_count();
                     ImGui::SameLine();
                     if (live > 0)
-                        ImGui::TextDisabled("(%s %d)", jce_editor_i18n_id(
+                        ImGui::TextDisabled("(%s %d)", jce_editor_i18n_text(
                             PS_KEY "quality.liveLabel", "live:"), live);
                     else
-                        ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+                        ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                             PS_KEY "quality.lightsUncapped", "live: all lights"));
                 }
                 const char *tx[] = {
@@ -1686,10 +1686,10 @@ void draw_quality_levels(void)
                     const int live = jce_engine_get_target_fps();
                     ImGui::SameLine();
                     if (live > 0)
-                        ImGui::TextDisabled("(%s %d)", jce_editor_i18n_id(
+                        ImGui::TextDisabled("(%s %d)", jce_editor_i18n_text(
                             PS_KEY "quality.liveLabel", "live:"), live);
                     else
-                        ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+                        ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                             PS_KEY "quality.fpsUncapped", "live: uncapped"));
                 }
                 if (ImGui::DragFloat(jce_editor_i18n("projectSettings.quality.lodBias"),

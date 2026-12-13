@@ -1,5 +1,39 @@
 # tools/ — reusable automation
 
+test_renderer_platform_chain.py verifies platform orders, menu filtering
+and shader profiles. test_bundle_shader_refs.py checks that each cook target
+collects its expected program variants using the production profile callback.
+jce_determinism.py checks both the admitted backend
+and the final GL request. The standalone passive window test uses the
+shared deterministic clock, while callers of run_passive own their timing.
+
+Run `python tools/collect_binary_sizes.py --repo . --output reports/sizes` to
+measure built products in the repository and its manifest-bearing projects.
+Use `--project PATH` for external consumers and `--compare reports/previous`
+for path-matched deltas. The collector writes an overview, per-file layouts and
+available PAK contents. Disk ranges reconcile to file length. Link maps, virtual
+memory, SDK archives and build/dist copies are separate views. For a single
+artifact or a shipping directory use `tools/gen_binsize_report.py --inventory`
+with `--root` and `--json`; an explicit `--link-map BINARY=MAP` adds attribution.
+
+`normalize_lf.py` owns working-tree LF checks and repairs for Git-visible first-party text.
+The media updater uses the same planner before writing its backup. Windows native scripts
+follow the CRLF exceptions in .gitattributes. Run the check or fix directly or use the
+CMake targets `lf-check` and `lf-fix`.
+
+JSON-consuming jce_pak, jce_cook and jce_bundle_pack operations each own one
+optional Core parser lease around the CLI operation. The shared SDL-only main
+bootstrap and non-JSON bin2obj remain independent. Pak's existing fatal helpers
+are synchronous CLI work (including stack-context SDL directory enumeration and
+qsort callbacks); its sole private owner slot is caller-serialized. Each of the
+22 former exit(1) calls releases that lease through pak_fail_exit before the
+same real process exit. No atexit or production longjmp is added. This change
+closes the JSON retention only; other pre-existing abrupt-exit file/SDL/heap
+resources are not thereby certified. Actual entry/fatal-owner controls use a
+typed operation port and a nonreturning test exit; real child status probes
+remain separate from whole-tool/SDK acceptance.
+
+
 `editor_play_screenshots.py` is the bounded screenshot receipt helper for
 `editor_play_diagnostic.py`. The diagnostic requests up to eight native Game
 images in the first Play schedule using explicit natural size, without OS
@@ -158,7 +192,8 @@ startup resolver and public renderer enums/declarations. Counted typed UI/config
 ports observe canonical selection, unknown previews, persistence and genuine
 restart hints. Old string selection, restart and save controls compile and fail
 ordinary assertions; neither those ports nor a compiler run certify physical UI
-input, backend startup or hot swapping.
+input, backend startup or hot swapping. In the XP fixture the simulated
+provider also lists WebGPU. Both the menu and startup must reject it.
 
 - build/: build driver, installed-SDK acceptance and pristine source acquisition.
 - lint/ and audit/: source, ABI, dependency, format and policy gates.
@@ -257,11 +292,42 @@ Shader compilation keeps each native tree's generated output isolated.
 compile_shaders.cmake routes through shader_cache.py when its existing Python
 interpreter is available; otherwise the direct compiler path remains. The cache
 uses the shared build/cache_lock.py kernel lock and verifies each blob checksum.
-Keys include compiler bytes, complete arguments except the output destination,
-and declared source/varying/include bytes. A verified byte-identical local output
+SCHEMA2 keys include compiler path/bytes, complete arguments except the output
+destination, working directory, and a freshly proved literal source/varying
+include closure from shader_dependencies.py. Every conditional branch is
+scanned. The pinned bgfx shaderc/FCPP protocol has ordered repeated -i roots,
+an appended top-source directory, and quoted-local lookup using the raw name.
+The proof conservatively unions local, ordered -i, top-source and CWD candidates
+for both include forms; it hashes and recurses every existing match, rather than
+assuming a first match. Canonical targets plus every candidate's existence/search
+position are keyed, so a new higher-priority header cannot preserve a stale HIT.
+CLI source/varying/search paths containing dot segments bypass the fine cache;
+literal include dot segments retain their OS spelling through open (never
+abspath/normpath before a symlink). Physical-file/includer-context dedup bounds
+cycles without replacing a lexical sibling search by the target's directory.
+Source reads/graph/namespace work have explicit bounds. Comments respect string/
+character literals after line splicing. Dynamic, unresolved, volatile or
+unsupported preprocessing gets an explicit uncached bypass with no cache
+admission; indirect/unknown output CLI is refused. Bypass uses the same temporary
+output publication and declared-input race guard, not a claim that unknown
+dependencies were proved. No SCHEMA1/historical-blob bootstrap is enabled.
+For supported CMake generators, each backend output writes its own compiler
+depfile. The group lint target orders compilation. The build observes the
+source, varying definition, literal includes, include search directories where
+a new file may take precedence, and extra includes reported by shaderc.
+Depfile-mode blobs have a separate key namespace. Unproved, dynamic or
+unexpected native inputs never enter it. The SDK installs shader_cache.py,
+shader_dependencies.py, the lock helper and the native depfile normalizer.
+Without Python, shaderc supplies the native dependency list. Older generators
+without depfile support retain conservative build dependencies. A change to
+the dependency proof policy must also update its owner/schema.
+A verified byte-identical local output
 keeps its timestamp, including when a conservative input change recompiles to
-the same bytes. Ninja restat can then avoid downstream packing. Compiler failure or changed inputs
-must preserve the previous local output. Never seed it from unverified old
+the same bytes. Ninja restat can then avoid downstream packing. Compiler failure
+or observed input/namespace changes before/after admission or compilation must
+preserve the previous local output. Fresh file identity witnesses also reject
+an observed edit-and-restore during compilation; this is not continuous locking
+of external source writers. Never seed it from unverified old
 shader binaries or copy native build trees; JCE_SHADER_CACHE_DIR selects an
 explicit alternative cache location.
 
@@ -489,7 +555,11 @@ its content checksum is XXH32(seed=0), with SHA256 for installed identities.
 Only verified owned stale stock files may be retired, and unknown binary files
 reject the operation. editor_lifecycle_probe.py observes real hidden Play/Stop
 phases and full scene restoration independently of performance INFO logs; it
-never converts missing timing evidence into a performance PASS. Optional --trace
+never converts missing timing evidence into a performance PASS.
+The retained-order scene-handle bijection also renames only the known
+`BoneAttachment.target` reference: non-boolean integer >=0, with every nonzero
+value present in that snapshot. Zero remains inactive. Retargeting and every
+other component field still participate in exact restoration comparison. Optional --trace
 requests a continuous CPU lifecycle stream in the probe's UUID evidence directory, without
 forcing worker mode. Artifact hashes include the saved stream; actual required
 phase coverage is checked separately by lifecycle_trace_report.py, not inferred
@@ -1114,3 +1184,74 @@ executables can complete a capture without supporting newly requested detail.
 Actual child/process/CSV and omitted-forwarder controls stay in the existing
 tools/tests/test_editor_play_diagnostic.py suite; generated rows are CPU protocol
 fixtures, never native application or GPU performance evidence.
+
+## Renderer owner fixture maintenance
+
+Material cleanup controls consume the real private depth-shader header, including
+its slot count and invalid-handle sentinel, through typed dependency ports. Shadow
+admission controls select the unique actual admission call and its return boundary;
+mutable prose comments are not a source extraction contract. Grass reset ports
+retain the five water/underwater/fcluster retry and failure booleans consumed by
+the complete current owner. Missing cleanup, warning-reset and admission mutations
+must fail ordinary assertions with the expected exit code and marker; compile
+errors, crashes and arbitrary nonzero exits do not qualify as negative controls.
+
+## CI source-gate enforcement
+
+The existing ci.yml lint job runs complete source lint, audit unit controls and
+the architecture audit on every push, pull request, schedule and dispatch. Its
+Conan/PyYAML prerequisites precede all consumers. Host C/C++ controls require a
+compiler; absent local tools remain explicitly unavailable, never native PASS.
+Suite steps collect actual outcomes after earlier failures unless cancelled;
+the final always-run summary accepts only three success outcomes and exits 1
+for failed, skipped, cancelled or missing results. Use outcome, not the success
+conclusion manufactured by continue-on-error. Native jobs keep their independent
+changes dependency and push/scheduled concurrency groups stay separate.
+test_ci_v0149_build_blockers.py loads the actual YAML and executes its actual
+summary shell with controlled statuses, including an ordinary warning-only
+false-success negative. These controls are not a hosted Actions execution.
+
+The native jce_pak and jce_bundle_pack target source closures include the shared
+Bundle loader and Resource project-identity owner. The loader and pack-cache
+checks call that owner directly; a focused fixture that manually lists it does
+not certify either actual SDK target. Preserve these small offline closures
+without pulling complete renderer, scene or resource layer libraries into them.
+
+
+Script binding publication has one transaction owner,
+`scriptgen/gen_script_bindings.py`. Both generators' `--write` entry points
+validate authored structure first, render API/language/C ABI outputs in memory,
+then validate explicit prospective registration/header dependencies before any
+publication. Default checks continue to inspect actual disk outputs and reject
+registration omissions, C ABI drift and removed API entries. Publication stages
+known changed outputs, preserves unchanged timestamps, and rolls back prior
+bytes/absence on reported IO failure; it is not multi-file crash or power-loss
+atomicity. `tools/audit/tests/test_scriptgen_transaction.py` exercises actual CLI
+additive growth from stale outputs, omitted registrations/declarations, invalid
+source/refusal, unchanged warm writes and publication failure. Lua/JVM/native
+execution remains separate. Owned-string differential releasers are selected by
+manifest role, retaining existing allocation-release observation.
+
+Staging owns a temporary from creation through buffered flush/close. A failed
+write or terminal close attempts unlink even before that path enters the
+publication table. Preserve the original failure when close or unlink also
+refuses; report retained paths through exception notes and the writer CLI.
+Earlier staged cleanup cannot mask that primary error. A refused unlink is
+explicit incomplete cleanup, never a claim that no temporary remains. Scoped
+real-temporary controls cover delayed flush/close, dual failures and retained
+paths alongside the existing bytes/prior-absence rollback controls.
+
+tools/validation/passive_window.py is an opt-in Windows test runner for
+trusted JCE GUI executables. Create a private working directory, start hidden
+and nonfocusable, and show only the owned SDL window at HWND_BOTTOM with
+SWP_NOACTIVATE. Never restore, refocus, raise or change the styles of a window.
+Record observations separately from rendering metrics. A visible flag may
+still mean occlusion. Supplement foreground polling with out-of-context
+EVENT_SYSTEM_FOREGROUND events filtered to the test child PID. Fail closed
+before showing if registration fails. Neither covers events before attachment.
+tools/tests/test_passive_window.py uses simulated windows, not desktop proof.
+
+Use test_renderer_platform_chain and test_apple_surface_policy under tools/tests
+for host-side backend selection. Provider configuration probes require pinned
+bgfx sources. Only a signed application on Apple hardware can validate its
+actual surface, presentation and embedded Vulkan framework.

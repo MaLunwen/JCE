@@ -11,7 +11,7 @@
  * Play transaction composes its preview cap. The engine owns the one
  * sleep/deadline mechanism. No renderer or clock owner. */
 struct JceEditorCadenceRates {
-    int active = 60, idle = 30, background = 5, play_background = 15, play = 60;
+    int active = 60, idle = 0, background = 0, play = 60;
 };
 static constexpr const char *JCE_EDITOR_CADENCE_ACTIVE = "editor.frame_rate.active";
 static constexpr const char *JCE_EDITOR_CADENCE_IDLE = "editor.frame_rate.idle";
@@ -28,7 +28,6 @@ inline JceEditorCadenceRates jce_editor_cadence_rates(const JceEditorConfig &cfg
         jce_editor_cadence_rate(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_ACTIVE, defaults.active), defaults.active),
         jce_editor_cadence_rate(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_IDLE, defaults.idle), defaults.idle),
         jce_editor_cadence_rate(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, defaults.background), defaults.background),
-        jce_editor_cadence_rate(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, defaults.play_background), defaults.play_background),
         jce_editor_cadence_rate(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_PLAY, defaults.play), defaults.play)
     };
 }

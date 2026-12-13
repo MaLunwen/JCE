@@ -7,6 +7,17 @@ cmake_minimum_required(VERSION 3.20)
 #  supplied via a test stub, so no physics is needed either.             #
 # ----------------------------------------------------------------------- #
 
+jce_add_unit_test(test_jce_midi
+    SOURCES test_jce_midi.c
+    LINK    jce_audio jce_core miniaudio::miniaudio)
+target_include_directories(test_jce_midi PRIVATE "${CMAKE_SOURCE_DIR}/engine/src")
+
+include(midi_codec_policy.cmake)
+
+if(JCE_TEST_SUITE STREQUAL "midi")
+    return()
+endif()
+
 jce_add_unit_test(test_jce_audio_occlusion
     SOURCES test_jce_audio_occlusion.c
     LINK    jce_core jce_audio)
@@ -217,3 +228,5 @@ jce_add_unit_test(test_jce_audio_file SOURCES test_jce_audio_file.c LINK jce_cor
 include("${CMAKE_CURRENT_LIST_DIR}/master_lifecycle_controls.cmake")
 
 include(miniaudio_com_controls.cmake)
+
+include(webaudio_controls.cmake)

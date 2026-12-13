@@ -14,6 +14,41 @@ from pathlib import Path
 import re
 import subprocess
 
+def browser_provider_args(source: Path | None, env: dict, report, dry_run=False) -> list[str]:
+    """Resolve the SDK provider after Conan install. Never edit or fetch sources here."""
+    single = ["-DJCE_WEBGPU_BROWSER=OFF", "-UJCE_WEBGPU_BGFX_SOURCE_ROOT"]
+    if env.get("JCE_WEBGL_ONLY") == "1" and source is None:
+        report("Building the requested WebGL 2 only SDK")
+        return single
+    if source is None:
+        if dry_run:
+            report("WebGPU auto detection requires the resolved Conan source cache")
+            return single
+        root = Path(__file__).resolve().parents[2]
+        recipe = (root / "conanfile.py").read_text(encoding="utf8")
+        pinned = re.search(r'self\.requires\("(bgfx/[0-9.-]+)"\)', recipe)
+        if not pinned:
+            raise ValueError("No pinned bgfx requirement in conanfile.py")
+        try:
+            result = subprocess.run(["conan", "cache", "path", pinned[1], "--folder=source"],
+                                    env=env, capture_output=True, text=True, timeout=20, check=True)
+            cached = Path(result.stdout.strip())
+            if not cached.is_absolute():
+                raise ValueError("missing cache path")
+            source = cached / "src"
+            for name in ("bgfx/src/amalgamated.cpp", "bx/include/bx/bx.h", "bimg/include/bimg/bimg.h"):
+                if not (source / name).is_file():
+                    raise ValueError("missing " + name)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            report(f"WARNING WebGPU source unavailable ({error}). Building WebGL 2 only. "
+                   "Use --webgpu-bgfx-source DIR to require the dual provider.")
+            return single
+    # prepare_bgfx.py validates the hashes again when staging. A mismatched
+    # source must fail qualification instead of silently changing the SDK.
+    report(f"Web SDK backends WebGPU -> WebGL 2 (source {source})")
+    return ["-DJCE_WEBGPU_BROWSER=ON", f"-DJCE_WEBGPU_BGFX_SOURCE_ROOT={source.resolve()}"]
+
+
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?")
 _HEADERS = (
     "system/include/emscripten/html5.h",

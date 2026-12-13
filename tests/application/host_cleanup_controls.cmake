@@ -1,12 +1,19 @@
-set(_host_cleanup_sdl "${CMAKE_SOURCE_DIR}/engine/src/application/jce_main_sdl.c")
-set(_host_cleanup_jni "${CMAKE_SOURCE_DIR}/engine/src/application/jce_jni_bridge.c")
+get_filename_component(_host_cleanup_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(_host_cleanup_fixture "${CMAKE_CURRENT_LIST_DIR}")
+include("${_host_cleanup_root}/tests/cmake/JceGeneratedFixture.cmake")
+if(NOT JCE_HOST_CLEANUP_LINKS)
+    set(JCE_HOST_CLEANUP_LINKS jce_core)
+endif()
+set(_host_cleanup_sdl "${_host_cleanup_root}/engine/src/application/jce_main_sdl.c")
+set(_host_cleanup_jni "${_host_cleanup_root}/engine/src/application/jce_jni_bridge.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_host_cleanup_sdl}" "${_host_cleanup_jni}")
 file(READ "${_host_cleanup_sdl}" _host_cleanup_sdl_source)
 file(READ "${_host_cleanup_jni}" _host_cleanup_jni_source)
 foreach(_host_cleanup_variant IN ITEMS current old_sdl_clear old_jni_free
         old_sdl_ack old_jni_ack old_sdl_final_refusal old_sdl_ack_before_free
-        old_sdl_foreign_context old_sdl_reentrant_guard)
+        old_sdl_foreign_context old_sdl_reentrant_guard
+        missing_sdl_registration missing_jni_registration)
     set(_host_cleanup_target test_jce_host_cleanup)
     set(_host_cleanup_kind unit)
     set(_host_cleanup_selected_sdl "${_host_cleanup_sdl}")
@@ -14,7 +21,11 @@ foreach(_host_cleanup_variant IN ITEMS current old_sdl_clear old_jni_free
     if(NOT _host_cleanup_variant STREQUAL "current")
         set(_host_cleanup_kind contract)
         string(APPEND _host_cleanup_target "_${_host_cleanup_variant}")
-        if(_host_cleanup_variant STREQUAL "old_sdl_clear")
+        if(_host_cleanup_variant MATCHES "^missing_(sdl|jni)_registration$")
+            set(_host_cleanup_owner "${CMAKE_MATCH_1}")
+            set(_host_cleanup_wire "    jce_app_register_desc_v1();")
+            set(_host_cleanup_old "    /* ordinary omitted fixed entry registration */")
+        elseif(_host_cleanup_variant STREQUAL "old_sdl_clear")
             set(_host_cleanup_owner sdl)
             set(_host_cleanup_wire "            if (!jce_engine_try_destroy(&host->engine)) return SDL_APP_CONTINUE;")
             set(_host_cleanup_old "            (void)jce_engine_try_destroy(&host->engine); host->engine = NULL;")
@@ -59,10 +70,10 @@ foreach(_host_cleanup_variant IN ITEMS current old_sdl_clear old_jni_free
         set(_host_cleanup_selected_${_host_cleanup_owner} "${_host_cleanup_output}")
     endif()
     jce_add_unit_test(${_host_cleanup_target} KIND ${_host_cleanup_kind}
-        SOURCES test_jce_host_cleanup.c LINK jce_core
-        INCLUDES "${CMAKE_SOURCE_DIR}/engine/src")
+        SOURCES "${_host_cleanup_fixture}/test_jce_host_cleanup.c" LINK ${JCE_HOST_CLEANUP_LINKS}
+        INCLUDES "${_host_cleanup_root}/engine/src")
     target_include_directories(${_host_cleanup_target} BEFORE PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/host_cleanup_ports")
+        "${_host_cleanup_fixture}/host_cleanup_ports")
     target_compile_definitions(${_host_cleanup_target} PRIVATE
         JCE_TEST_SDL_HOST_OWNER="${_host_cleanup_selected_sdl}"
         JCE_TEST_JNI_HOST_OWNER="${_host_cleanup_selected_jni}")
@@ -97,7 +108,7 @@ if(Python3_Interpreter_FOUND)
         endif()
         add_test(NAME ${_host_java_name}
             COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/test_jce_java_host_cleanup.py"
+                "${_host_cleanup_fixture}/test_jce_java_host_cleanup.py"
                 --work-dir "${CMAKE_CURRENT_BINARY_DIR}/java-host-cleanup"
                 --variant "${_host_java_variant}" ${_host_java_home_args} ${_host_java_args})
         set_tests_properties(${_host_java_name} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77

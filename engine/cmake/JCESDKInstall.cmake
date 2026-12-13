@@ -162,7 +162,21 @@ function(jce_register_sdk_install)
 		return()
 	endif()
 
+	# FDK is linked through the merged archive only. Keep its standalone
+	# install rules out of the SDK and preserve existing shared prefixes.
+	if(JCE_PATENTED_CODECS_ENABLED AND TARGET fdk-aac)
+		get_target_property(_fdk_dir fdk-aac BINARY_DIR)
+		get_property(_fdk_private DIRECTORY "${_fdk_dir}" PROPERTY EXCLUDE_FROM_ALL)
+		if(NOT _fdk_private)
+			message(FATAL_ERROR "JCE SDK: fdk-aac must be EXCLUDE_FROM_ALL")
+		endif()
+	endif()
+
 	jce_collect_static_libs(JCE _jce_sdk)
+	if(JCE_WEBGPU_BROWSER)
+		# The browser provider is already included as an owned archive.
+		list(FILTER _jce_sdk_FILES EXCLUDE REGEX "/libbgfx[.]a$")
+	endif()
     # Ship the canonical AV1 archive separately so its complete symbol set can
     # override bimg's embedded fallback without force-loading unrelated codecs.
     jce_collect_static_libs(dav1d::dav1d _jce_av1_codec)
@@ -197,16 +211,17 @@ function(jce_register_sdk_install)
 	# imported libs.  GCC/Clang expose these symbols from the standard
 	# library automatically; no extra glob needed on Linux/macOS.
 	if(MSVC)
-		set(_extra_libs "")
+		set(_sdk_lib_dirs "")
 		foreach(_f IN LISTS _jce_sdk_FILES)
 			get_filename_component(_d "${_f}" DIRECTORY)
-			file(GLOB _siblings "${_d}/absl_*.lib" "${_d}/absl_*.a")
-			list(APPEND _extra_libs ${_siblings})
+			list(APPEND _sdk_lib_dirs "${_d}")
 		endforeach()
-		if(_extra_libs)
-			list(APPEND _jce_sdk_FILES ${_extra_libs})
-			list(REMOVE_DUPLICATES _jce_sdk_FILES)
-		endif()
+		list(REMOVE_DUPLICATES _sdk_lib_dirs)
+		foreach(_d IN LISTS _sdk_lib_dirs)
+			file(GLOB _siblings CONFIGURE_DEPENDS "${_d}/absl_*.lib" "${_d}/absl_*.a")
+			list(APPEND _jce_sdk_FILES ${_siblings})
+		endforeach()
+		list(REMOVE_DUPLICATES _jce_sdk_FILES)
 	endif()
 
 	list(LENGTH _jce_sdk_TARGETS _n_owned)
@@ -224,7 +239,8 @@ function(jce_register_sdk_install)
 	foreach(_f IN LISTS _jce_sdk_FILES)
 		string(APPEND _rsp_content "\"${_f}\"\n")
 	endforeach()
-	file(WRITE "${_rsp_imported}" "${_rsp_content}")
+	# Configure at stable content so an unchanged closure keeps both fat libraries.
+	file(CONFIGURE OUTPUT "${_rsp_imported}" CONTENT [=[${_rsp_content}]=])
 
 	# Owned libs use generator-expressions (paths only known at build time)
 	# so they must stay on the command line.  We write them via file(GENERATE)
@@ -241,7 +257,7 @@ function(jce_register_sdk_install)
 	# Empty placeholder rsp — the merge driver requires both files to exist
 	# even when one half is intentionally empty (core vs deps split).
 	set(_empty_rsp "${_merge_dir}/empty.rsp")
-	file(WRITE "${_empty_rsp}" "")
+	file(CONFIGURE OUTPUT "${_empty_rsp}" CONTENT "")
 
 	# ---- Normally linked first-party fallback libs ------------------- #
 	# These targets are merged with dependencies, not the force-loaded core,
@@ -292,7 +308,7 @@ function(jce_register_sdk_install)
 				-DRSP_OWNED=${_deps_extra_rsp}
 				-P "${_driver}"
 			DEPENDS "${_rsp_imported}" "${_deps_extra_rsp}" "${_driver}"
-				${_deps_extra_targets}
+				${_jce_sdk_FILES} ${_deps_extra_targets}
 			VERBATIM)
 
 	elseif(EMSCRIPTEN)
@@ -326,6 +342,7 @@ function(jce_register_sdk_install)
 				-DJCE_SDK_EMSCRIPTEN=1
 				-P "${_unix_driver}"
 			DEPENDS "${_rsp_imported}" "${_deps_extra_rsp}" "${_unix_driver}"
+				${_jce_sdk_FILES} ${_deps_extra_targets}
 			VERBATIM)
 
 	elseif(APPLE OR UNIX)
@@ -359,6 +376,7 @@ function(jce_register_sdk_install)
 				-DJCE_SDK_APPLE=${_is_apple}
 				-P "${_unix_driver}"
 			DEPENDS "${_rsp_imported}" "${_deps_extra_rsp}" "${_unix_driver}"
+				${_jce_sdk_FILES} ${_deps_extra_targets}
 			VERBATIM)
 
 	else()
@@ -485,6 +503,15 @@ include([==[${CMAKE_SOURCE_DIR}/cmake/JCEStageShaderStock.cmake]==])
 	install(DIRECTORY "${CMAKE_SOURCE_DIR}/engine/shaders/pbr/"
 		DESTINATION "${_engine_share_root}/shader_include"
 		FILES_MATCHING PATTERN "*.sh")
+	# Public PBR includes reference reconstruction by name and sky helpers
+	# relative to their own directory. Preserve both paths for SDK shaders.
+	install(FILES "${CMAKE_SOURCE_DIR}/engine/shaders/ssr/screen_reconstruct.sh"
+		DESTINATION "${_engine_share_root}/shader_include")
+	install(FILES
+		"${CMAKE_SOURCE_DIR}/engine/shaders/standard/sky_cloud_geometry.sh"
+		"${CMAKE_SOURCE_DIR}/engine/shaders/standard/sky_preetham_math.sh"
+		"${CMAKE_SOURCE_DIR}/engine/shaders/standard/sky_stylise.sh"
+		DESTINATION "${_engine_share_root}/standard")
 	# Project-scaffolding templates consumed by jce_project_create_from_template().
 	# Editor's "New Project" walks share/jce/templates/<tpl_name>/...
 	if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/engine/templates")
@@ -515,10 +542,18 @@ include([==[${CMAKE_SOURCE_DIR}/cmake/JCEStageShaderStock.cmake]==])
 				"${CMAKE_CURRENT_BINARY_DIR}/JCEConfig.cmake"
 				"${CMAKE_CURRENT_BINARY_DIR}/JCEConfigVersion.cmake"
 				"${CMAKE_SOURCE_DIR}/cmake/JCESDKHelpers.cmake"
+				"${CMAKE_SOURCE_DIR}/cmake/jce_web_linked_pak.c.in"
+				"${CMAKE_SOURCE_DIR}/cmake/jce_web_single_file.js"
+				"${CMAKE_SOURCE_DIR}/cmake/jce_compact_web.cjs"
 				"${CMAKE_SOURCE_DIR}/cmake/JCESDKTarget.cmake"
 				"${CMAKE_SOURCE_DIR}/engine/src/os/platform/jce_webgl_interop.js"
 				"${CMAKE_SOURCE_DIR}/tools/shader_lint.py"
+				"${CMAKE_SOURCE_DIR}/tools/shader_cache.py"
+				"${CMAKE_SOURCE_DIR}/tools/shader_dependencies.py"
+				"${CMAKE_SOURCE_DIR}/tools/shader_depfile.cmake"
 			DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/JCE")
+		install(FILES "${CMAKE_SOURCE_DIR}/tools/build/cache_lock.py"
+			DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/JCE/build")
 		install(FILES "${CMAKE_SOURCE_DIR}/tools/shader_stock_policy.cmake"
 			DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/JCE")
 		install(FILES "${CMAKE_SOURCE_DIR}/tools/compile_shaders.cmake"
@@ -526,47 +561,6 @@ include([==[${CMAKE_SOURCE_DIR}/cmake/JCEStageShaderStock.cmake]==])
 			RENAME JCECompileShaders.cmake)
 	else()
 		message(WARNING "JCE SDK: ${_pkg_config_in} missing.")
-	endif()
-
-	# ---- Clean up redundant standalone artefacts ------------------- #
-	# The vendored fdk-aac CMakeLists.txt carries its own                #
-	# `install(TARGETS fdk-aac …)` + header install rules that fire      #
-	# whenever the upstream subdirectory is added.  We don't want those: #
-	# fdk-aac is already merged into jce_engine_core${SUFFIX} (see       #
-	# _owned_rsp above), and consumer projects only ever consume AAC     #
-	# through `<jce/api_audio.h>`, never fdk-aac directly.  Stripping    #
-	# the standalone lib + headers shaves ~6 MB and prevents accidental  #
-	# double-link / pulled-in CRT symbol collisions on the consumer end. #
-	if(JCE_PATENTED_CODECS_ENABLED)
-		# fdk-aac's own CMakeLists.txt fires install(TARGETS fdk-aac …) and
-		# header install rules whenever we add_subdirectory it.  Strip those
-		# artefacts: fdk-aac is already inside jce_engine_core/deps, and
-		# consumers only reach it through <jce/api_audio.h>.
-		install(CODE [[
-			foreach(_redundant_lib
-					"${CMAKE_INSTALL_PREFIX}/lib/fdk-aac.lib"
-					"${CMAKE_INSTALL_PREFIX}/lib/libfdk-aac.a")
-				if(EXISTS "${_redundant_lib}")
-					message(STATUS "JCE SDK: removing redundant ${_redundant_lib}")
-					file(REMOVE "${_redundant_lib}")
-				endif()
-			endforeach()
-			set(_redundant_inc "${CMAKE_INSTALL_PREFIX}/include/fdk-aac")
-			if(IS_DIRECTORY "${_redundant_inc}")
-				message(STATUS "JCE SDK: removing redundant ${_redundant_inc}")
-				file(REMOVE_RECURSE "${_redundant_inc}")
-			endif()
-			set(_redundant_cmake "${CMAKE_INSTALL_PREFIX}/lib/cmake/fdk-aac")
-			if(IS_DIRECTORY "${_redundant_cmake}")
-				message(STATUS "JCE SDK: removing redundant ${_redundant_cmake}")
-				file(REMOVE_RECURSE "${_redundant_cmake}")
-			endif()
-			set(_redundant_pc "${CMAKE_INSTALL_PREFIX}/lib/pkgconfig/fdk-aac.pc")
-			if(EXISTS "${_redundant_pc}")
-				message(STATUS "JCE SDK: removing redundant ${_redundant_pc}")
-				file(REMOVE "${_redundant_pc}")
-			endif()
-		]])
 	endif()
 
 	message(STATUS "JCE SDK: install rules registered (prefix=${CMAKE_INSTALL_PREFIX})")

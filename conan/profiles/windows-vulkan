@@ -1,0 +1,5 @@
+# Select the pinned provider's Vulkan swapchain fix and successful device observations.
+[conf]
+bgfx/1.146.9306-550:tools.cmake.cmaketoolchain:extra_variables={"CMAKE_PROJECT_INCLUDE": "{{ profile_dir | replace('\\', '/') }}/../../cmake/JCEBgfxVulkanSwapchain.cmake"}
+bgfx/1.146.9306-550:tools.info.package_id:confs=["user.jce:vulkan_swapchain"]
+bgfx/1.146.9306-550:user.jce:vulkan_swapchain=sample-field-device-v2

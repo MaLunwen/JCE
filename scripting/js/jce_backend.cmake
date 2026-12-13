@@ -41,3 +41,13 @@ set(JCE_BACKEND_SDK_IMPORT_SIMPLE OFF)
 # in the shipped-language contract so a stale VM archive cannot make the SDK
 # report JavaScript support after qjs was pruned.
 set(JCE_BACKEND_SDK_REQUIRES_LINK "qjs")
+
+# Only for a host that explicitly guarantees synchronous script callbacks.
+# QuickJS dispatch, property access and the numeric bindings below invoke
+# helpers indirectly. They cannot suspend in such a host. Keep Asyncify on
+# the rest of the program, including browser queue waits and asset loading.
+# Check these internal names when updating the pinned quickjs-ng library.
+set(JCE_BACKEND_WEB_SYNC_ENTRY
+    JS_CallInternal js_call_c_function JS_GetPropertyInternal JS_SetPropertyInternal2
+    js_write_float32 js_compose_affine_xyz js_affine_view
+    js_query_intervals_1d js_separate_circles)

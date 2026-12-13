@@ -144,6 +144,22 @@ typedef struct {
     uint32_t layer_mask;
 } JcePointLightDesc;
 
+#define JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW 9u
+
+/* Supplement the renderer's ordinary fixed PBR point/spot environment on
+ * modern shaders. Supply world-space positions and linear RGB in contribution
+ * order. Lights are copied and must be unshadowed, with a positive finite
+ * radius and finite nonnegative intensity. Inactive zero-intensity lights
+ * are skipped. Use ordinary scene lights for the same frame's shadow casters.
+ * The supplemental list observes the remaining pixel-light budget and uses
+ * the ordinary light layer-mask convention. It does not enter clustered lists.
+ *
+ * Call on the renderer owner before encoding. Count zero clears the list.
+ * Returns false on invalid input, unsupported renderer or allocation failure,
+ * preserving the previous list. */
+JCE_API bool jce_renderer_set_fixed_point_light_overflow(JceRenderer *renderer,
+    const JcePointLightDesc *lights, uint32_t count);
+
 typedef struct {
     jce_vec3 position;
     jce_vec3 direction;       /* normalized direction the spot points */

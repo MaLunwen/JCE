@@ -19,7 +19,7 @@ extern "C" {
 /* Locale handle.
  *
  * The set of available locales is discovered at runtime by scanning
- * the editor PAK for ``i18n/*.json`` files — there is no compile-time
+ * the i18n directory in the editor PAK for JSON files — there is no compile-time
  * enum any more.  A ``JceLocale`` is just an index into the locale
  * registry; valid values are ``0 .. jce_editor_i18n_locale_count()-1``.
  *
@@ -33,29 +33,41 @@ extern "C" {
  *
  *     "_meta.nativeName": "한국어"
  *
- * If absent, the uppercased filename stem is used (``"ko"`` -> ``"KO"``). */
+ * Catalogs may set "_meta.fallback" to another installed code. Regional
+ * codes implicitly use their base language when no parent is specified.
+ * Missing values are looked up in that parent once, then in English.
+ *
+ * If the native name is absent, the uppercased filename stem is used (``"ko"`` -> ``"KO"``). */
 typedef int JceLocale;
 
 #define JCE_LOCALE_INVALID ((JceLocale)-1)
 #define JCE_LOCALE_EN      ((JceLocale)0)
 
 /* Hard cap on the number of installed locales.  Stack arrays sized by
-   this constant remain ABI-stable for callers that build language
+   this constant remain bounded for callers that build language
    pickers without heap allocation. */
-#define JCE_MAX_LOCALES    32
+#define JCE_MAX_LOCALES    128
 
 /* Stable identifier code for a locale (matches the JSON filename stem and
    the value persisted to JceEditorConfig.language).  Returns "en" for any
    out-of-range input so callers can use it as a safe default. */
 const char *jce_editor_i18n_locale_code(JceLocale locale);
 
-/* Parse a stable code (e.g. "en", "zh_cn", "ko") back to its enum value.
+/* Match a stored code or language tag, with ASCII case and '-'/'_'
+   treated equivalently. Prefer the exact installed locale, then regional
+   matching (e.g. es-MX -> es_419) and the installed base language.
    Returns JCE_LOCALE_EN when the code is unknown or NULL. */
 JceLocale   jce_editor_i18n_locale_from_code(const char *code);
 
 /* Native display name of a locale (UTF-8, written in that language) for
    use in language pickers.  Returns "English" for unknown locales. */
 const char *jce_editor_i18n_locale_native_name(JceLocale locale);
+
+/* Directly supplied nonempty UI keys as a percentage of the English
+   catalog for i18n/preview/<code>.json. Returns -1 for a complete-tier
+   catalog or an invalid handle. A full catalog takes precedence over a
+   preview of the same code. The denominator excludes _meta.* fields. */
+int jce_editor_i18n_locale_preview_percent(JceLocale locale);
 
 /* Initialize the i18n system and load all locale files from PAK. */
 bool jce_editor_i18n_init(const JcePakArchive *pak);
@@ -97,16 +109,19 @@ bool jce_editor_i18n_search_match(const char *key, const char *fallback, const c
 /* Number of discovered locales. */
 int jce_editor_i18n_locale_count(void);
 
-/* Look up a translated string and append "##id_suffix" for ImGui IDs.
-   Returns a pointer into a thread-local rotating buffer pool
-   (16 slots * 192 bytes), safe across many SameLine() calls per frame.
-   Pass id_suffix as the bare id (no leading "##"). */
+/* Display-only text for a read-only ImGui item or tooltip. Applies the
+   current label shaping to supported text. The result contains no widget ID. */
+const char *jce_editor_i18n_text(const char *key, const char *fallback);
+
+/* Format "<label>###<suffix>.<key>" for an ImGui control. The ID remains
+   stable when the visible translation changes. Sixteen alternating UI-thread
+   buffers accommodate long UTF-8 translations without shortening the ID. */
 const char *jce_editor_i18n_id(const char *key, const char *id_suffix);
 
 /* Build a NUL-separated combo string from i18n keys.
    Result: "<txt0>\0<txt1>\0...\0<txtN-1>\0\0" suitable for ImGui::Combo
    (immediate-mode array form). Returns a pointer into a rotating
-   buffer pool (8 slots * 1024 bytes); good for one frame. */
+   UI-thread buffer pool (8 slots). Slots grow to fit the complete list. */
 const char *jce_editor_i18n_combo(const char *const *keys, int count);
 
 #ifdef __cplusplus

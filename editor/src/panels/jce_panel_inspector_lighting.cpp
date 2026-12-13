@@ -270,7 +270,7 @@ void draw_comp_light(JceScene *scene, JceEntity e, uint64_t flags)
         if (ImGui::Checkbox(jce_editor_i18n_id("inspector.light.areaTwoSided",
                                                "Two Sided"), &l->two_sided))
             insp_undo_bool(&l->two_sided);
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "inspector.light.areaNoShadow",
             "area lights do not cast shadows in this engine"));
     }
@@ -635,11 +635,14 @@ void draw_comp_virtual_camera(JceVirtualCameraComponent *vc)
     if (ImGui::Checkbox(jce_editor_i18n_id("inspector.vcam.active", "vcam"), &vc->active))
         insp_undo_bool(&vc->active);
 
-    static const char *track_modes[] = {
-        "None", "Follow", "Look At", "Follow + Look At"
+    static const char *const track_modes[] = {
+        "panel.lighting.fog.mode.none",
+        "inspector.vcam.track.follow",
+        "inspector.vcam.lookAt",
+        "inspector.vcam.track.followLook"
     };
     int tm = vc->track_mode; if (tm < 0 || tm > 3) tm = 0;
-    if (ImGui::Combo(jce_editor_i18n_id("inspector.vcam.trackMode", "vcam"), &tm, track_modes, 4))
+    if (ImGui::Combo(jce_editor_i18n_id("inspector.vcam.trackMode", "vcam"), &tm, jce_editor_i18n_combo(track_modes, IM_ARRAYSIZE(track_modes))))
         insp_undo_set(&vc->track_mode, tm);
     ImGui::DragFloat(jce_editor_i18n_id("inspector.vcam.fov", "vcam"), &vc->fov_deg, 0.5f, 1.0f, 179.0f, "%.1f");
     insp_track_edit();

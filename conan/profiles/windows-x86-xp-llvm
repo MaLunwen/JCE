@@ -13,4 +13,4 @@ compiler.cppstd=20
 [conf]
 user.jce:windows_xp=True
 user.jce:ai_dispatch=False
-tools.info.package_id:confs=["user.jce:windows_xp_abi"]
+tools.info.package_id:confs+=["user.jce:windows_xp_abi"]

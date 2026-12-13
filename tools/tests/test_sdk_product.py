@@ -482,9 +482,10 @@ class SDKProducerIdentityTests(unittest.TestCase):
                     path.write_bytes(b"unexecuted build-host tool bytes"); tools[name] = path
                 install_base = tree.sdk
                 if config == "Debug": tree.sdk = install_base.parent / (install_base.name + "-debug")
-                actual_build = tree.root / "build/web/wasm-dist-sdk" if web else tree.build
+                actual_build = tree.root / "build/web/wasm/obj/sdk/dist-sdk" if web else tree.build
                 def run(command, **kwargs):
                     if "--install" in command:
+                        self.assertEqual(Path(command[command.index("--install") + 1]), actual_build)
                         tree.populate()
                         if not web:
                             for name, tool in tools.items(): tree.put("bin/" + tool.name, tool.read_bytes())
@@ -507,7 +508,9 @@ class SDKProducerIdentityTests(unittest.TestCase):
                      patch.object(driver, "_publish_sdk_product", wraps=original) as publish, \
                      contextlib.redirect_stdout(io.StringIO()):
                     driver._sdk_one(target, "dist" if web else "release", config, False, delivery_profile=tree.request["delivery"])
-                publish.assert_called_once(); tree.verify()
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[5], actual_build)
+                tree.verify()
 
     def test_missing_host_tools_require_explicit_degraded_policy_for_native_and_web(self):
         for web in (False, True):

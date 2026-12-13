@@ -173,6 +173,18 @@ JCE_API bool JCE_CALL jce_fs_write_all(JceFileSystem *fs, const char *virtual_pa
  * <sys/stat.h> directly.
  */
 
+/* Inspect the final component of a normalized path (no trailing separators
+ * except a filesystem root) without following a POSIX symlink or Windows
+ * reparse point. OTHER includes inaccessible and special files.
+ * Metadata describes this lookup only. It does not lock ancestors or paths. */
+typedef enum JceFsHostEntryKind {
+    JCE_FS_HOST_ENTRY_OTHER = 0,
+    JCE_FS_HOST_ENTRY_FILE,
+    JCE_FS_HOST_ENTRY_DIRECTORY,
+    JCE_FS_HOST_ENTRY_MISSING
+} JceFsHostEntryKind;
+JCE_API JceFsHostEntryKind JCE_CALL jce_fs_host_entry_kind(const char *path);
+
 /* Returns true iff `path` exists and is a regular file. */
 JCE_API bool JCE_CALL jce_fs_host_exists_file(const char *path);
 

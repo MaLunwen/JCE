@@ -101,6 +101,11 @@ def canonical_snapshot(value):
                 if type(terrain) is not int or terrain < 0 or (terrain and terrain not in handles):
                     raise ValueError("invalid or unresolved nearshore terrain handle")
                 props["terrain"] = handles[terrain] if terrain else 0
+            elif component.get("type") == "BoneAttachment":
+                target = component.get("target")
+                if type(target) is not int or target < 0 or (target and target not in handles):
+                    raise ValueError("invalid or unresolved bone attachment target handle")
+                component["target"] = handles[target] if target else 0
             elif component.get("type") == "Script":
                 params = component.get("params", [])
                 if not isinstance(params, list):

@@ -1,19 +1,14 @@
 name: ci
 
-# EVERY BRANCH, not a named three.  The list used to be [main, master,
-# develop]; the branch this project actually develops on is
-# audit-p0-fixes-2026-08-31, so nothing ran at all -- a CI configuration that
-# is present, syntactically valid and silent is the worst of the three states.
-#
-# `schedule` drives the second tier (see the TIERS note below).
-on:
+"on":
   push:
     branches: ["**"]
-  pull_request:
   schedule:
-    # 04:00 UTC daily -- the heavy tier, off the interactive path.
-    - cron: "0 4 * * *"
-  workflow_dispatch:
+    # The admission job selects alternating Mondays before any checkout.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
 
 env:
   CONAN_HOME: ${{ github.workspace }}/.conan2
@@ -23,68 +18,111 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   CMAKE_BUILD_PARALLEL_LEVEL: "2"
 
-# Cancel superseded runs on the same ref.
+  PIP_NO_INPUT: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_RETRIES: "0"
+  PIP_DEFAULT_TIMEOUT: "30"
+  GIT_TERMINAL_PROMPT: "0"
+
 concurrency:
-  # Scheduled audits and interactive pushes on main must not cancel each other.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'interactive' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
-# ── TIERS, and why ────────────────────────────────────────────────────────
-#
-# TIER 1 -- `lint` -- runs on EVERY push and PR.  It needs no compiler and no
-# GPU: the lint suite, the public C ABI snapshot, both script generators, the
-# audit suite's own unit tests and the architecture audit.  Minutes, not tens
-# of minutes.  It is also the tier that catches the things a build cannot see
-# -- an ABI break, a layering violation, a copyleft dependency, a README whose
-# numbers stopped being true.
-#
-# Native desktop gates run for code changes on push/PR and always on
-# schedule/dispatch. Documentation-only changes retain the lint gate.
 jobs:
   changes:
     name: classify native changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
+      active: ${{ steps.cadence.outputs.active }}
       native: ${{ steps.paths.outputs.native }}
     steps:
+      - id: cadence
+        name: Admit pushes and alternating UTC weeks
+        timeout-minutes: 1
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import datetime, json, os
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          event = os.environ["GITHUB_EVENT_NAME"]
+          active = event == "push"
+          if event == "schedule":
+              # The run creation date is stable across runner delays and manual reruns.
+              api = os.environ["GITHUB_API_URL"].rstrip("/")
+              repo = os.environ["GITHUB_REPOSITORY"]
+              run_id = os.environ["GITHUB_RUN_ID"]
+              request = Request(f"{api}/repos/{repo}/actions/runs/{run_id}",
+                                headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+              with urlopen(request, timeout=15) as response:
+                  record = json.load(response)
+              created = datetime.datetime.fromisoformat(record["created_at"].replace("Z", "+00:00"))
+              day = created.astimezone(datetime.timezone.utc).date()
+              week = (day - datetime.date(2024, 1, 1)).days // 7
+              active = week % 2 == 0
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              print(f"active={str(active).lower()}", file=out)
+          print(f"{event}: {'running CI' if active else 'off week; skipping CI'}")
+
       - uses: actions/checkout@v4
+        id: checkout
+        if: github.event_name == 'push'
+        timeout-minutes: 2
+        continue-on-error: true
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+          fetch-depth: 2
       - id: paths
         name: Detect code changes conservatively
+        if: steps.cadence.outputs.active == 'true'
         shell: python
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
         run: |
-          import json, os, subprocess
+          import json, os, re, subprocess
           from pathlib import Path
-          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          name = os.environ["GITHUB_EVENT_NAME"]
-          base = event.get("pull_request", {}).get("base", {}).get("sha") if name == "pull_request" else event.get("before")
           native = True
-          if name in ("push", "pull_request") and base and set(base) != {"0"}:
-              diff = subprocess.run(["git", "diff", "--name-only", "-z", base, "HEAD"], capture_output=True)
-              if diff.returncode == 0:
-                  paths = diff.stdout.decode("utf-8", errors="replace").split("\0")
-                  native = any(path and not (path.endswith(".md") or path.startswith(("docs/", ".docs/"))) for path in paths)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write("native=" + str(native).lower() + "\n")
+          if os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["CHECKOUT_OUTCOME"] == "success":
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              base = event.get("before") or ""
+              if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base) and set(base) != {"0"}:
+                  if subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode:
+                      # A multi-commit or force push may exceed the shallow checkout.
+                      try:
+                          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", base],
+                                         capture_output=True, timeout=35)
+                      except subprocess.TimeoutExpired:
+                          print("Previous commit fetch timed out; using full native coverage.")
+                  diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"], capture_output=True)
+                  if diff.returncode == 0:
+                      paths = diff.stdout.decode("utf-8", errors="replace").split("\0")
+                      native = any(path and not (path.endswith(".md") or path.startswith(("docs/", ".docs/"))) for path in paths)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              print(f"native={str(native).lower()}", file=out)
 
-  # ---------------------------------------------------------------------------
-  # Fast lint gate. Runs on every PR before any expensive build.
-  # ---------------------------------------------------------------------------
   lint:
     name: lint (structural + style)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    needs: changes
+    if: needs.changes.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # The lint suite executes Conan-backed unit tests and YAML ownership
-      # parsing; install those test prerequisites before the suite.
+      - name: Install lint test prerequisites
+        timeout-minutes: 4
+        run: |
+          python -m pip install "conan>=2.0,<3" "PyYAML>=6,<7"
+          conan profile detect --force
+      - name: Verify CI policy and binary inventory
+        timeout-minutes: 2
+        run: python -m unittest -v tools.tests.test_ci_workflows tools.tests.test_binary_inventory tools.tests.test_collect_binary_sizes
       - name: Fast first-party file-size budget
         run: python tools/lint/check_file_size.py
       - name: Fast engine-layer dependencies
@@ -97,106 +135,61 @@ jobs:
         run: python tools/build/full_layout_contract.py --check
       - name: Verify full-layout negative controls
         run: python -m unittest discover -s tools/tests -p test_full_layout_contract_v11.py -v
-      - name: CI #61 C99 and managed-output regression controls
+      - name: Verify C99 and managed-output regression controls
         run: python -m unittest discover -s tools/tests -p test_ci_v0149_build_blockers.py -v
       - name: Verify Conan Lua source-cache helper guards
         run: python -m unittest discover -s tools/tests -p test_ci_seed_lua_source.py -v
-      - name: Install lint test prerequisites
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: |
-          python -m pip install "conan>=2.0,<3" "PyYAML>=6,<7"
-          conan profile detect --force
       - name: Run all lints
         id: full_lint
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 14
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python tools/lint/run_all.py
-
-      # The public C ABI gate, as its own named step.
-      #
-      # run_architecture_audit.py also runs it (its CHECKS list, gating), but
-      # only after `pip install conan` and `conan profile detect` -- so an ABI
-      # break could not be seen until an unrelated toolchain step succeeded,
-      # and when it was seen it was reported inside a step named "deps, ABI
-      # boundaries, licences" whose most common failure is a Conan hiccup.
-      # This needs no toolchain and says what it is.
-      # --committed, NOT the bare invocation this step used to run.  The bare
-      # mode answers about the WORKING TREE and fails only on a break; on a
-      # clean CI checkout that sounds equivalent and is not.  Measured: a
-      # parser mutation that shreds every public struct body leaves the bare
-      # mode printing OK and exiting 0, because the damage scores as MOVED --
-      # emitting lines like `MOVED struct X - declared in h -> h`, a header
-      # moved to itself, which the bare mode treats as a pass.  --committed
-      # catches it (exit 1, "51 disagreements") and additionally checks
-      # PROVENANCE: that the declarations recorded are the committed ones, not
-      # a contributor's uncommitted headers.  tools/lint/run_all.py:67 has
-      # always passed --committed; CI did not, so the two tiers disagreed
-      # about what "the ABI gate is green" means.
-      #
-      # This is expected to be RED on arrival, and that is the point of the
-      # change rather than an accident of it: three declarations currently
-      # drift, all from JceSceneRenderingSettings gaining wind_direction_x,
-      # wind_direction_z and temperature_c INSERTED at index 40 -- which moves
-      # cloud_density from 40 to 43 and every field after it.  An
-      # already-compiled consumer reading cloud_density now reads
-      # wind_direction_x.  The fix is `--update --committed` by whoever knows
-      # that insertion was intended; a warning cannot un-ship an ABI break
-      # that has already reached an SDK consumer, a Lua binding or the JNI
-      # bridge.
       - name: Public C ABI snapshot (removals / signature changes)
         run: python tools/audit/check_abi_snapshot.py --committed
-
-      # The scripting surface's manifest gate, in the same fast tier and for
-      # the same reason: it needs no toolchain.  It reads jce_script.h and
-      # jce_script.c and fails naming the member when the host grows without
-      # an exposure decision.
       - name: Scripting manifest (totality / registration parity)
         run: python tools/scriptgen/gen_script_bindings.py
-
-      # The C ABI backend of the same manifest, in the same toolchain-free
-      # tier.  What it guards is the shared library's EXPORT SET, which is the
-      # scripting sandbox boundary: the .def, the version script and the
-      # expected-export table are all emitted from script-api.json, and a
-      # hand-edit to any of them is what this catches before a build does.
       - name: Scripting C ABI (generated export set)
         run: python tools/scriptgen/gen_script_c_abi.py
-
-      # The gate's own unit tests.  check_abi_snapshot.py was blind to every
-      # record containing a nested anonymous member for as long as it existed;
-      # a gate fix that is itself unguarded is not a fix.
       - name: Audit tooling unit tests
         id: audit_units
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 6
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python -m unittest discover -s tools/audit/tests -p "test_*.py" -v
-
-      # The audit suite's licence gate resolves the Conan graph to prove no
-      # copyleft entered the HOST dependency closure. Without Conan on PATH
-      # that gate SKIPS (by design — a contributor offline must still be able
-      # to run the suite), so CI must install it or the gate is decorative.
-      # Only recipe metadata is needed, so this resolves in seconds and never
-      # builds a package.
       - name: Architecture audit (deps, ABI boundaries, licences)
         id: arch_audit
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 10
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python tools/audit/run_architecture_audit.py
-
-  # ---------------------------------------------------------------------------
-  # Desktop build matrix. Runs independently of lint; native errors remain fatal.
-  #
-  # Real SDK builds use the canonical driver on every desktop runner.
-  # Package caches are reusable; native build trees are not copied between jobs.
-  # ---------------------------------------------------------------------------
-      - name: Report advisory lint failures without blocking native jobs
-        if: ${{ always() && (steps.full_lint.outcome == 'failure' || steps.audit_units.outcome == 'failure' || steps.arch_audit.outcome == 'failure') }}
+      - name: Enforce complete source-gate results
+        id: source_gate_summary
+        if: ${{ always() }}
         shell: bash
+        env:
+          FULL_LINT_OUTCOME: ${{ steps.full_lint.outcome }}
+          AUDIT_UNITS_OUTCOME: ${{ steps.audit_units.outcome }}
+          ARCH_AUDIT_OUTCOME: ${{ steps.arch_audit.outcome }}
         run: |
-          echo '::warning title=JCE advisory lint::Full lint or audit found issues; see failing step and job summary. Native builds and required fast gates retain their real exit codes.'
-          echo '## Advisory lint findings (not a clean pass)' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Full lint: ${{ steps.full_lint.outcome }}' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Audit tests: ${{ steps.audit_units.outcome }}' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Architecture audit: ${{ steps.arch_audit.outcome }}' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '## Required source-gate results'
+            printf 'Full lint: %s\n' "${FULL_LINT_OUTCOME:-missing}"
+            printf 'Audit tests: %s\n' "${AUDIT_UNITS_OUTCOME:-missing}"
+            printf 'Architecture audit: %s\n' "${ARCH_AUDIT_OUTCOME:-missing}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${FULL_LINT_OUTCOME:-}" != success ||
+                "${AUDIT_UNITS_OUTCOME:-}" != success ||
+                "${ARCH_AUDIT_OUTCOME:-}" != success ]]; then
+            echo '::error title=JCE source gates::Every required lint and audit must finish successfully; see recorded outcomes.'
+            exit 1
+          fi
+
+  scheduled-architecture:
+    needs: changes
+    if: github.event_name == 'schedule' && needs.changes.outputs.active == 'true'
+    uses: ./.github/workflows/ci-architecture.yml
+
   build:
     name: build ${{ matrix.os }}
     if: needs.changes.outputs.native == 'true'
@@ -218,20 +211,27 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Reuse Conan package cache
-        uses: actions/cache@v4
+      - name: Restore Conan package cache
+        id: cache
+        uses: actions/cache/restore@v4
+        timeout-minutes: 4
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ${{ env.CONAN_HOME }}
           key: conan-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('conanfile.py', 'conan.lock', 'conan/profiles/**') }}
           restore-keys: conan-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install Conan
-        run: |
-          pip install --upgrade pip
-          pip install "conan>=2.0" ninja
-          conan profile detect --force
+      - name: Install build dependencies
+        timeout-minutes: 5
+        run: python -m pip install "conan>=2.0,<3" ninja
+      - name: Detect Conan profile
+        run: conan profile detect --force
 
-      - name: Seed verified Conan Lua 5.4.8 source cache
+      - name: Warm the verified Lua source cache
+        timeout-minutes: 4
+        continue-on-error: true
         run: python tools/build/ci_seed_lua_source.py
       - uses: actions/setup-dotnet@v4
         with:
@@ -241,57 +241,52 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Build the public SDK
+        if: runner.os != 'Windows' || (github.ref_name != github.event.repository.default_branch && github.event_name != 'schedule')
         run: python scripts/jce.py sdk --variant release --no-debug --profiling off
-
-  # ---------------------------------------------------------------------------
-  # SDK consumer closure — the stub-PAK regression guard.
-  # The independent installed-SDK smoke consumer validates cooked embedded
-  # assets independently of user game sources. User projects own their
-  # consumer checks; the generic engine workflow has no project-specific paths.
-  # Gated to main/dispatch until the toolchain is proven green on CI runners;
-  # promote to a PR gate (drop the `if`) once stable.
-  # See scripts/jce.py and contracts/source-layout.json
-  # ---------------------------------------------------------------------------
-  sdk-consumer:
-    name: sdk-consumer (installed SDK + embedded assets)
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    runs-on: windows-2022
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Reuse Conan package cache
-        uses: actions/cache@v4
+      - name: Build Windows SDK and validate installed consumers
+        if: runner.os == 'Windows' && (github.ref_name == github.event.repository.default_branch || github.event_name == 'schedule')
+        run: python scripts/jce.py sdk --arch x64 --variant release --no-debug --profiling off --smoke
+      - name: Save Conan package cache
+        if: success() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 5
+        continue-on-error: true
         with:
           path: ${{ env.CONAN_HOME }}
           key: conan-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('conanfile.py', 'conan.lock', 'conan/profiles/**') }}
-          restore-keys: conan-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install Conan + Ninja
-        run: |
-          pip install --upgrade pip
-          pip install "conan>=2.0" ninja
-          conan profile detect --force
-      - name: Seed verified Conan Lua 5.4.8 source cache
-        run: python tools/build/ci_seed_lua_source.py
-      - uses: actions/setup-dotnet@v4
+      - name: Measure built SDK consumers
+        id: sizes
+        if: success() && github.event_name == 'schedule' && needs.changes.outputs.active == 'true'
+        timeout-minutes: 4
+        continue-on-error: true
+        run: python tools/collect_binary_sizes.py --output "${{ runner.temp }}/jce-consumer-sizes"
+      - name: Upload SDK size reports
+        if: success() && github.event_name == 'schedule' && needs.changes.outputs.active == 'true' && steps.sizes.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 2
+        continue-on-error: true
         with:
-          dotnet-version: "8.0.x"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Build SDK and validate independent consumer + cooked assets
-        run: python scripts/jce.py sdk --arch x64 --variant release --no-debug --smoke
-  # ---------------------------------------------------------------------------
-  # Unit tests (Unity + CTest). Phase 1 hardening; covers L1-L2 first,
-  # expands to L3+ as suites land under tests/.
-  # ---------------------------------------------------------------------------
+          name: sdk-sizes-${{ runner.os }}-${{ runner.arch }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/jce-consumer-sizes/*.json
+            ${{ runner.temp }}/jce-consumer-sizes/overview.md
+          retention-days: 30
+          if-no-files-found: error
+
+  # Keep the original required-check identity without rebuilding the SDK.
+  sdk-consumer:
+    name: sdk-consumer (installed SDK + embedded assets)
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.outputs.native == 'true' && (github.ref_name == github.event.repository.default_branch || github.event_name == 'schedule') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the SDK matrix containing the Windows consumer run
+        env:
+          MATRIX_RESULT: ${{ needs.build.result }}
+        run: test "$MATRIX_RESULT" = success
+
   unit-tests:
     name: unit-tests ${{ matrix.os }}
     if: needs.changes.outputs.native == 'true'
@@ -324,20 +319,27 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Reuse Conan package cache
-        uses: actions/cache@v4
+      - name: Restore Conan package cache
+        id: cache
+        uses: actions/cache/restore@v4
+        timeout-minutes: 4
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ${{ env.CONAN_HOME }}
           key: conan-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('conanfile.py', 'conan.lock', 'conan/profiles/**') }}
           restore-keys: conan-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install Conan + Ninja
-        run: |
-          pip install --upgrade pip
-          pip install "conan>=2.0" ninja Pillow numpy
-          conan profile detect --force
+      - name: Install build dependencies
+        timeout-minutes: 5
+        run: python -m pip install "conan>=2.0,<3" ninja Pillow numpy
+      - name: Detect Conan profile
+        run: conan profile detect --force
 
-      - name: Seed verified Conan Lua 5.4.8 source cache
+      - name: Warm the verified Lua source cache
+        timeout-minutes: 4
+        continue-on-error: true
         run: python tools/build/ci_seed_lua_source.py
       - uses: actions/setup-dotnet@v4
         with:
@@ -359,3 +361,11 @@ jobs:
       - name: POSIX C99 declarations and negative control
         if: runner.os == 'Linux'
         run: python tests/os/platform/check_tcp_c99.py
+      - name: Save Conan package cache
+        if: success() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ env.CONAN_HOME }}
+          key: conan-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('conanfile.py', 'conan.lock', 'conan/profiles/**') }}

@@ -12,6 +12,7 @@
 #include <jce/os/core/jce_str.h>
 #include <jce/os/core/jce_thread.h>
 #include <jce/renderer/jce_render_pipeline.h>
+#include <jce/renderer/jce_render_settings.h>
 
 #include "jce_editor_dialogs_internal.h"
 #include "core/jce_assetdb.h"
@@ -24,6 +25,7 @@
 #include "core/jce_editor_new_project.h"
 #include "core/jce_editor_script_backends.h"
 #include "core/jce_editor_project_render_pipeline.h"
+#include "core/jce_editor_effective_render_settings.h"
 #include "core/jce_editor_project_state.h"
 #include "core/jce_editor_state.h"
 #include "core/jce_pak_key.h"
@@ -161,10 +163,41 @@ bool set_current_project_root(const char *path)
      * when the project has no valid RP asset.  This prevents project B from
      * inheriting the descriptor last applied by project A. */
     {
+        /* Match default-main boot layering: tier -> authored legacy
+         * quality/MSAA fallback -> explicit canonical RP asset. A
+         * project without an .rp.json is not necessarily 2x MSAA.
+         * A fresh settings load also prevents the previous project
+         * quality snapshot from leaking across this switch. */
+        JceProjectSettings current_quality{};
+        (void)jce_project_settings_load(&current_quality);
+        JceRenderSettings quality = jce_render_settings_default();
+        const JceProject *manifest = jce_editor_project_get();
+        const bool have_quality = jce_editor_effective_render_settings(
+            false, root, &quality, nullptr,
+            manifest ? manifest->source_assets : nullptr,
+            manifest ? manifest->cooked_assets : nullptr);
         JceRenderPipelineDesc pipeline{};
-        if (!jce_editor_project_render_pipeline_load(root, &pipeline))
-            jce_render_pipeline_preset_for_current_tier(&pipeline);
+        jce_render_pipeline_preset_for_current_tier(&pipeline);
+        if (have_quality) {
+            const int samples = quality.msaa;
+            pipeline.msaa_samples = static_cast<uint8_t>(
+                samples >= 16 ? 16 : samples >= 8 ? 8 :
+                samples >= 4 ? 4 : samples >= 2 ? 2 : 1);
+        }
         jce_render_pipeline_apply(&pipeline);
+        /* The engine resolver preserves this seeded fallback when
+         * msaa_samples is omitted, but respects explicit canonical
+         * values. Do not duplicate the RP JSON parser here. */
+        char settings_dir[1024] = {};
+        char pipeline_path[1024] = {};
+        if (jce_path_join(settings_dir, sizeof(settings_dir),
+                          root, "Settings") &&
+            jce_path_join(pipeline_path, sizeof(pipeline_path),
+                          settings_dir, "RenderPipeline.rp.json") &&
+            jce_fs_host_exists_file(pipeline_path)) {
+            jce_render_pipeline_apply_boot_mounted(
+                nullptr, pipeline_path, nullptr);
+        }
     }
 
     /* Install the project's asset-decryption key (if any) process-wide so
@@ -850,6 +883,103 @@ void jce_editor_dialog_open_project_set_path(const char *path)
     }
 }
 
+bool jce_editor_open_project_root(const char *root)
+{
+    if (!root || !root[0]) return false;
+    open_project_ensure_init();
+    const std::string project_root(root);
+    /* Retire Play before swapping the project-owned script modules. */
+    if (jce_state_get_play_state() != JCE_PLAY_STOPPED)
+        jce_state_stop();
+    if (!set_current_project_root(project_root.c_str())) return false;
+    if (!s_open_project.cfg_loaded)
+        jce_editor_config_load(&s_open_project.cfg);
+    jce_editor_config_add_recent(&s_open_project.cfg, project_root.c_str());
+    /* Record as last opened project (consumed by
+     * has_known_startup_project and the asset-browser root
+     * resolution at next boot). */
+    snprintf(s_open_project.cfg.last_project,
+             sizeof(s_open_project.cfg.last_project),
+             "%s", project_root.c_str());
+    jce_editor_config_save(&s_open_project.cfg);
+
+    /* Bind manifest source_assets, not the enclosing directory. */
+    route_project_asset_browser(project_root.c_str());
+    snprintf(s_open_project.manual_path,
+             sizeof(s_open_project.manual_path), "%s",
+             project_root.c_str());
+    jce_editor_layout_request_focus_scene_view();
+
+    /* JCE_PROJECT_SCENE_ROUTE_V2: a project open is a scene
+     * transition. The old project's scene may NOT keep running
+     * under the new project manifest or source-assets root.
+     * Try owned last_scene, then authored startup_scene. */
+    {
+        bool scene_loaded = false;
+        const JceProject *manifest = jce_editor_project_get();
+        /* Copy manifest fields before a scene load: a project
+         * transition can replace the manifest's storage. */
+        const std::string source =
+            (manifest && manifest->source_assets && manifest->source_assets[0])
+                ? manifest->source_assets : "assets";
+        const std::string startup_declared =
+            (manifest && manifest->startup_scene && manifest->startup_scene[0])
+                ? manifest->startup_scene : "";
+        char last_scene[512] = {};
+        if (jce_editor_pstate_get_str("last_scene", last_scene,
+                                      sizeof(last_scene)) &&
+            last_scene[0]) {
+            if (!jce_editor_scene_route::project_scene(
+                    project_root, source, last_scene)) {
+                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                    "Open Project: ignored foreign last_scene: %s",
+                    last_scene);
+            } else if (!jce_fs_host_exists_file(last_scene)) {
+                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                    "Open Project: last_scene missing: %s", last_scene);
+            } else {
+                scene_loaded = jce_state_load_scene_file_async(last_scene);
+                if (!scene_loaded)
+                    jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                        "Open Project: last_scene load failed: %s",
+                        last_scene);
+            }
+        }
+        if (!scene_loaded && !startup_declared.empty()) {
+            const std::string startup =
+                jce_editor_scene_route::startup_scene_path(
+                    project_root, source, startup_declared);
+            if (!startup.empty() &&
+                jce_fs_host_exists_file(startup.c_str())) {
+                scene_loaded = jce_state_load_scene_file_async(
+                    startup.c_str());
+                if (scene_loaded)
+                    jce_editor_console_log(
+                        "Open Project: loaded startup_scene %s",
+                        startup.c_str());
+            }
+            if (!scene_loaded)
+                jce_editor_console_log_level(JCE_CONSOLE_ERROR,
+                    "Open Project: startup_scene is unavailable or invalid: %s",
+                    startup_declared.c_str());
+        }
+        if (!scene_loaded) {
+            /* The UI's project-open action uses the unsaved
+             * scene confirmation gate. Do not leave an old
+             * project's entities attached to the new root. */
+            if (jce_state_new_default_scene())
+                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                    "Open Project: no loadable scene; opened a new default scene");
+            else
+                jce_editor_console_log_level(JCE_CONSOLE_ERROR,
+                    "Open Project: default scene initialization failed");
+        }
+    }
+
+    jce_editor_console_log("Opened project: %s", project_root.c_str());
+    return true;
+}
+
 void jce_editor_dialog_open_project(bool *p_open)
 {
     static bool was_open = false;
@@ -1062,95 +1192,7 @@ void jce_editor_dialog_open_project(bool *p_open)
             if (strlen(path) > 0) {
                 std::string project_root;
                 const bool resolved = resolve_project_root_path(path, &project_root);
-                /* Retire Play before swapping the project-owned script modules. */
-                if (resolved && jce_state_get_play_state() != JCE_PLAY_STOPPED)
-                    jce_state_stop();
-                if (resolved && set_current_project_root(project_root.c_str())) {
-                    if (!s_open_project.cfg_loaded)
-                        jce_editor_config_load(&s_open_project.cfg);
-                    jce_editor_config_add_recent(&s_open_project.cfg, project_root.c_str());
-                    /* Record as last opened project (consumed by
-                     * has_known_startup_project and the asset-browser root
-                     * resolution at next boot). */
-                    snprintf(s_open_project.cfg.last_project,
-                             sizeof(s_open_project.cfg.last_project),
-                             "%s", project_root.c_str());
-                    jce_editor_config_save(&s_open_project.cfg);
-
-                    /* Bind manifest source_assets, not the enclosing directory. */
-                    route_project_asset_browser(project_root.c_str());
-                    snprintf(s_open_project.manual_path,
-                             sizeof(s_open_project.manual_path), "%s",
-                             project_root.c_str());
-                    jce_editor_layout_request_focus_scene_view();
-
-                    /* JCE_PROJECT_SCENE_ROUTE_V2: a project open is a scene
-                     * transition. The old project's scene may NOT keep running
-                     * under the new project manifest or source-assets root.
-                     * Try owned last_scene, then authored startup_scene. */
-                    {
-                        bool scene_loaded = false;
-                        const JceProject *manifest = jce_editor_project_get();
-                        /* Copy manifest fields before a scene load: a project
-                         * transition can replace the manifest's storage. */
-                        const std::string source =
-                            (manifest && manifest->source_assets && manifest->source_assets[0])
-                                ? manifest->source_assets : "assets";
-                        const std::string startup_declared =
-                            (manifest && manifest->startup_scene && manifest->startup_scene[0])
-                                ? manifest->startup_scene : "";
-                        char last_scene[512] = {};
-                        if (jce_editor_pstate_get_str("last_scene", last_scene,
-                                                      sizeof(last_scene)) &&
-                            last_scene[0]) {
-                            if (!jce_editor_scene_route::project_scene(
-                                    project_root, source, last_scene)) {
-                                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                                    "Open Project: ignored foreign last_scene: %s",
-                                    last_scene);
-                            } else if (!jce_fs_host_exists_file(last_scene)) {
-                                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                                    "Open Project: last_scene missing: %s", last_scene);
-                            } else {
-                                scene_loaded = jce_state_load_scene_file_async(last_scene);
-                                if (!scene_loaded)
-                                    jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                                        "Open Project: last_scene load failed: %s",
-                                        last_scene);
-                            }
-                        }
-                        if (!scene_loaded && !startup_declared.empty()) {
-                            const std::string startup =
-                                jce_editor_scene_route::startup_scene_path(
-                                    project_root, source, startup_declared);
-                            if (!startup.empty() &&
-                                jce_fs_host_exists_file(startup.c_str())) {
-                                scene_loaded = jce_state_load_scene_file_async(
-                                    startup.c_str());
-                                if (scene_loaded)
-                                    jce_editor_console_log(
-                                        "Open Project: loaded startup_scene %s",
-                                        startup.c_str());
-                            }
-                            if (!scene_loaded)
-                                jce_editor_console_log_level(JCE_CONSOLE_ERROR,
-                                    "Open Project: startup_scene is unavailable or invalid: %s",
-                                    startup_declared.c_str());
-                        }
-                        if (!scene_loaded) {
-                            /* The UI's project-open action uses the unsaved
-                             * scene confirmation gate. Do not leave an old
-                             * project's entities attached to the new root. */
-                            if (jce_state_new_default_scene())
-                                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                                    "Open Project: no loadable scene; opened a new default scene");
-                            else
-                                jce_editor_console_log_level(JCE_CONSOLE_ERROR,
-                                    "Open Project: default scene initialization failed");
-                        }
-                    }
-
-                    jce_editor_console_log("Opened project: %s", project_root.c_str());
+                if (resolved && jce_editor_open_project_root(project_root.c_str())) {
                     *p_open = false;
                 } else {
                     if (resolved) {

@@ -8,9 +8,9 @@ Scope: editor/src/{panels,ui,dialogs}/**/*.cpp.
 Heuristic:
   * Match a curated set of ImGui calls that render user-visible text.
   * Inside the call, look for string literals.
-  * Skip the literal if any jce_editor_i18n[_or|_id]() — or the project's
-    `BL()` helper, which wraps jce_editor_i18n_or() — appears in the same
-    call expression (handles wrapped or raw fallback patterns).
+  * Check read-only text for leaked widget IDs and combo lists for untranslated
+    option text even when the combo's own label is localized.
+  * Other calls with a localization lookup may carry a literal English fallback.
   * Skip ID-only literals ("##foo", "###foo"), printf format strings
     starting with '%', and pure-punctuation/number tokens.
   * Skip very short tokens (<3 letters) since those are usually labels
@@ -47,8 +47,28 @@ CALL_RE = re.compile(
     r'BeginPopupContextVoid|BeginDragDropSource|BeginDragDropTarget|'
     r'PushID'
     r')\s*\(')
-I18N_RE = re.compile(r'(?:jce_editor_i18n(?:_or|_id)?|\bBL)\s*\(')
+I18N_RE = re.compile(r'(?:jce_editor_i18n(?:_or|_id|_text|_combo)?|\bBL)\s*\(')
 STR_RE  = re.compile(r'"((?:[^"\\]|\\.)*?)"')
+
+# These functions render the full string. ImGui does not hide ### widget IDs here.
+READ_ONLY_CALLS = {
+    'Text', 'TextUnformatted', 'TextDisabled', 'TextColored', 'TextWrapped',
+    'BulletText', 'SetTooltip', 'SetItemTooltip',
+}
+TECHNICAL_COMBO_OPTION = re.compile(
+    r'(?:rgba?\d+|bc\d+|(?:Windows|Linux|macOS|Android|iOS|Web) \((?:BC|ASTC)\))',
+    re.I,
+)
+
+def untranslated_combo_options(chunk):
+    for literal in STR_RE.findall(chunk):
+        if r'\0' not in literal:
+            continue
+        for item in literal.split(r'\0'):
+            if re.search(r'[A-Za-z]{3}', item) and not TECHNICAL_COMBO_OPTION.fullmatch(item):
+                return item
+    return None
+
 
 # Calls whose first string argument is an internal ID, not user-visible text.
 ID_ONLY_CALLS = {
@@ -121,6 +141,15 @@ def scan_file(path: Path) -> list[tuple[int,str]]:
             continue
         # m.end() points just after the '(' of the matched call.
         chunk = _call_chunk(src, m.end() - 1)
+        line = src.count('\n', 0, m.start()) + 1
+        if call in READ_ONLY_CALLS and re.search(r'\bjce_editor_i18n_id\s*\(', chunk):
+            hits.append((line, 'widget ID in display-only text'))
+            continue
+        if call == 'Combo':
+            option = untranslated_combo_options(chunk)
+            if option:
+                hits.append((line, 'untranslated combo option: ' + option))
+                continue
         if I18N_RE.search(chunk): continue
         for sm in STR_RE.finditer(chunk):
             s = sm.group(1)

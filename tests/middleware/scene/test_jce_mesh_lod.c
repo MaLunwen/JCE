@@ -15,6 +15,7 @@
  */
 
 #include "jce_mesh_lod_cook.h"
+#include <jce/os/core/jce_json.h>
 #include "os/core/jce_memory.h"   /* JCE_FREE — match the converter's allocator */
 
 #include <stdint.h>
@@ -213,10 +214,8 @@ static void test_passthrough_ratio_one(void)
  * no longer discarded — it ships inside the cooked asset.  (The GPU upload of
  * those accessors into JceSkinnedMesh.lod_ibh needs bgfx, so the runtime bind
  * is verified in the editor/default_main, not here.) */
-static char *build_grid_obj(void)
+static char *build_grid_obj(int n)
 {
-    /* A 16x16 grid: enough triangles that LOD reduction is meaningful. */
-    const int n = 16;
     /* Generous buffer. */
     size_t cap = 1u << 20;
     char *s = (char *)malloc(cap);
@@ -240,9 +239,9 @@ static char *build_grid_obj(void)
     return s;
 }
 
-static void test_cook_persists_lods_into_glb(void)
+static void check_cooked_lod_indices(int n, int component_type, unsigned width)
 {
-    char *obj = build_grid_obj();
+    char *obj = build_grid_obj(n);
     uint8_t *glb = NULL;
     size_t   glb_sz = 0;
     int ok = jce_bundle_convert_to_glb((const uint8_t *)obj, strlen(obj),
@@ -282,10 +281,39 @@ static void test_cook_persists_lods_into_glb(void)
     TEST_ASSERT_EQUAL_INT(1, sscanf(arr + 1, "%d", &first_acc));
     TEST_ASSERT_TRUE(first_acc >= 0);
 
+    JceJson *root = jce_json_parse(js, json_len);
+    TEST_ASSERT_NOT_NULL(root);
+    JceJson *accessors = jce_json_get(root, "accessors");
+    JceJson *views = jce_json_get(root, "bufferViews");
+    unsigned checked = 0;
+    for (int i = 0; i < jce_json_array_size(accessors); ++i) {
+        JceJson *accessor = jce_json_array_at(accessors, i);
+        int view_id = (int)jce_json_get_number(accessor, "bufferView", -1);
+        TEST_ASSERT_TRUE(view_id >= 0);
+        JceJson *view = jce_json_array_at(views, view_id);
+        if (jce_json_get_number(view, "target", 0) != 34963) continue;
+        TEST_ASSERT_EQUAL_INT(component_type, (int)jce_json_get_number(accessor, "componentType", 0));
+        TEST_ASSERT_EQUAL_UINT32(width * (uint32_t)jce_json_get_number(accessor, "count", 0),
+                                 (uint32_t)jce_json_get_number(view, "byteLength", 0));
+        ++checked;
+    }
+    TEST_ASSERT_TRUE(checked >= 2);
+    jce_json_free(root);
     free(js);
     /* The converter JCE_MALLOC'd glb; free with the MATCHING engine allocator
      * (freeing with libc free corrupts the tracked/mi heap). */
     JCE_FREE(glb);
+}
+
+static void test_cook_persists_lods_into_glb(void)
+{
+    check_cooked_lod_indices(16, 5123, 2);
+}
+
+static void test_cook_uses_byte_indices_below_restart_limit(void)
+{
+    check_cooked_lod_indices(14, 5121, 1);  /* 225 vertices */
+    check_cooked_lod_indices(15, 5123, 2);  /* 256 vertices need index 255 */
 }
 
 int main(void)
@@ -298,5 +326,6 @@ int main(void)
     RUN_TEST(test_null_outputs_are_safe);
     RUN_TEST(test_passthrough_ratio_one);
     RUN_TEST(test_cook_persists_lods_into_glb);
+    RUN_TEST(test_cook_uses_byte_indices_below_restart_limit);
     return UNITY_END();
 }

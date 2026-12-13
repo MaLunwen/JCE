@@ -46,6 +46,7 @@
  * only pulled in when the WEB platform constant says so. */
 #if JCE_PLATFORM_WEB
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #endif
 
 #include <jce/os/core/jce_config.h>
@@ -81,6 +82,7 @@
 #include <jce/os/platform/jce_window_modal_loop.h>
 #include <jce/renderer/jce_renderer.h>
 #include "renderer/jce_renderer_lifecycle_internal.h"
+#include "renderer/jce_renderer_backend_policy_internal.h"
 #include "renderer/jce_view_bands.h"
 #include <jce/renderer/jce_lowlevel.h>   /* jce_gfx_stats_capture — per-view GPU timing */
 #include <jce/renderer/jce_render_pipeline.h>
@@ -89,6 +91,7 @@
 
 #include "jce_embedded_assets.h"
 #include "jce_engine_windowed_input.h"
+#include "jce_engine_perf_overlay.h"
 #include "os/platform/jce_input_sdl.h"
 #include "os/platform/jce_window_internal.h"
 #include "renderer/jce_gpu_caps.h"
@@ -117,7 +120,6 @@ static void jce_engine_perf_memory_text(char out[32], uint64_t bytes, bool avail
 /* Completed-interval diagnostics live in the application-private owner. */
 
 static JceAppDesc  g_app_desc;
-static bool        g_app_desc_set;
 /* Process-global services admit one host owner, including deferred teardown. */
 static JceEngine  *g_engine_owner;
 static JceEngine  *g_legacy_pending_owner;
@@ -127,11 +129,29 @@ static char        g_bundle_catalog_path[512];
 
 static int         g_renderer_backend_override = -1;  /* -1 = no override */
 
+/* Startup-only, main-thread application registration. The SDL descriptor
+ * and optional peer handler are bound before the engine takes ownership. */
+typedef struct JceAppRegistration {
+    bool desc_set;
+    const char *lock_name;
+    JceDuplicateLaunchFn deliver;
+    void *user;
+} JceAppRegistration;
+static JceAppRegistration g_app_registration;
+
+void jce_engine_set_duplicate_handler(JceDuplicateLaunchFn handler, void *user, const char *lock_name)
+{
+    if (!jce_thread_is_main() || g_engine_owner) return;
+    g_app_registration.lock_name = handler ? lock_name : NULL;
+    g_app_registration.deliver = handler;
+    g_app_registration.user = user;
+}
+
 void jce_engine_set_app_desc_sized(const JceAppDesc *desc, size_t desc_size)
 {
     if (!jce_thread_is_main() || g_engine_owner) return;
     if (!desc || desc_size == 0) {
-        g_app_desc_set = false;
+        g_app_registration.desc_set = false;
         return;
     }
     /* Zero first so a SHORT descriptor (caller built against an older SDK,
@@ -145,7 +165,11 @@ void jce_engine_set_app_desc_sized(const JceAppDesc *desc, size_t desc_size)
     const size_t n = desc_size < sizeof(g_app_desc) ? desc_size
                                                     : sizeof(g_app_desc);
     memcpy(&g_app_desc, desc, n);
-    g_app_desc_set = true;
+    /* A byte prefix may end inside an appended callback. Zero-before-copy is
+     * insufficient when the low bytes of a pointer were copied back in. */
+    if (desc_size < offsetof(JceAppDesc, prepare_exit) + sizeof(g_app_desc.prepare_exit))
+        g_app_desc.prepare_exit = NULL;
+    g_app_registration.desc_set = true;
 }
 
 void jce_engine_set_app_desc(const JceAppDesc *desc)
@@ -155,6 +179,12 @@ void jce_engine_set_app_desc(const JceAppDesc *desc)
      * headers.  Engine-internal callers are always in lockstep, and the
      * header's shim routes external code to the sized form. */
     jce_engine_set_app_desc_sized(desc, sizeof(JceAppDesc));
+}
+
+bool JCE_CALL jce_engine_has_app_prepare_exit(void)
+{
+    return jce_thread_is_main() && g_engine_owner && g_app_registration.desc_set
+        && g_app_desc.prepare_exit != NULL;
 }
 
 void jce_engine_set_config_path(const char *path)
@@ -251,134 +281,7 @@ static bool jce_path_exists(const char *path)
     return SDL_GetPathInfo(path, &info);
 }
 
-static void jce_select_config_path(char *out_path, size_t out_size)
-{
-    const char *cwd_cfg = ".config/jce.ini";
-    const char *base = SDL_GetBasePath();
-
-    out_path[0] = '\0';
-
-    if (g_config_path_override[0]) {
-        snprintf(out_path, out_size, "%s", g_config_path_override);
-        return;
-    }
-
-    if (jce_path_exists(cwd_cfg)) {
-        snprintf(out_path, out_size, "%s", cwd_cfg);
-        return;
-    }
-
-    snprintf(out_path, out_size, "%s.config/jce.ini", base ? base : "");
-}
-
-
-bool jce_engine_forget_resolved_backend(void)
-{
-    char      cfg_path[512];
-    JceConfig cfg = jce_config_defaults();
-
-    jce_select_config_path(cfg_path, sizeof(cfg_path));
-    jce_config_load(&cfg, cfg_path);
-
-    /* Already undecided: nothing to do, and rewriting the file to say the same
-     * thing would look like a change to anyone watching mtimes. */
-    if (cfg.renderer_backend_resolved == JCE_BACKEND_AUTO)
-        return true;
-
-    {
-        /* Read the name BEFORE clearing it -- the first cut logged the field
-         * after the assignment and would have reported "Auto is still
-         * remembered". */
-        const char *was =
-            jce_renderer_backend_name(cfg.renderer_backend_resolved);
-        cfg.renderer_backend_resolved = JCE_BACKEND_AUTO;
-        if (!jce_config_save(&cfg, cfg_path)) {
-            LOG_WARN(LOG_TAG, "renderer: could not rewrite %s, so %s is still "
-                     "remembered", cfg_path, was);
-            return false;
-        }
-        LOG_INFO(LOG_TAG, "renderer: forgot %s; the next launch will walk the "
-                 "platform chain again", was);
-    }
-    return true;
-}
-
-/* QW-input-actions — locate the project action-map authored by the editor. */
-static void jce_select_input_actions_path(char *out_path, size_t out_size)
-{
-    out_path[0] = '\0';
-
-    const char *cwd_actions = ".jce/input_actions.json";
-    if (jce_path_exists(cwd_actions)) {
-        snprintf(out_path, out_size, "%s", cwd_actions);
-        return;
-    }
-
-}
-
-static void jce_select_user_input_actions_path(char *out_path, size_t out_size)
-{
-    out_path[0] = '\0';
-    char home[512];
-    if (jce_host_get_user_folder(JCE_USER_FOLDER_HOME, home, sizeof(home))) {
-        size_t hl = strlen(home);
-        while (hl > 0 && (home[hl - 1] == '/' || home[hl - 1] == '\\'))
-            home[--hl] = '\0';
-        snprintf(out_path, out_size, "%s/.jce/input_actions.json", home);
-    }
-}
-
-#define JCE_INPUT_ACTIONS_MAX_BYTES (256u * 1024u)
-
-/* Secure Dist archives deliberately omit debug paths and key the archive
- * index.  Keep this engine-owned bootstrap address out of the executable's
- * static string table as well: otherwise a release can pass archive
- * encryption/authentication while still disclosing one protected virtual
- * path through the loader's own literal.  This raises static-analysis cost;
- * it is not a substitute for the authenticated archive. */
-static void jce_input_actions_pak_path(char out_path[28])
-{
-    static const volatile uint8_t encoded[27] = {
-        0xd4, 0xa1, 0x95, 0x8a, 0x72, 0x56, 0x32, 0x01, 0xa0,
-        0xc5, 0xa7, 0x96, 0x76, 0x54, 0x62, 0x3b, 0x14, 0xe0,
-        0xd8, 0xa1, 0x85, 0x7b, 0x0b, 0x28, 0x2c, 0x13, 0xf7
-    };
-    const size_t encoded_size = sizeof(encoded) / sizeof(encoded[0]);
-    size_t i;
-
-    for (i = 0; i < encoded_size; ++i) {
-        uint8_t mask = (uint8_t)(0xa7u + (uint8_t)(i * 29u));
-        out_path[i] = (char)(encoded[i] ^ mask);
-    }
-    out_path[encoded_size] = '\0';
-}
-
-static JceInputActions *jce_actions_load_pak(const JcePakArchive *pak)
-{
-    char path[28];
-    const JcePakAsset *asset;
-    size_t i;
-
-    if (!pak)
-        return NULL;
-    jce_input_actions_pak_path(path);
-    asset = jce_pak_find(pak, path);
-    for (i = 0; i < sizeof(path); ++i)
-        ((volatile char *)path)[i] = '\0';
-    if (!asset || asset->original_size == 0 ||
-        asset->original_size > JCE_INPUT_ACTIONS_MAX_BYTES)
-        return NULL;
-
-    const size_t size = (size_t)asset->original_size;
-    void *bytes = JCE_MALLOC(size);
-    if (!bytes)
-        return NULL;
-    const size_t written = jce_pak_decompress(asset, bytes, size);
-    JceInputActions *actions = written == size
-        ? jce_actions_load_memory(bytes, size) : NULL;
-    JCE_FREE(bytes);
-    return actions;
-}
+#include "jce_engine_boot_files.inc.h"
 
 /* P3-B.3 — engine-internal lifecycle listener.  Bridges OS LOW_MEMORY
  * signals to the streaming pressure system so registered mip-streaming
@@ -402,8 +305,10 @@ typedef enum JceEngineOwnerState {
 } JceEngineOwnerState;
 
 struct JceEngine {
+    JceJsonParserLease *json_parser_lease;
     JceConfig        config;
     JceEnginePerfHitch perf_hitch;
+    EnginePerfOverlay perf_overlay;
     JceEngineResourceObservation resource_observation;
     /* The window.title the CONFIG FILE carried, before g_app_desc.name
      * overrode it below.  jce_config_save() writes the whole file, so without
@@ -420,6 +325,7 @@ struct JceEngine {
     JceEngineOwnerState owner_state;
     bool             constructor_active; /* Borrow survives a DRAINING request. */
     bool             app_init_entered; /* Failed init still owns its exit callback. */
+    bool             app_exit_prepared; /* Successful teardown barrier is latched. */
     uint8_t          cleanup_refusal_reason; /* Human logs only on barrier changes. */
     uint64_t         trim_last;
     bool             hidden_window;   /* real GPU device, window never mapped */
@@ -587,6 +493,7 @@ static JceAppResult engine_application_result(JceEngine *e, JceAppResult result)
 static void jce_engine_reset_frame_clock(JceEngine *e)
 {
     if (!e) return;
+    e->perf_overlay.last_frame = 0;
     e->perf_freq = jce_time_perf_freq();
     e->frame_counter_prev = jce_time_perf_counter();
 }
@@ -788,6 +695,11 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
     e->launch_policy = launch_policy;
     jce_thread_mark_main();
     jce_audio_master_session_open_internal();
+    e->json_parser_lease = jce_json_parser_acquire();
+    if (!e->json_parser_lease) {
+        LOG_ERROR(LOG_TAG, "JSON parser lease: %s", jce_json_last_error());
+        goto fail;
+    }
     {
         const char *trace_env = getenv("JCE_TRACE");
         const char *perf_env = getenv("JCE_PERF_LOG");
@@ -820,7 +732,7 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
     e->config = jce_config_defaults();
     /* Application values are defaults; explicit user keys win. */
     jce_engine_window_policy_seed(&e->config,
-                                 g_app_desc_set ? &g_app_desc : NULL);
+                                 g_app_registration.desc_set ? &g_app_desc : NULL);
     {
         char cfg_path[512];
         jce_select_config_path(cfg_path, sizeof(cfg_path));
@@ -831,56 +743,33 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
                 "configuration: path=%s vsync=%d", cfg_path, e->config.vsync ? 1 : 0);
         }
     }
-    /* Apply renderer backend override from editor (or other host).  Keep what
-     * the CONFIG asked for first: the line below reports three separate
-     * inputs, and this assignment used to make two of them the same value --
-     * whenever a host override was present, `policy=` printed the override
-     * rather than the file's policy, which is exactly the confusion the line
-     * exists to end. */
+    /* Select before SDL creates the window. Keep the file policy separate
+     * from the effective launch backend so temporary overrides stay local. */
+    const char *backend_arg = jce_renderer_backend_argument(argc, argv);
+    jce_renderer_set_launch_argument_internal(backend_arg);
     const JceRendererBackend config_policy = e->config.renderer_backend;
-    if (g_renderer_backend_override >= 0)
-        e->config.renderer_backend = (JceRendererBackend)g_renderer_backend_override;
-
-    /* Modern builds can start at the last backend chosen by Auto.
-     * jce_renderer_create() still tries the platform chain on failure. */
-    /* Three inputs decide which backend is asked for, they live in three
-     * different files, and when the answer is surprising there was previously
-     * no way to tell which one won.  Say all three.  This line is what turned
-     * "why did AUTO pick OpenGL?" into one run: host-override=OpenGL, from
-     * ~/.jce/editor-preferences.json, which is nowhere near the repo. */
+    const int launch_backend = jce_renderer_backend_override_internal(NULL);
+    jce_renderer_set_launch_argument_internal(NULL);
+    const JceRendererBackendPolicy backend_policy = jce_renderer_backend_policy(
+        config_policy, e->config.renderer_backend_resolved, g_renderer_backend_override, launch_backend);
+    e->config.renderer_backend = backend_policy.requested;
     LOG_INFO(LOG_TAG,
-             "renderer: policy=%s remembered=%s host-override=%s",
+             "renderer: policy=%s remembered=%s host-override=%s launch=%s requested=%s cached=%d",
              jce_renderer_backend_name(config_policy),
              jce_renderer_backend_name(e->config.renderer_backend_resolved),
-             g_renderer_backend_override >= 0
-                 ? jce_renderer_backend_name(
-                       (JceRendererBackend)g_renderer_backend_override)
-                 : "none");
-
-    /* Whether the ladder is ours to run -- and therefore whether its answer is
-     * ours to remember.  Sampled BEFORE the remembered backend is substituted
-     * in below, because after that renderer_backend is no longer AUTO. */
-    const bool policy_was_auto =
-        (e->config.renderer_backend == JCE_BACKEND_AUTO);
-
-    /* The portable XP build checks the current machine even if its last
-     * launch resolved to OpenGL. The observed backend is still saved. */
-#if !defined(JCE_WINXP_LEGACY) || !JCE_WINXP_LEGACY
-    if (e->config.renderer_backend == JCE_BACKEND_AUTO &&
-        e->config.renderer_backend_resolved != JCE_BACKEND_AUTO) {
-        e->config.renderer_backend = e->config.renderer_backend_resolved;
-        LOG_INFO(LOG_TAG, "renderer: starting at the remembered backend %s "
-                 "(select Auto to decide again)",
-                 jce_renderer_backend_name(e->config.renderer_backend_resolved));
-    }
-#endif
+             g_renderer_backend_override > JCE_BACKEND_AUTO
+                 ? jce_renderer_backend_name((JceRendererBackend)g_renderer_backend_override)
+                 : "none",
+             launch_backend >= 0
+                 ? jce_renderer_backend_name((JceRendererBackend)launch_backend) : "none",
+             jce_renderer_backend_name(backend_policy.requested), (int)backend_policy.cached);
 
     jce_log_set_level((JceLogLevel)e->config.log_level);
     jce_log_set_colors(e->config.log_colors);
 
     SDL_strlcpy(e->configured_window_title, e->config.window_title,
                 sizeof(e->configured_window_title));
-    if (g_app_desc_set && g_app_desc.name && g_app_desc.name[0])
+    if (g_app_registration.desc_set && g_app_desc.name && g_app_desc.name[0])
         SDL_strlcpy(e->config.window_title, g_app_desc.name,
                      sizeof(e->config.window_title));
 
@@ -893,7 +782,7 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
      * boots on a display-less host (CI, dedicated server). */
     {
         const char *hl_env = getenv("JCE_HEADLESS");
-        e->headless = (g_app_desc_set && g_app_desc.headless) ||
+        e->headless = (g_app_registration.desc_set && g_app_desc.headless) ||
                       (hl_env && hl_env[0] && hl_env[0] != '0');
     }
 
@@ -982,7 +871,8 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
         (multi_instance_env && multi_instance_env[0] &&
          multi_instance_env[0] != '0');
     if (!allow_multiple_instances &&
-        !jce_single_instance_lock(e->config.window_title)) {
+        !jce_single_instance_lock(g_app_registration.lock_name ? g_app_registration.lock_name : e->config.window_title)) {
+        const bool delivered = g_app_registration.deliver && g_app_registration.deliver(g_app_registration.user);
         /* Second instance: activate the first instance's window instead
          * of interrupting the user with a modal — restore it if
          * minimized, best-effort foreground, and flash its taskbar
@@ -990,6 +880,14 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
          * Retain a once startup rejection diagnostic, then return failure. */
         const bool activation_attempted = !not_focusable &&
             jce_single_instance_activate_existing();
+        if (delivered) {
+            jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
+                "Desktop open request acknowledged by existing instance");
+            e->constructor_active = false;
+            jce_engine_request_quit_with_result(JCE_APP_SUCCESS);
+            (void)jce_engine_try_destroy(owner);
+            return JCE_APP_SUCCESS;
+        }
         /* A failed lock can also be an OS error. Retain the failure result;
          * describe actual attention admission, never certify foreground focus. */
         jce_log_write(JCE_LOG_LEVEL_INFO, LOG_TAG, __FILE__, __LINE__,
@@ -1064,7 +962,17 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
 
     /* Open PAK archive. */
 #if JCE_PLATFORM_WEB
-    e->pak = jce_pak_open_file("/game_assets.pak");
+    if (jce_web_linked_pak) {
+        size_t size = 0;
+        const void *data = jce_web_linked_pak(&size);
+        e->pak = jce_pak_open(data, size);
+        if (!e->pak) {
+            fatal_msg(allow_error_dialog, "Failed to open linked Web PAK archive");
+            goto fail;
+        }
+    } else {
+        e->pak = jce_pak_open_file("/game_assets.pak");
+    }
 #elif JCE_PLATFORM_ANDROID
     /* Android: load PAK from APK assets/ dir at runtime.
      * Embedding 290 MB in .rodata causes SEGV_ACCERR on Houdini
@@ -1200,26 +1108,19 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
                        | ((want_max && !e->hidden_window) ? JCE_WINDOW_MAXIMIZED : 0)
                        | (e->hidden_window ? JCE_WINDOW_HIDDEN : 0)
                        | (not_focusable ? JCE_WINDOW_NOT_FOCUSABLE : 0)
-                       /* GL-capable whenever GL is a POSSIBLE outcome, which
-                        * includes AUTO: the renderer's context ladder can only
-                        * build on a window SDL gave a pixel format, and AUTO
-                        * reaching OpenGL is the common path on Linux, where the
-                        * chain is Vulkan then GL.  Restricting this to an
-                        * explicitly chosen GL backend left exactly those users
-                        * pinned to the build floor.
-                        *
-                        * An explicitly chosen D3D / Vulkan / Metal run still
-                        * gets the window it always had.  Measured that the flag
-                        * is harmless where it does apply: D3D12, D3D11 and
-                        * Vulkan each initialise with 0 fatals on a window that
-                        * SDL has set a GL pixel format on. */
-                       | ((e->config.renderer_backend == JCE_BACKEND_AUTO ||
-                           e->config.renderer_backend == JCE_BACKEND_OPENGL ||
-                           e->config.renderer_backend == JCE_BACKEND_OPENGLES)
-                              ? JCE_WINDOW_OPENGL : 0)
+                       /* Cached Auto still needs a GL-capable fallback window. */
+                       | (backend_policy.gl_window ? JCE_WINDOW_OPENGL : 0)
         };
         JCE_ENGINE_TRACE_RESULT("engine.window_create",
             e->window = jce_window_create(&win_cfg), e->window != NULL);
+#if JCE_PLATFORM_WINDOWS && (!defined(JCE_WINXP_LEGACY) || !JCE_WINXP_LEGACY)
+        if (!e->window && (win_cfg.flags & JCE_WINDOW_OPENGL)) {
+            /* Missing WGL support must not make D3D or Vulkan unavailable. */
+            win_cfg.flags &= ~(uint32_t)JCE_WINDOW_OPENGL;
+            JCE_ENGINE_TRACE_RESULT("engine.window_create_native",
+                e->window = jce_window_create(&win_cfg), e->window != NULL);
+        }
+#endif
         if (!e->window) {
             fatal_msg(allow_error_dialog, "Window creation failed: %s", SDL_GetError());
             goto fail;
@@ -1267,8 +1168,10 @@ JceAppResult jce_engine_create_owned(int argc, char *argv[], JceEngine **owner)
         .debug_text  = e->config.debug_text,
         .clear_color = e->config.clear_color
     };
+    jce_renderer_set_launch_argument_internal(backend_arg);
     JCE_ENGINE_TRACE_RESULT("engine.renderer_create",
         e->renderer = jce_renderer_create(e->window, &ren_cfg), e->renderer != NULL);
+    jce_renderer_set_launch_argument_internal(NULL);
     if (!e->renderer) {
         LOG_WARN(LOG_TAG,
             "Renderer init failed, falling back");
@@ -1294,37 +1197,21 @@ renderer_ready:;
     }
     if (e->headless) goto headless_after_renderer;
     /* Record what the LADDER chose, so the next launch starts there.
-     *
-     * Only when the choice was actually AUTO's to make.  An explicit backend --
-     * from renderer.backend, from the editor's preference, from JCE_BACKEND --
-     * is the user telling us the answer, and filing it as "what this machine
-     * resolved to" would hand it back to them later as if a probe had found it.
-     * Measured: without this guard, a run whose editor preference said OpenGL
-     * wrote renderer.backend_resolved = opengl, and the ladder had never run.
-     *
-     * Only when it CHANGED, so a boot that decides nothing new does not rewrite
-     * the user's file.  And never the SDL fallback: that is what running with
-     * no usable backend looks like, not a decision, and remembering it would
-     * make a machine that recovers its driver keep limping.
-     *
-     * The saved copy keeps the POLICY the file was loaded with.  e->config's
-     * renderer_backend has by now been overwritten by whatever host override
-     * was in force, and persisting that would turn a transient
-     * --backend/editor choice into the permanent contents of renderer.backend. */
-    if (!jce_renderer_is_fallback(e->renderer) && policy_was_auto) {
+     * Only file Auto can remember a real graphics backend. */
+    if (backend_policy.remember && !jce_renderer_is_fallback(e->renderer)) {
         const JceRendererBackend active = jce_renderer_get_active_backend();
-        if (active != JCE_BACKEND_AUTO &&
+        if (jce_renderer_cacheable_backend(active) &&
             active != e->config.renderer_backend_resolved) {
             char      cfg_path[512];
             JceConfig saved = e->config;
-            saved.renderer_backend          = JCE_BACKEND_AUTO;
+            saved.renderer_backend          = config_policy;
             saved.renderer_backend_resolved = active;
             /* Persist what the FILE said, not what the app substituted. */
             SDL_strlcpy(saved.window_title, e->configured_window_title,
                         sizeof(saved.window_title));
-            e->config.renderer_backend_resolved = active;
             jce_select_config_path(cfg_path, sizeof(cfg_path));
             if (jce_config_save(&saved, cfg_path)) {
+                e->config.renderer_backend_resolved = active;
                 LOG_INFO(LOG_TAG,
                          "renderer: the backend ladder chose %s; remembered as "
                          "this machine's default (renderer.backend_resolved in "
@@ -1612,7 +1499,7 @@ headless_after_renderer:;
     /* -- Initialize application ----------------------------------- */
 
     if (e->owner_state != JCE_ENGINE_CONSTRUCTING) goto fail;
-    if (g_app_desc_set && g_app_desc.init) {
+    if (g_app_registration.desc_set && g_app_desc.init) {
         if (!e->headless && should_render_loading_frame())
             render_loading_frame(e->renderer, e->window, "Loading assets...");
         JceEngineTraceScope init_trace = engine_trace_begin("engine.app_init");
@@ -1633,6 +1520,15 @@ headless_after_renderer:;
     /* Window-tied hooks: skipped headless (no window to resize / no modal
      * sizing loop). */
     if (!e->headless) {
+        int hidden = 0;
+#if JCE_PLATFORM_WEB
+        perf_overlay_web_keys(1);
+        /* The first visibility event can predate installation of our watcher. */
+        EmscriptenVisibilityChangeEvent visibility = {0};
+        if (emscripten_get_visibility_status(&visibility) == EMSCRIPTEN_RESULT_SUCCESS)
+            hidden = visibility.hidden;
+#endif
+        SDL_SetAtomicInt(&s_render_paused, hidden);
         /* Register live-resize watcher so resize events are handled even
            during platform modal message loops (needed for JNI bridge). */
         SDL_AddEventWatch(jce_resize_event_watch, e);
@@ -1734,6 +1630,10 @@ static bool jce_resize_event_watch(void *userdata, SDL_Event *event)
     const Uint32 t = event->type;
 
     /* Drawable admission never depends on benchmark frame limits. */
+    if (t == SDL_EVENT_WINDOW_HIDDEN) {
+        SDL_SetAtomicInt(&s_render_paused, 1);
+        return true;
+    }
     if (t == SDL_EVENT_WINDOW_MINIMIZED) {
         SDL_SetAtomicInt(&s_render_paused, 1);
         return true;
@@ -1745,6 +1645,12 @@ static bool jce_resize_event_watch(void *userdata, SDL_Event *event)
         /* Reconcile a positive drawable below, not a 0x0 backbuffer. */
     }
 
+#if JCE_PLATFORM_WEB
+    /* SDL delivers browser visibility and canvas extent changes in DOM
+     * callbacks. The next scheduled iteration owns resize and presentation
+     * after those events have been pumped, including the first resumed draw. */
+    return true;
+#else
     const bool is_size_event =
         (t == SDL_EVENT_WINDOW_RESIZED ||
          t == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
@@ -1798,6 +1704,7 @@ static bool jce_resize_event_watch(void *userdata, SDL_Event *event)
         jce_engine_iterate(e);
 
     return true;   /* let other watchers see the event too */
+#endif
 }
 
 /* -- Event routing ------------------------------------------------- */
@@ -1898,6 +1805,11 @@ static JceAppResult engine_dispatch_event(JceEngine *e, const void *platform_eve
         return engine_application_result(e, JCE_APP_SUCCESS);
     }
 
+    /* External drops carry callback-lifetime host data and do not update
+     * keyboard, mouse or controller state. */
+    if (jce_window_dispatch_sdl_drop(event, g_app_desc.on_event, g_app_desc.user_data))
+        return JCE_APP_CONTINUE;
+
     JceEvent ev = (JceEvent){0};
     translate_sdl_event(event, &ev);
 
@@ -1942,6 +1854,11 @@ static JceAppResult engine_dispatch_event(JceEngine *e, const void *platform_eve
     }
 
     if (e->input) jce_input_handle_event(e->input, event);
+    if (!e->headless && e->renderer && event->type == SDL_EVENT_KEY_DOWN &&
+        event->key.scancode == SDL_SCANCODE_F3 && !event->key.repeat &&
+        !(event->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        perf_overlay_toggle(&e->perf_overlay);
+    }
 
     /* Resize handling is done in jce_resize_event_watch() which fires
        from both SDL_PollEvent and Windows modal message loops. */
@@ -2298,6 +2215,7 @@ JceAppResult jce_engine_iterate(JceEngine *e)
             return engine_frame_release(e, JCE_APP_SUCCESS, false);
         }
         if (e->input) jce_input_update(e->input);
+#if !JCE_PLATFORM_WEB
         /* Throttle main loop while minimized to avoid burning CPU and
          * to give worker threads (video decode, async assets) a chance
          * to drain. Without this the main loop spins at thousands of
@@ -2308,6 +2226,7 @@ JceAppResult jce_engine_iterate(JceEngine *e)
             engine_frame_cap_wait(&e->perf_hitch);
         else
             jce_thread_sleep_ms(33);
+#endif
         jce_trace_capture_poll(e->trace_capture);
         if (jce_engine_benchmark_autostop(e, false, false)) {
             JCE_PROFILE_ZONE_END;
@@ -2351,6 +2270,9 @@ JceAppResult jce_engine_iterate(JceEngine *e)
      * before begin_frame.  This is cheap (an SDL accessor + an integer
      * compare) and a no-op in the common case. */
     if (e->window) {
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+        jce_window_sync_web_pixel_ratio(e->window);
+#endif
         int sdl_pw = 0, sdl_ph = 0;
         SDL_GetWindowSizeInPixels(jce_window_sdl(e->window),
                                   &sdl_pw, &sdl_ph);
@@ -2458,6 +2380,8 @@ JceAppResult jce_engine_iterate(JceEngine *e)
         !e->frame_kpi.context_ended && jce_engine_kpi_capture_context_active(&e->frame_kpi);
     if (engine_owner_ready(e)) engine_app_draw_only(&g_app_desc, &e->svc);
     e->frame_kpi.viewport_draw_active = false;
+    if (e->perf_overlay.visible && engine_owner_ready(e))
+        perf_overlay_draw(&e->perf_overlay, e->renderer, e->window);
     jce_perf_phase_add("app_update",
         jce_time_perf_to_ms(draw_started, jce_time_perf_counter()));
 
@@ -2820,6 +2744,20 @@ bool jce_engine_try_destroy(JceEngine **owner)
     SDL_RemoveEventWatch(jce_resize_event_watch, e);
     jce_window_uninstall_modal_tick();
 
+    if (e->app_init_entered && !e->app_exit_prepared) {
+        bool app_prepared = true;
+        if (g_app_desc.prepare_exit) {
+            JceEngineTraceScope prepare_trace = engine_trace_begin("engine.app_prepare_exit");
+            app_prepared = g_app_desc.prepare_exit(g_app_desc.user_data);
+            engine_trace_end(prepare_trace, app_prepared ? JCE_TRACE_TASK_SUCCEEDED
+                                                       : JCE_TRACE_TASK_FAILED);
+        }
+        if (!app_prepared)
+            return engine_cleanup_defer(e, cleanup_trace, 7,
+                "engine destroy deferred by application retirement; retry owned cleanup");
+        e->app_exit_prepared = true;
+    }
+
     if (e->app_init_entered && g_app_desc.exit)
         JCE_ENGINE_TRACE_CALL("engine.app_exit",
             g_app_desc.exit(g_app_desc.user_data));
@@ -2840,6 +2778,12 @@ bool jce_engine_try_destroy(JceEngine **owner)
         e->kpi_asset_log = NULL;
     }
 
+#if JCE_PLATFORM_WEB
+    if (!e->headless) perf_overlay_web_keys(0);
+    if (e->perf_overlay.visible) perf_overlay_web_close();
+#endif
+    if (e->perf_overlay.visible) jce_hud_sensor_close(&e->perf_overlay.sensors);
+    if (e->perf_overlay.font) jce_font_close(e->perf_overlay.font);
     if (e->assets)   jce_asset_manager_destroy(e->assets);
     /* jce_text_shutdown() now runs inside jce_renderer_destroy() before
      * bgfx_shutdown(), preserving the LIFO contract for any future
@@ -2924,6 +2868,10 @@ bool jce_engine_try_destroy(JceEngine **owner)
                 LOG_ERROR(LOG_TAG, "runtime trace export failed: %s", trace_path);
         }
     }
+
+    /* All application/worker/export consumers are retired; external hosts
+     * keep their independent retention. Deferred teardown never reaches here. */
+    jce_json_parser_release(&e->json_parser_lease);
 
     /* The async log backend runs on an SDL thread and parks on SDL
        mutex/condvar primitives — it MUST be shut down while SDL is still

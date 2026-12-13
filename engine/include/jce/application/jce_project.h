@@ -36,6 +36,7 @@
 #ifndef JCE_PROJECT_H
 #define JCE_PROJECT_H
 
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_defs.h>
 
 #include <stdbool.h>
@@ -180,6 +181,16 @@ JCE_API JceProject *JCE_CALL jce_project_new(const char *project_root,
 JCE_API bool JCE_CALL jce_project_save(const JceProject *p);
 
 JCE_API void JCE_CALL jce_project_free(JceProject *p);
+
+/* Read the explicitly selected manifest through bounded host IO. No project
+ * discovery, active-VFS fallback, generation or struct mutation occurs. Returns
+ * a copied authored identity (capacity >=33); other statuses clear output.
+ * A missing key is ABSENT only for a readable valid declaration object;
+ * bad arguments, non-absolute manifest paths, missing/unreadable manifest or
+ * malformed input are INVALID. */
+JCE_API JceProjectIdentityStatus JCE_CALL jce_project_read_identity(
+    const JceProject *project, char *out, size_t capacity);
+
 
 /* Mutate a single string-typed field on `p`, releasing the previous
  * value with the engine allocator and copying `value` (NULL or "" stores

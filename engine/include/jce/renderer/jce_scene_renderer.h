@@ -41,6 +41,56 @@ typedef struct JcePakArchive     JcePakArchive;
 typedef struct JceSceneRenderer  JceSceneRenderer;
 typedef struct JceLodGroup       JceLodGroup;
 
+/* Camera-independent, square projection for the scene's shadow-casting
+ * directional key light. Coordinates and normal_bias are in world units.
+ * depth_bias is the signed offset added to normalized receiver depth and
+ * filter_radius is a positive radius in shadow texels. */
+typedef struct JceFixedDirectionalShadowDesc {
+    jce_vec3 eye;
+    jce_vec3 target;
+    float half_extent;
+    float near_plane;
+    float far_plane;
+    float normal_bias;
+    float depth_bias;
+    float filter_radius;
+    uint16_t map_size;
+} JceFixedDirectionalShadowDesc;
+
+/* Copy an opt-in descriptor for subsequent renders of this renderer. Pass
+ * NULL to restore the configured directional shadow policy. Invalid inputs
+ * return false and preserve the previous configuration. Map size must be
+ * 512..4096. Local light maps retain their own resolution policy. */
+JCE_API bool jce_scene_renderer_set_fixed_directional_shadow(
+    JceSceneRenderer *sr, const JceFixedDirectionalShadowDesc *desc);
+
+/** Opt in one group of independent opaque model tiles for front-to-back
+ * colour submission. Call on the render thread before rendering the scene.
+ * material_path must match exactly. mesh_root is a directory ending in '/'.
+ * Both paths are copied (max 255 bytes each). The caller guarantees that
+ * equal-depth surfaces do not depend on submission order and that shaders
+ * have no ordering side effects. Other scenes and passes retain their order.
+ * Pass both paths NULL to clear. Returns 1 on success, 0 on invalid input
+ * without replacing the current group. */
+#define JCE_SCENE_HAS_OPAQUE_TILE_SORT 1
+JCE_API int jce_scene_renderer_set_opaque_tile_sort(
+    JceSceneRenderer *sr, const JceScene *scene, const char *material_path,
+    const char *mesh_root);
+
+/* Optional application-owned local light shadow snapshots. Reuse the depth
+ * map and its light camera until the application's nonzero revision changes.
+ * Omitted lights continue to update every render. The list is copied, scoped
+ * to this scene instance, and replaced atomically. Pass count zero to clear.
+ * Increment the revision when a new light/caster pose or content is wanted. */
+#define JCE_LOCAL_SHADOW_REVISION_LIMIT 16u
+typedef struct JceLocalShadowRevision {
+    uint64_t entity;
+    uint32_t revision;
+} JceLocalShadowRevision;
+JCE_API bool jce_scene_renderer_set_local_shadow_revisions(
+    JceSceneRenderer *sr, const JceScene *scene,
+    const JceLocalShadowRevision *lights, uint32_t count);
+
 #define JCE_SCENE_FULLSCREEN_EFFECT_MAX_PASSES 8u
 
 typedef struct JceSceneFullscreenEffectStageStatus {
@@ -887,6 +937,32 @@ JCE_API void jce_scene_renderer_invalidate_tilemap(JceSceneRenderer *sr,
  * including successful load_model callback results. Call between frames. */
 JCE_API void jce_scene_renderer_invalidate_model_cache(JceSceneRenderer *sr);
 
+typedef enum JceGeneratedModelStatus {
+    JCE_GENERATED_MODEL_MISSING = 0,
+    JCE_GENERATED_MODEL_PENDING = 1,
+    JCE_GENERATED_MODEL_READY = 2,
+    JCE_GENERATED_MODEL_FAILED = 3
+} JceGeneratedModelStatus;
+
+/* Copies a self-contained static GLB into renderer-owned storage. Use a unique
+ * generated/.../*.glb key made of ASCII letters, digits, '/', '.', '_', or '-'.
+ * The normal MeshRenderer model cache admits the decode on demand. Registered
+ * source bytes survive cache invalidation and LRU eviction. Call between frames
+ * on the render owner. A duplicate key is rejected. */
+JCE_API bool jce_scene_renderer_register_generated_glb(
+    JceSceneRenderer *sr, const char *path, const void *bytes, uint32_t size);
+
+/* Queue a registered key before making its entities visible. Resource
+ * preparation/render pumps decode and upload. Repeat between frames until
+ * READY or FAILED. */
+JCE_API JceGeneratedModelStatus jce_scene_renderer_request_generated_glb(
+    JceSceneRenderer *sr, const char *path);
+
+/* Remove referring entities first. Retires the cache entry and joins any decode
+ * before freeing the owned source. Call between frames on the render owner. */
+JCE_API bool jce_scene_renderer_release_generated_glb(
+    JceSceneRenderer *sr, const char *path);
+
 /* Forget the cached graph PROGRAM for one .mat.json (NULL = all of them).
  *
  * sr_resolve_custom_program caches by path, resolves once and never evicts --
@@ -926,6 +1002,15 @@ JCE_API void jce_scene_renderer_invalidate_custom_program(JceSceneRenderer *sr,
  * the least-recently-used unreferenced models down toward the budget. */
 JCE_API void jce_scene_renderer_set_model_vram_budget(JceSceneRenderer *sr,
                                                       uint64_t budget_bytes);
+
+/* Retire one cached model after the caller has removed all users of the
+ * path. Call at a render boundary before submitting new work. The underlying
+ * asset remains available for a subsequent request. Borrowed model pointers
+ * become invalid on success. Pending requests are cancelled. Skeletal
+ * animation, generated sources and user loaders keep their own lifetime rules.
+ * Returns false if absent or still owned by one of those mechanisms. */
+JCE_API bool jce_scene_renderer_release_cached_model(JceSceneRenderer *sr,
+                                                      const char *path);
 
 /* Free unreferenced models until resident model VRAM <= budget_bytes (or no
  * eligible victim remains).  Normally driven automatically by the render loop;

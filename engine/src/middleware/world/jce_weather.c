@@ -132,7 +132,8 @@ void jce_weather_render(JceWeatherSystem *w, uint16_t view_id)
 
     bgfx_set_vertex_buffer(0, w->vbh, 0, 4);
     bgfx_set_index_buffer(w->ibh, 0, 6);
-    bgfx_set_state(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+    /* Screen-space precipitation changes scene colour only. Preserve target coverage. */
+    bgfx_set_state(BGFX_STATE_WRITE_RGB
                    | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA,
                                            BGFX_STATE_BLEND_INV_SRC_ALPHA),
                    0);

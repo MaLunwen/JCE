@@ -229,3 +229,37 @@ class Api:
     def stat_get(self, id: str, fallback: float) -> int: ...
     def stat_flush(self) -> bool: ...
     def get_viewport_size(self) -> tuple[float, float]: ...
+    def save_available(self) -> bool: ...
+    def save_read(self, key: str) -> str | None: ...
+    def save_write(self,
+                   key: str,
+                   text: str,
+                   create_new: bool) -> str | None: ...
+    def save_poll(self, request: str) -> str | None: ...
+    def save_cancel(self, request: str) -> bool: ...
+    def save_release(self, request: str) -> bool: ...
+    def set_local_trs(self,
+                      e: int,
+                      px: float,
+                      py: float,
+                      pz: float,
+                      rx: float,
+                      ry: float,
+                      rz: float,
+                      sx: float,
+                      sy: float,
+                      sz: float) -> bool: ...
+    def set_local_affine(self,
+                         e: int,
+                         xx: float,
+                         xy: float,
+                         xz: float,
+                         yx: float,
+                         yy: float,
+                         yz: float,
+                         zx: float,
+                         zy: float,
+                         zz: float,
+                         px: float,
+                         py: float,
+                         pz: float) -> bool: ...

@@ -9,7 +9,7 @@
 static JceSceneRenderer *sr;
 static unsigned scene_tokens[2];
 static const JceScene *scene;
-static uint64_t counter;
+static uint64_t counter, shadow_generation;
 static uint16_t active_view;
 static unsigned allocations;
 static bool refuse_allocation, cache_hit, captured_cache_identity;
@@ -30,6 +30,12 @@ static uint64_t counter_port(const JceScene *owner)
     TEST_ASSERT_EQUAL_PTR(scene, owner);
     return counter;
 }
+static uint64_t shadow_generation_port(const JceScene *owner)
+{
+    TEST_ASSERT_EQUAL_PTR(scene, owner);
+    return shadow_generation;
+}
+#define jce_scene_shadow_only_generation shadow_generation_port
 #define jce_scene_get_xform_counter counter_port
 static void cache_attempt(bool write_velocity)
 {
@@ -43,6 +49,7 @@ static void cache_attempt(bool write_velocity)
     captured_cache_identity = pre_cache_identity;
 }
 #undef jce_scene_get_xform_counter
+#undef jce_scene_shadow_only_generation
 static void cache_publish(bool write_velocity)
 {
     const uint16_t view_id_base = active_view;
@@ -50,6 +57,7 @@ static void cache_publish(bool write_velocity)
     const int s_pre_cache_env = 1;
     const bool pre_cache_identity = captured_cache_identity;
     const uint64_t pre_lg = sr->frame_list_gen, pre_xf = counter;
+    const uint64_t shadow_only_gen = shadow_generation_port(scene);
     const jce_mat4 pre_vp = jce_m4_identity();
     struct SrPrepassCacheSlot *pcslot = &sr->pre_cache[view_id_base & 3u];
 #include JCE_TEST_VELOCITY_CACHE_PUBLICATION
@@ -83,6 +91,7 @@ void setUp(void)
     jce_trace_set_enabled(false);
     sr = JCE_CALLOC(1, sizeof *sr); TEST_ASSERT_NOT_NULL(sr);
     scene = (const JceScene *)&scene_tokens[0];
+    shadow_generation = 1;
     counter = 10; active_view = 7; allocations = 0;
     refuse_allocation = cache_hit = captured_cache_identity = false;
     sr->frame_list_gen = 1; sr->ssao_target_generation = 1;
@@ -219,6 +228,17 @@ static void test_no_velocity_cache_keeps_single_pass_eligibility(void)
     TEST_ASSERT_EQUAL_UINT32(0, sr->vel_frame_gen);
     TEST_ASSERT_EQUAL_UINT(0, allocations);
 }
+static void test_shadow_only_change_invalidates_retained_prepass(void)
+{
+    cache_attempt(false); TEST_ASSERT_FALSE(cache_hit); cache_publish(false);
+    cache_attempt(false); TEST_ASSERT_TRUE(cache_hit);
+    ++shadow_generation;
+    cache_attempt(false); TEST_ASSERT_FALSE(cache_hit);
+    TEST_ASSERT_FALSE(captured_cache_identity);
+    cache_publish(false);
+    cache_attempt(false); TEST_ASSERT_TRUE(cache_hit);
+}
+
 static void test_colliding_view_publication_cannot_certify_object_stop(void)
 {
     active_view = 0; draw_cached(21, 0); draw_cached(21, 0);
@@ -249,6 +269,7 @@ int main(void)
     RUN_TEST(test_failed_grow_full_table_never_aliases_and_can_prune);
     RUN_TEST(test_move_stop_then_static_refreshes_zero_before_reuse);
     RUN_TEST(test_no_velocity_cache_keeps_single_pass_eligibility);
+    RUN_TEST(test_shadow_only_change_invalidates_retained_prepass);
     RUN_TEST(test_colliding_view_publication_cannot_certify_object_stop);
     return UNITY_END();
 }

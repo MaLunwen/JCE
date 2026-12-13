@@ -1,7 +1,7 @@
 /* Conservative presence admission; lighting/particles retain the global list. */
 #ifndef JCE_SR_NODRAW_H
 #define JCE_SR_NODRAW_H
-#include <jce/middleware/scene/jce_component_registry.h>
+#include "jce_component_presence_internal.h"
 
 static inline bool sr_nodraw_cache_current(int snapshot, int current)
 {
@@ -36,8 +36,10 @@ static inline bool sr_entity_has_no_draw(JceScene *scene, JceEntity entity)
     if (!sr_nodraw_flags(flags, false)) return false;
     /* Presence cannot be certified by a legacy mask for post-64/custom rows.
      * Fail open for every such component rather than guess its semantics. */
-    for (int id = 0; id < jce_component_count(); ++id)
-        if (!jce_component_legacy_flag(id) && jce_scene_has_comp(scene, entity, id))
+    const JceComponentPresenceIndex *index = jce_component_presence_index();
+    /* Unlike the shadow snapshot, visit rows appended by a has callback. */
+    for (int i = 0; i < index->zero_count; ++i)
+        if (jce_scene_has_comp(scene, entity, index->zero_ids[i]))
             return false;
     return true;
 }

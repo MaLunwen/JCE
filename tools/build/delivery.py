@@ -1,6 +1,7 @@
 """Shared shipment policy; dependency discovery remains the public bundle packer."""
 import json
 import importlib.util
+import mmap
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -239,7 +240,7 @@ def _single_admission_assets(output, startup):
     return list(selected), list(typed.values())
 
 
-def _read_public_json(path):
+def _read_public_json(path, *, max_bytes=None):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -251,8 +252,86 @@ def _read_public_json(path):
     def invalid_constant(value):
         raise ValueError('nonfinite public inspection JSON: ' + value)
 
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
-                      parse_constant=invalid_constant)
+    if max_bytes is None:
+        text = path.read_text(encoding='utf-8')
+    else:
+        with path.open('rb') as stream:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError('project identity manifest exceeds 1 MiB budget')
+        text = raw.decode('utf-8')
+    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_constant)
+
+
+def project_identity_declaration(metadata):
+    """Validate a copied build declaration; native metadata admission stays public."""
+    if not isinstance(metadata, dict):
+        raise ValueError('project identity metadata must be an object')
+    if 'project_id' not in metadata:
+        return {'status': 'absent', 'id': None}
+    value = metadata['project_id']
+    if (not isinstance(value, str) or not re.fullmatch('[0-9a-f]{32}', value)
+            or value == '0' * 32):
+        raise ValueError('invalid project_id; expected 32 nonzero lowercase hex digits')
+    return {'status': 'valid', 'id': value}
+
+
+def authored_project_identity(project, manifest):
+    """Read only the explicit source manifest; never infer or generate ownership."""
+    passed = project_identity_declaration(manifest)
+    path = project / 'jce_project.json'
+    if not path.exists():
+        if passed['status'] == 'valid':
+            raise ValueError('authored project_id requires its explicit source manifest')
+        return passed
+    metadata = _read_public_json(path, max_bytes=1024 * 1024)
+    if not isinstance(metadata, dict):
+        raise ValueError('project identity manifest must be an object')
+    pending = [metadata]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and '\0' in value:
+            raise ValueError('decoded NUL in project identity manifest')
+    actual = project_identity_declaration(metadata)
+    if actual != passed:
+        raise ValueError('source project_id changed or was lost during manifest admission')
+    return actual
+
+
+def inspected_bundle_identity(bundle, metadata):
+    """Consume the actual public reader's tuple, with legacy absence only."""
+    declared = project_identity_declaration(metadata)
+    if 'project_identity' not in bundle:
+        if declared['status'] == 'valid':
+            raise ValueError('public inspector lacks project identity evidence; refresh SDK')
+        return declared
+    observed = bundle['project_identity']
+    if (not isinstance(observed, dict) or observed.get('status') not in
+            ('valid', 'absent', 'invalid', 'conflict')):
+        raise ValueError('invalid public project identity evidence')
+    if observed['status'] in ('invalid', 'conflict'):
+        raise ValueError('public Bundle project identity is ' + observed['status'])
+    if observed != declared:
+        raise ValueError('public Bundle project identity evidence disagrees with manifest')
+    return dict(observed)
+
+
+def select_project_identity(source, package):
+    """Select explicit authority; missing metadata does not prove agreement."""
+    for value in (source, package):
+        if not isinstance(value, dict):
+            raise ValueError('invalid admitted project identity tuple')
+        if value != project_identity_declaration(
+                {'project_id': value.get('id')} if value.get('status') == 'valid' else {}):
+            raise ValueError('invalid admitted project identity tuple')
+    if source['status'] == package['status'] == 'valid' and source['id'] != package['id']:
+        raise ValueError('source and selected package project_id conflict')
+    return dict(source if source['status'] == 'valid' else package)
 
 
 def _typed_asset_table(assets):
@@ -397,6 +476,7 @@ def inspect_project_bundles(driver, project, manifest, sdk, target=None, sdk_too
     output = project / 'build/delivery-admission/bundles'
     output.mkdir(parents=True, exist_ok=True)
     sources, ids, first_scene = [], set(), None
+    source_identity = authored_project_identity(project, manifest)
     platform = bundle_platform(target)
     for index, path in enumerate(paths):
         sidecar_path = Path(str(path) + '.json')
@@ -430,6 +510,7 @@ def inspect_project_bundles(driver, project, manifest, sdk, target=None, sdk_too
                 or type(contract.get('major')) is not int or contract['major'] != 1
                 or type(contract.get('minor')) is not int or contract['minor'] < 1):
             raise ValueError('declared Bundle needs validated typed contract 1.1; refresh input Bundle')
+        identity = inspected_bundle_identity(bundle, metadata)
         identifier = metadata.get('id')
         if not isinstance(identifier, str) or not identifier or identifier in ids:
             raise ValueError('missing or duplicate declared Bundle identity')
@@ -466,7 +547,8 @@ def inspect_project_bundles(driver, project, manifest, sdk, target=None, sdk_too
                         'inspection_path': str(report_path), 'inspection_sha256': driver._sha256(report_path),
                         'sidecar_verified': sidecar['verified'], 'sidecar_compatible': sidecar['compatible'],
                         'content_id': content_id, 'size': path.stat().st_size,
-                        'id': identifier, 'depends_on': dependencies, 'assets': list(assets.values())})
+                        'id': identifier, 'scene_path': scene, 'depends_on': dependencies,
+                        'assets': list(assets.values()), 'project_identity': identity})
     for source in sources:
         if any(value not in ids for value in source['depends_on']):
             raise ValueError('declared Bundle dependency is missing from the project')
@@ -484,8 +566,19 @@ def inspect_project_bundles(driver, project, manifest, sdk, target=None, sdk_too
     use_loose = bool(manifest.get('startup_scene')) and loose.is_relative_to(resources) and loose.is_file()
     if not use_loose and (startup not in table or table[startup]['type'] != 'scene'):
         raise ValueError('selected startup scene unavailable in declared Bundles or source assets')
+    selected_identity = source_identity
+    if not use_loose:
+        # A duplicate asset in a dependency does not own the selected game scene.
+        owners = [source for source in sources if source['scene_path'] == startup]
+        if not owners:
+            owners = [source for source in sources if source['path'] in provenance[startup]]
+        identity = owners[0]['project_identity']
+        if any(source['project_identity'] != identity for source in owners[1:]):
+            raise ValueError('ambiguous selected scene package project identity')
+        selected_identity = select_project_identity(source_identity, identity)
     plan = {'bundles': sources, 'startup_scene': startup, 'use_loose_scene': use_loose,
-            'assets': assets, 'provenance': provenance}
+            'assets': assets, 'provenance': provenance,
+            'source_project_identity': source_identity, 'project_identity': selected_identity}
     verify_bundle_inputs(driver, plan)
     return plan
 
@@ -552,8 +645,18 @@ class _HTMLDependencies(HTMLParser):
                     self.external.append(value)
 
 
+_INLINE_BINARY_LITERAL = re.compile(rb"""(["'])((?:data:application/(?:wasm|octet-stream);base64,)?!?[A-Za-z0-9+/]{6})[A-Za-z0-9+/]{250,}={0,2}\1""")
+
+
 def audit_html(artifact):
-    text=Path(artifact).read_text(encoding='utf-8')
+    # Base64 modules and compact module blocks can span tens of MiB. They cannot
+    # contain an HTML tag, a JS quote, or a .wasm/.data suffix. Keep the
+    # quotes and magic while parsing the actual shell and dependency URLs.
+    with Path(artifact).open('rb') as source:
+        if not source.read(1):
+            raise ValueError('single HTML lacks inline runtime payload evidence')
+        with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as html:
+            text = _INLINE_BINARY_LITERAL.sub(rb'\g<1>\g<2>\g<1>', html).decode('utf-8')
     parser=_HTMLDependencies(); parser.feed(text)
     if parser.external:
         raise ValueError('single HTML has external resource dependencies: '+', '.join(parser.external))

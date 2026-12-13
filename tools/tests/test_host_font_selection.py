@@ -1005,6 +1005,35 @@ int main(void){
         self.assertIn("SIL OPEN FONT LICENSE", notice.upper())
         self.assertIn("The Klee Project Authors", notice)
 
+    def test_arabic_menu_labels_keep_logical_text_and_format_contracts(self):
+        owner = (ROOT / "editor/src/ui/jce_editor_short_label.cpp").as_posix()
+        plain = "العربية"
+        visual = "ﺔﻴﺑﺮﻌﻟﺍ"
+        def utf8(value):
+            return '"' + "".join(f"\\x{byte:02x}" for byte in value.encode("utf-8")) + '"'
+        cases = [
+            (plain, visual),
+            ("فتح...", "...ﺢﺘﻓ"),
+            ("لا", "ﻻ"),
+            ("ملف 2", "2 ﻒﻠﻣ"),
+            ("ملف CMakeLists.txt", "CMakeLists.txt ﻒﻠﻣ"),
+            ("ملف 12.3، جديد", "ﺪﻳﺪﺟ ،12.3 ﻒﻠﻣ"),
+        ]
+        checks = "\n".join(
+            f"if (strcmp(ed_arabic_short_label({utf8(label)}, out, sizeof(out)), {utf8(result)})) return 1;"
+            for label, result in cases
+        )
+        mixed = ["ملف %s", "ملف GPU CPU", "ملف##id", "ملَف", "关闭", "Settings", "ภาษาไทย"]
+        checks += "\n" + "\n".join(
+            f"if (strcmp(ed_arabic_menu_label({utf8(label)}, out, sizeof(out)), {utf8(label)})) return 2;"
+            for label in mixed
+        )
+        # The pinned ImGui hash resets at ###, preserving the original ID.
+        checks += f"\nif (strcmp(ed_arabic_menu_label({utf8(plain)}, out, sizeof(out)), {utf8(visual+'###'+plain)})) return 3;"
+        checks += f"\nif (strcmp(ed_arabic_short_label({utf8(plain)}, out, 2), {utf8(plain)})) return 4;"
+        execute_stock(self, f'#include "{owner}"\n#include <cstring>\n'
+                      + "int main() { char out[328];\n" + checks + "\nreturn 0; }\n")
+
     def test_stock_cjk_cmap_covers_editor_translations_and_breadcrumb(self):
         try:
             from fontTools.ttLib import TTFont
@@ -1013,20 +1042,42 @@ int main(void){
         root = ROOT / "engine/ui/fonts"
         provenance = json.loads((root / "JCE-CJK-Fallback-provenance.json").read_text(encoding="utf-8"))
         translations = ROOT / "editor/resources/assets/i18n"
-        paths = sorted(translations.glob("*.json"))
+        paths = sorted(translations.glob("*.json")) + sorted((translations / "preview").glob("*.json"))
         self.assertTrue(paths)
-        locales = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
-        required = {ord(char) for strings in locales for value in strings.values()
-                    if isinstance(value, str) for char in value if ord(char) >= 128}
+        def required_chars(path):
+            strings = json.loads(path.read_text(encoding="utf-8"))
+            return {ord(char) for value in strings.values() if isinstance(value, str)
+                    for char in value if ord(char) >= 128}
+
         with TTFont(root / "JCE-CJK-Fallback.ttf", lazy=True) as font:
             cmap = font.getBestCmap()
             self.assertEqual(len(cmap), provenance["codepoints"])
             self.assertEqual(font["maxp"].numGlyphs, provenance["glyphs"])
             self.assertEqual(font["name"].getDebugName(1), provenance["family"])
-            missing = required.difference(cmap)
-            self.assertFalse(missing, [f"U+{point:04X}" for point in sorted(missing)])
+            cjk = set(cmap)
             self.assertEqual(cmap[0x25B8], cmap[0x25B6])
             self.assertTrue({0x25C6, 0x25C9, 0x25CB}.issubset(cmap))
+
+        editor_fonts = translations.parent / "locale-fonts"
+        faces = json.loads((editor_fonts / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(faces["license"], "OFL-1.1")
+        self.assertIn("SIL OPEN FONT LICENSE", (editor_fonts / "OFL.txt").read_text(encoding="utf-8"))
+        coverage = {}
+        for entry in faces["fonts"]:
+            face = editor_fonts / entry["file"]
+            self.assertEqual(hashlib.sha256(face.read_bytes()).hexdigest(), entry["sha256"])
+            with TTFont(face, lazy=True) as font:
+                self.assertEqual(font["name"].getDebugName(1), entry["family"])
+                coverage[entry["family"]] = set(font.getBestCmap())
+        common = cjk | coverage["Noto Sans"]
+        for path in paths:
+            available = common
+            if path.stem == "ar":
+                available = common | coverage["Noto Sans Arabic"]
+            elif path.stem == "th":
+                available = common | coverage["Noto Sans Thai"]
+            missing = required_chars(path) - available
+            self.assertFalse(missing, (path.name, [f"U+{c:04X}" for c in sorted(missing)]))
 
 
 if __name__ == "__main__":

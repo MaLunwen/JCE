@@ -120,6 +120,13 @@ JCE_API void JCE_CALL jce_set_transient_index_buffer(const JceTransientIndexBuff
                                                      uint32_t first_index,
                                                      uint32_t num_indices);
 
+/* Reserve and bind one complete instance stream for the next draw. Fill the
+ * returned bytes before submitting. The storage belongs to the current render
+ * frame. Stride must be a nonzero multiple of 16 bytes. NULL leaves existing
+ * encoder bindings untouched (unsupported, invalid or insufficient space). */
+JCE_API uint8_t * JCE_CALL jce_bind_transient_instance_data(
+    uint32_t count, uint16_t stride);
+
 /* ================================================================== */
 /* Uniform / texture / program lifetime                                */
 /* ================================================================== */
@@ -201,6 +208,7 @@ JCE_API void JCE_CALL jce_program_destroy(JceProgramHandle h);
 #define JCE_STATE_WRITE_RGB              (JCE_STATE_WRITE_R | JCE_STATE_WRITE_G | JCE_STATE_WRITE_B)
 #define JCE_STATE_DEPTH_TEST_LESS        ((uint64_t)0x0000000000000010)
 #define JCE_STATE_DEPTH_TEST_LEQUAL      ((uint64_t)0x0000000000000020)
+#define JCE_STATE_CULL_CW                 ((uint64_t)0x0000001000000000)
 #define JCE_STATE_MSAA                   ((uint64_t)0x0100000000000000)
 
 #define JCE_BLEND_ZERO                   ((uint64_t)0x0000000000001000)

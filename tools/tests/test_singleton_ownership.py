@@ -68,11 +68,25 @@ def source_aliases():
     return "\n".join(declarations)
 
 
+def source_namespace_aliases():
+    """Consume the actual Bullet-query aliases; neither declares storage."""
+    source = (ROOT / "engine/src/middleware/physics/jce_physics_debug_query.cpp")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    declarations = []
+    for name in ("mesh", "range"):
+        matches = [line for line in lines if line.startswith(f"namespace {name} =")]
+        if len(matches) != 1:
+            raise AssertionError(f"expected one actual namespace alias: {name}")
+        declarations.extend(matches)
+    return "\n".join(declarations)
+
+
 class SingletonClassifierControls(unittest.TestCase):
     def assert_classifier(self, gate):
         with fixture_root(gate) as root:
             relative = "editor/src/core/aliases.cpp"
             write(root, relative, "namespace {\n" + source_aliases() + "\n" +
+                  source_namespace_aliases() + "\n" +
                   "using Callback = void (*)(void);\n"
                   "typedef void (*LegacyCallback)(void);\n"
                   "static Callback s_callback;\n"
@@ -112,6 +126,15 @@ class SingletonClassifierControls(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_classifier(mutated)
 
+    def test_omitting_only_namespace_alias_classifier_fails_same_count_assertion(self):
+        old = "if is_cpp and NAMESPACE_ALIAS_RE.match(code):"
+        def omit_classifier(source):
+            self.assertEqual(source.count(old), 1)
+            return source.replace(old, "if False and is_cpp and NAMESPACE_ALIAS_RE.match(code):", 1)
+        mutated = load_module(transform=omit_classifier)
+        with self.assertRaises(AssertionError):
+            self.assert_classifier(mutated)
+
     def test_c_static_pointer_and_aggregate_rules_are_preserved(self):
         gate = load_module()
         with fixture_root(gate) as root:
@@ -120,6 +143,8 @@ class SingletonClassifierControls(unittest.TestCase):
                   "typedef void (*Callback)(void);\n"
                   "typedef int using;\n"
                   "using s_using_value = 0;\n"
+                  "typedef int namespace;\n"
+                  "namespace s_namespace_value = 0;\n"
                   "static Callback s_callback;\n"
                   "static int *s_pointer;\n"
                   "static struct State {\n    int value;\n} s_state;\n"
@@ -127,7 +152,8 @@ class SingletonClassifierControls(unittest.TestCase):
                   "void helper(void) {\n    static int local_state;\n}\n")
             with patch.object(gate._lgf, "working_tree", return_value=[relative]):
                 self.assertEqual({item["name"] for item in gate.scan()},
-                                 {"s_callback", "s_pointer", "s_state", "s_using_value"})
+                                 {"s_callback", "s_pointer", "s_state", "s_using_value",
+                                  "s_namespace_value"})
 
 
 class SingletonWorkingTreeControls(unittest.TestCase):

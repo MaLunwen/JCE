@@ -36,15 +36,7 @@ extern "C" {
 /* Shader-binary suffix for the live bgfx backend; NULL when unsupported. */
 static inline const char *jce_shader_backend_suffix(void)
 {
-    switch (bgfx_get_renderer_type()) {
-    case BGFX_RENDERER_TYPE_DIRECT3D11:
-    case BGFX_RENDERER_TYPE_DIRECT3D12: return "dx11";
-    case BGFX_RENDERER_TYPE_VULKAN:     return "spv";
-    case BGFX_RENDERER_TYPE_OPENGL:     return "glsl";
-    case BGFX_RENDERER_TYPE_OPENGLES:   return "essl";
-    case BGFX_RENDERER_TYPE_METAL:      return "mtl";
-    default:                            return NULL;
-    }
+    return jce_shaders_backend_suffix();
 }
 
 /*

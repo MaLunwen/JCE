@@ -32,11 +32,15 @@ extern "C" bool jce_editor_config_load(JceEditorConfig *out)
 extern "C" JceEditorStartupBehavior jce_editor_prefs_startup_behavior(void)
 { ++preference_reads; return startup_behavior; }
 
+static bool document_launch = false;
+static bool jce_editor_document_launch_requested() { return document_launch; }
+
 #include JCE_TEST_EDITOR_WELCOME_STARTUP_OWNER
 
 static void reset()
 {
     project_value = {};
+    document_launch = false;
     current_project = nullptr;
     current_scene_path = nullptr;
     scene_loading = config_available = false;
@@ -148,6 +152,15 @@ TEST_CASE("startup resolution is once-only and retains later manual Welcome visi
     resolve_startup_welcome_once();
     CHECK(s_show_welcome);
     s_show_welcome = false;
+    resolve_startup_welcome_once();
+    CHECK_FALSE(s_show_welcome);
+}
+
+TEST_CASE("explicit shell document bypasses the startup picker")
+{
+    reset();
+    document_launch = true;
+    startup_behavior = JCE_EDITOR_STARTUP_PICKER;
     resolve_startup_welcome_once();
     CHECK_FALSE(s_show_welcome);
 }

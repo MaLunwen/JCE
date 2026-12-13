@@ -49,13 +49,6 @@ namespace {
 
 /* Arch dropdown options (Project mode).  Index 0 = "host (default)" —
  * omits --arch so build-project.bat probes the host. */
-static const char *s_arch_labels[] = {
-    "host (default)",
-    "x86_64",
-    "i686",
-    "aarch64",
-    "armv7",
-};
 static const char *s_arch_cli[] = {
     nullptr,   /* host */
     "x86_64",
@@ -140,6 +133,7 @@ static struct {
         PLAY_FAILED,
     };
     PlayStage            play_stage      = PLAY_IDLE;
+    bool                 play_project_build = false;
     char                 play_fail_msg[256] = {0};
 } s_bp;
 
@@ -941,6 +935,8 @@ static void draw_profiles_tab(void)
             const bool accepted = start_build_via_script();
             jce_build_manager_get_status(&st);
             if (accepted) {
+                s_bp.play_project_build = jce_editor_project_get() &&
+                    !jce_editor_project_is_engine_workspace();
                 s_bp.play_stage = decltype(s_bp)::PLAY_BUILDING;
             } else {
                 snprintf(s_bp.play_fail_msg, sizeof s_bp.play_fail_msg,
@@ -1050,12 +1046,14 @@ static void draw_profiles_tab(void)
                     ImGui::TextDisabled("%s", jce_editor_i18n("buildProfiles.arch"));
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(140.0f);
-                    int n = (int)(sizeof(s_arch_labels) /
-                                  sizeof(s_arch_labels[0]));
+                    const int n = IM_ARRAYSIZE(s_arch_cli);
+                    const char *arch_labels[n];
+                    arch_labels[0] = jce_editor_i18n("buildProfiles.arch.host");
+                    for (int i = 1; i < n; ++i) arch_labels[i] = s_arch_cli[i];
                     if (s_bp.arch_idx < 0 || s_bp.arch_idx >= n)
                         s_bp.arch_idx = 0;
                     ImGui::Combo("##bpArch", &s_bp.arch_idx,
-                                 s_arch_labels, n);
+                                 arch_labels, n);
                     if (ImGui::IsItemHovered()) {
                         ImGui::SetTooltip("%s",
                             jce_editor_i18n("buildProfiles.arch.tooltip"));
@@ -1093,16 +1091,23 @@ static void draw_profiles_tab(void)
                              jce_editor_i18n("buildProfiles.play.buildFailed"), st.last_error);
                     s_bp.play_stage = decltype(s_bp)::PLAY_FAILED;
                 }
-                break;
+                if (s_bp.play_stage != decltype(s_bp)::PLAY_LAUNCH_READY) break;
+                [[fallthrough]];
             case decltype(s_bp)::PLAY_LAUNCH_READY: {
-                JceEditorConfig cfg{};
-                jce_editor_config_load(&cfg);
-                if (cfg.game_executable_path[0]) {
-                    JceRunConfig rc{};
+                JceRunConfig rc{};
+                if (s_bp.play_project_build) {
+                    snprintf(rc.executable_path, sizeof rc.executable_path,
+                             "%s", st.artifact_path);
+                    rc.exact_build_artifact = true;
+                } else {
+                    JceEditorConfig cfg{};
+                    jce_editor_config_load(&cfg);
                     snprintf(rc.executable_path, sizeof rc.executable_path,
                              "%s", cfg.game_executable_path);
                     snprintf(rc.working_directory, sizeof rc.working_directory,
                              "%s", cfg.game_working_directory);
+                }
+                if (rc.executable_path[0]) {
                     rc.capture_stdout = true;
                     rc.capture_stderr = true;
                     if (jce_run_manager_start(&rc)) {
@@ -1317,9 +1322,19 @@ static void draw_profiles_tab(void)
         ImGui::Separator();
 
         jce_build_manager_get_status(&st);
-        const char *stage_names[] = { "idle", "configure", "compile",
-                                      "conan install", "cooking assets" };
-        const char *state_names[] = { "idle", "running", "succeeded", "failed" };
+        const char *stage_names[] = {
+            jce_editor_i18n("status.idle"),
+            jce_editor_i18n("buildProfiles.configure"),
+            jce_editor_i18n("status.compiling"),
+            jce_editor_i18n("buildProfiles.stage.conan"),
+            jce_editor_i18n("buildProfiles.play.cooking")
+        };
+        const char *state_names[] = {
+            jce_editor_i18n("status.idle"),
+            jce_editor_i18n("profiler.trace.running"),
+            jce_editor_i18n("dialog.bundles.status.succeeded"),
+            jce_editor_i18n("ai.state.failed")
+        };
         int s_idx = (int) st.state;
         int g_idx = (int) st.stage;
         if (s_idx < 0 || s_idx > 3) s_idx = 0;
@@ -1331,7 +1346,7 @@ static void draw_profiles_tab(void)
         if (st.state == JCE_BUILD_FAILED)    col = ImVec4(1.0f, 0.4f, 0.4f, 1.0f);
         ImGui::TextColored(col, jce_editor_i18n("buildProfiles.statusLine"),
                            state_names[s_idx], stage_names[g_idx],
-                           st.preset[0] ? st.preset : "(none)");
+                           st.preset[0] ? st.preset : jce_editor_i18n("animatorSM.empty.none"));
         if (st.last_error[0])
             ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s: %s",
                                jce_editor_i18n("buildProfiles.lastError"),

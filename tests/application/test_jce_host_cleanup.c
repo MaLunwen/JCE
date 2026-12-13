@@ -26,7 +26,7 @@ static JceEngine engine_token;
 static struct {
     JceAppResult create_result, event_result, iterate_result;
     bool create_owner, fail_bridge_alloc, admitted_without_owner, main_thread;
-    unsigned creates, events, iterates, destroys, refusals, releases;
+    unsigned creates, events, iterates, destroys, refusals, releases, registrations;
     unsigned polls, delayed, delays, exceptions, frees, warnings;
     unsigned properties, fail_property, released_chars;
     bool pending_exception, property_values;
@@ -107,7 +107,7 @@ static bool port_destroy(JceEngine **owner)
     jce_engine_terminal_finish_internal();
     return true;
 }
-static void port_desc(const JceAppDesc *desc) { (void)desc; }
+static void port_desc(const JceAppDesc *desc) { (void)desc; ++port.registrations; }
 static void port_path(const char *path) { (void)path; }
 static bool port_hook(void) { return true; }
 static JceAppResult port_event(JceEngine *engine, const void *event)
@@ -160,7 +160,7 @@ static void port_free(void *memory)
 static unsigned port_version(void) { return 0x000D0400u; }
 static const char *port_version_string(void) { return "0.13.4"; }
 
-JceAppDesc jce_app_get_desc(void) { JceAppDesc desc = {0}; return desc; }
+void JCE_CALL jce_app_register_desc_v1(void) { JceAppDesc desc = {0}; port_desc(&desc); }
 #define jce_engine_create_owned port_create
 #define jce_engine_try_destroy port_destroy
 #define jce_engine_set_app_desc port_desc
@@ -305,6 +305,7 @@ static void test_sdl_success_ends_context_only_in_final_callback(void)
     void *context = NULL;
     TEST_ASSERT_EQUAL_INT(SDL_APP_CONTINUE, SDL_AppInit(&context, 0, NULL));
     TEST_ASSERT_NOT_NULL(context);
+    TEST_ASSERT_EQUAL_UINT(1, port.registrations);
     port.iterate_result = JCE_APP_SUCCESS;
     TEST_ASSERT_EQUAL_INT(SDL_APP_CONTINUE, SDL_AppIterate(context));
     TEST_ASSERT_EQUAL_INT(SDL_APP_SUCCESS, SDL_AppIterate(context));
@@ -441,6 +442,7 @@ static void test_jni_failed_boot_handle_survives_repeated_refusal(void)
 static void test_jni_manual_close_blocks_subsequent_gameplay(void)
 {
     jlong handle = Java_com_jce_JceRuntime_nativeCreate(&jni, NULL);
+    TEST_ASSERT_EQUAL_UINT(1, port.registrations);
     TEST_ASSERT_EQUAL_INT(JCE_APP_CONTINUE,
         Java_com_jce_JceRuntime_nativeIterate(&jni, NULL, handle));
     port.refusals = 1;

@@ -7,6 +7,14 @@
 - **Language**: **C99** with `extern "C"` guards for C++ consumers
 - **Audience**: game code (`caged_kingdom`), editor, third-party native FFI (JNI, P/Invoke, Python ctypes, Lua ffi…)
 
+## Non-activating desktop hosts
+
+The default entry passes the observed JCE_WINDOW_NOT_FOCUSABLE flag to
+jce_runtime_host_policy_begin_observed. Only a positive visibility check
+substitutes for focus on such windows. Explicit pauses and OS suspension
+still block updates. Keep the windowed wrapper for ordinary hosts and
+run the host policy and stock entry adapter tests together.
+
 ## File map
 - `api.h` — master umbrella; includes all `api_*.h` in dependency order. Documents L1→L7 layering.
 - `jce.h` — minimal convenience header (version + compat only).

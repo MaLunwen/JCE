@@ -3063,16 +3063,28 @@ double jce_video_get_duration(JceVideo v)
 bool jce_video_is_ready_to_play(JceVideo v)
 {
     VideoSlot *slot = slot_from_handle(v);
-    if (!slot || slot->metadata_only || slot->seek_display_pending) return false;
-    if (slot->queue_active) {
-        if (!slot->display_rgba || !slot->display_frame_counter) return false;
-        jce_mutex_lock(slot->qmtx);
-        bool pending = slot->seek_request;
-        jce_mutex_unlock(slot->qmtx);
-        if (pending) return false;
-    } else if (!slot->rgba || !slot->frame_counter) return false;
-    return slot->audio_status != JCE_VIDEO_AUDIO_STATUS_DECODING
-        && (!slot->audio_stream || jce_audio_stream_ready(slot->audio_stream));
+    if (!slot || slot->metadata_only || slot->seek_display_pending
+        || slot->audio_status == JCE_VIDEO_AUDIO_STATUS_DECODING
+        || (slot->audio_stream && !jce_audio_stream_ready(slot->audio_stream)))
+        return false;
+    const double audio_time = jce_video_audio_get_time(v);
+    const double deadline = fmax(slot->time, audio_time);
+    const double interval = jce_video_timestamp_interval(slot->framerate);
+
+    if (!slot->queue_active)
+        return slot->rgba && slot->frame_counter
+            && jce_video_timestamp_covers(slot->frame_time, deadline, interval,
+                false, 0.0, slot->decoder.ended);
+    if (!slot->display_rgba || !slot->display_frame_counter) return false;
+
+    jce_mutex_lock(slot->qmtx);
+    const VideoQueueEntry *next = slot->q_count ? qe_at(slot, slot->q_head) : NULL;
+    const bool has_next = next && next->serial == slot->seek_serial;
+    const bool ready = !slot->seek_request
+        && jce_video_timestamp_covers(slot->display_frame_time, deadline, interval,
+            has_next, has_next ? next->pts_sec : 0.0, slot->worker_eof);
+    jce_mutex_unlock(slot->qmtx);
+    return ready;
 }
 
 bool jce_video_has_ended(JceVideo v)

@@ -18,6 +18,9 @@ extern "C" {
 /* New Project dialog. */
 void jce_editor_dialog_new_project(bool *p_open);
 
+/* Activate an admitted project root using the same transaction as Open Project. */
+bool jce_editor_open_project_root(const char *root);
+
 /* Open Project dialog. */
 void jce_editor_dialog_open_project(bool *p_open);
 /* Pre-fill the Open Project dialog's path field; safe to call before

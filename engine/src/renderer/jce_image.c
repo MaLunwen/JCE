@@ -15,6 +15,7 @@
 
 #include <stb_image.h>
 #include "os/core/jce_memory.h"
+#include "resource/codec_ports/heic/jce_heic.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -202,10 +203,56 @@ static bool img_tga_admitted(const void *data, size_t size, const char **reason)
     return true;
 }
 
+/* SDL_image supplies no size hint to libavif. A top-level meta extending to
+ * EOF then requests a SIZE_MAX read. Locate only the explicit AVIF case;
+ * skip unknown boxes by their declared length, never by payload search. */
+static size_t img_avif_eof_meta(const uint8_t *b, size_t size)
+{
+    if (size < 28 || size > INT_MAX || memcmp(b + 4, "ftyp", 4))
+        return 0;
+    for (size_t at = 0; size - at >= 8;) {
+        const uint8_t *box = b + at;
+        size_t remaining = size - at, length = jce_heic_u32(box), header = 8;
+        if (!length)
+            return at && remaining >= 12 && !memcmp(box + 4, "meta", 4) ? at : 0;
+        if (length == 1) {
+            if (remaining < 16 || jce_heic_u32(box + 8) != 0)
+                return 0;
+            length = jce_heic_u32(box + 12);
+            header = 16;
+        }
+        if (length < header || length > remaining)
+            return 0;
+        if (!at) {
+            if (length < header + 8 || length % 4)
+                return 0;
+            bool avif = false;
+            for (size_t i = header; i < length; i += 4) {
+                if (i != header + 4 && (!memcmp(box + i, "avif", 4) || !memcmp(box + i, "avis", 4))) {
+                    avif = true;
+                    break;
+                }
+            }
+            if (!avif)
+                return 0;
+        }
+        at += length;
+    }
+    return 0;
+}
+
 uint8_t *jce_image_load_rgba8_from_memory(const void *data, uint64_t size, int *out_w, int *out_h)
 {
     if (!data || size == 0 || size > (uint64_t)INT_MAX)
         return NULL;
+
+    if (jce_heic_has_brand(data, (size_t)size)) {
+        const char *reason = NULL;
+        uint8_t *pixels = jce_heic_rgba8(data, (size_t)size, out_w, out_h, &reason);
+        if (!pixels)
+            LOG_ERROR(LOG_TAG, "HEIC decode failed: %s", reason);
+        return pixels;
+    }
 
     /* Route the libpng-hostile class to stb, which down-converts 16->8 with
      * the correct 2-byte stride.  req_comp=4 gives us RGBA8 directly. */
@@ -235,13 +282,33 @@ uint8_t *jce_image_load_rgba8_from_memory(const void *data, uint64_t size, int *
         return pixels;
     }
 
-    SDL_IOStream *io = SDL_IOFromConstMem(data, (size_t)size);
-    if (!io)
+    const size_t meta = img_avif_eof_meta((const uint8_t *)data, (size_t)size);
+    uint8_t *normalized = NULL;
+    if (meta) {
+        /* Bound scratch storage for this uncommon layout. The caller may
+         * own a read-only mapping. Only the four-byte box length changes. */
+        if (size > 16u * 1024u * 1024u) {
+            LOG_ERROR(LOG_TAG, "AVIF EOF metadata exceeds the 16 MiB input copy limit");
+            return NULL;
+        }
+        normalized = (uint8_t *)JCE_MALLOC((size_t)size);
+        if (!normalized)
+            return NULL;
+        memcpy(normalized, data, (size_t)size);
+        const uint32_t length = (uint32_t)(size - meta);
+        for (unsigned i = 0; i < 4; ++i)
+            normalized[meta + i] = (uint8_t)(length >> (24u - 8u*i));
+    }
+    SDL_IOStream *io = SDL_IOFromConstMem(normalized ? normalized : data, (size_t)size);
+    if (!io) {
+        JCE_FREE(normalized);
         return NULL;
+    }
     /* Preserve auto-detection priority for every signature-bearing format.
      * IMG_Load_IO closes its stream even on failure; a typed retry owns a new
      * stream and also closes it exactly once through SDL_image. */
     SDL_Surface *surf = IMG_Load_IO(io, true);
+    JCE_FREE(normalized);
     const char *decode_stage = "auto";
     const char *tga_reason = NULL;
     const bool tga_admitted = !surf && img_tga_admitted(data, (size_t)size, &tga_reason);
@@ -297,6 +364,31 @@ uint8_t *jce_image_load_rgba8_from_memory(const void *data, uint64_t size, int *
     if (out_h)
         *out_h = surf->h;
     SDL_DestroySurface(surf);
+    return pixels;
+}
+
+uint8_t *jce_image_load_rgba8_from_memory_bounded(const void *data, uint64_t size,
+    uint32_t max_dimension, uint64_t max_pixels, int *out_w, int *out_h)
+{
+    if (!data || !size || size > INT_MAX || !max_dimension || !max_pixels) return NULL;
+    int width = 0, height = 0, channels = 0;
+    if (!stbi_info_from_memory((const stbi_uc *)data, (int)size, &width, &height, &channels) ||
+        width <= 0 || height <= 0 || (uint32_t)width > max_dimension ||
+        (uint32_t)height > max_dimension || (uint64_t)width * (uint64_t)height > max_pixels ||
+        (uint64_t)width * (uint64_t)height > SIZE_MAX / 4u) {
+        LOG_WARN(LOG_TAG, "bounded image metadata refused (unsupported/corrupt/over-limit)");
+        return NULL;
+    }
+    int actual_w = 0, actual_h = 0;
+    uint8_t *pixels = jce_image_load_rgba8_from_memory(data, size, &actual_w, &actual_h);
+    if (!pixels) return NULL;
+    if (actual_w != width || actual_h != height) {
+        jce_image_free_rgba8(pixels);
+        LOG_WARN(LOG_TAG, "bounded image dimensions changed between probe and decode");
+        return NULL;
+    }
+    if (out_w) *out_w = actual_w;
+    if (out_h) *out_h = actual_h;
     return pixels;
 }
 

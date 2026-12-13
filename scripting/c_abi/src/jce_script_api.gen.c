@@ -1234,3 +1234,141 @@ JCE_SCRIPT_API void jce_script_api_get_viewport_size(JceScriptApi *api,
     api->host.viewport_size(api->host.user, out_wh);
 }
 
+/* jce_script_api_save_available -> host.save_available (value_return) */
+JCE_SCRIPT_API bool jce_script_api_save_available(JceScriptApi *api)
+{
+    if (!api || !api->host.save_available) {
+        return false;
+    }
+    return api->host.save_available(api->host.user);
+}
+
+/* jce_script_api_save_read -> host.save_read (owned_string_release) */
+JCE_SCRIPT_API int jce_script_api_save_read(JceScriptApi *api,
+                                            const char * key, char *out,
+                                            int out_cap)
+{
+    char *s;
+    size_t n;
+
+    if (out && out_cap > 0)
+        out[0] = '\0';
+    if (!api || !api->host.save_read || !api->host.save_text_free)
+        return -1;
+    s = api->host.save_read(api->host.user, key);
+    if (!s)
+        return -1;
+    n = strlen(s);
+    if (out && out_cap > 0) {
+        size_t room = (size_t)out_cap - 1u;
+        size_t take = (n < room) ? n : room;
+        memcpy(out, s, take);
+        out[take] = '\0';
+    }
+    api->host.save_text_free(api->host.user, s);
+    return (int)n;
+}
+
+/* jce_script_api_save_write -> host.save_write (owned_string_release) */
+JCE_SCRIPT_API int jce_script_api_save_write(JceScriptApi *api,
+                                             const char * key,
+                                             const char * text,
+                                             bool create_new, char *out,
+                                             int out_cap)
+{
+    char *s;
+    size_t n;
+
+    if (out && out_cap > 0)
+        out[0] = '\0';
+    if (!api || !api->host.save_write || !api->host.save_text_free)
+        return -1;
+    s = api->host.save_write(api->host.user, key, text, create_new);
+    if (!s)
+        return -1;
+    n = strlen(s);
+    if (out && out_cap > 0) {
+        size_t room = (size_t)out_cap - 1u;
+        size_t take = (n < room) ? n : room;
+        memcpy(out, s, take);
+        out[take] = '\0';
+    }
+    api->host.save_text_free(api->host.user, s);
+    return (int)n;
+}
+
+/* jce_script_api_save_poll -> host.save_poll (owned_string_release) */
+JCE_SCRIPT_API int jce_script_api_save_poll(JceScriptApi *api,
+                                            const char * request, char *out,
+                                            int out_cap)
+{
+    char *s;
+    size_t n;
+
+    if (out && out_cap > 0)
+        out[0] = '\0';
+    if (!api || !api->host.save_poll || !api->host.save_text_free)
+        return -1;
+    s = api->host.save_poll(api->host.user, request);
+    if (!s)
+        return -1;
+    n = strlen(s);
+    if (out && out_cap > 0) {
+        size_t room = (size_t)out_cap - 1u;
+        size_t take = (n < room) ? n : room;
+        memcpy(out, s, take);
+        out[take] = '\0';
+    }
+    api->host.save_text_free(api->host.user, s);
+    return (int)n;
+}
+
+/* jce_script_api_save_cancel -> host.save_cancel (value_return) */
+JCE_SCRIPT_API bool jce_script_api_save_cancel(JceScriptApi *api,
+                                               const char * request)
+{
+    if (!api || !api->host.save_cancel) {
+        return false;
+    }
+    return api->host.save_cancel(api->host.user, request);
+}
+
+/* jce_script_api_save_release -> host.save_release (value_return) */
+JCE_SCRIPT_API bool jce_script_api_save_release(JceScriptApi *api,
+                                                const char * request)
+{
+    if (!api || !api->host.save_release) {
+        return false;
+    }
+    return api->host.save_release(api->host.user, request);
+}
+
+/* jce_script_api_set_local_trs -> host.set_local_trs (value_return) */
+JCE_SCRIPT_API bool jce_script_api_set_local_trs(JceScriptApi *api,
+                                                 JceScriptEntity e, float px,
+                                                 float py, float pz, float rx,
+                                                 float ry, float rz, float sx,
+                                                 float sy, float sz)
+{
+    if (!api || !api->host.set_local_trs) {
+        return false;
+    }
+    return api->host.set_local_trs(api->host.user, e, px, py, pz, rx, ry, rz, sx, sy, sz);
+}
+
+/* jce_script_api_set_local_affine -> host.set_local_affine (value_return) */
+JCE_SCRIPT_API bool jce_script_api_set_local_affine(JceScriptApi *api,
+                                                    JceScriptEntity e,
+                                                    float xx, float xy,
+                                                    float xz, float yx,
+                                                    float yy, float yz,
+                                                    float zx, float zy,
+                                                    float zz, float px,
+                                                    float py, float pz)
+{
+    if (!api || !api->host.set_local_affine) {
+        return false;
+    }
+    return api->host.set_local_affine(api->host.user, e, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz);
+}
+

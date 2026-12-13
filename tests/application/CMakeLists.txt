@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 
+jce_add_unit_test(test_jce_renderer_backend_policy KIND unit
+    SOURCES test_jce_renderer_backend_policy.c LINK jce_core
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src")
+
 include(render_msaa_boot_controls.cmake)
 include(default_scene_boot_controls.cmake)
+include(perf_overlay_controls.cmake)
 
 jce_add_unit_test(test_jce_engine_perf_hitch
     # The test TU includes the exact private owner to inspect bounded internal
@@ -1394,6 +1399,17 @@ _jce_background_policy_negative(test_jce_runtime_host_policy_old_background_rest
     "if (restore_background) jce_engine_set_run_in_background(prior_background);" "(void)restore_background; (void)prior_background;")
 _jce_background_policy_negative(test_jce_runtime_host_policy_old_background_manual
     "state->run_in_background && !manual_pause && !paused" "state->run_in_background && !paused")
+_jce_background_policy_negative(test_jce_runtime_host_policy_old_focus_pacing
+    "temporary = blocked || (!focused && !visible);"
+    "temporary = manual_pause || paused || !focused;")
+_jce_background_policy_negative(test_jce_runtime_host_policy_old_non_focusable
+    "state->non_focusable = non_focusable;" "(void)non_focusable;")
+_jce_background_policy_negative(test_jce_runtime_host_policy_old_stale_focus
+    "focused = !state->native_window || (!state->non_focusable && jce_lifecycle_is_focused());"
+    "focused = !state->native_window || jce_lifecycle_is_focused();")
+_jce_background_policy_negative(test_jce_runtime_host_policy_old_focus_draw
+    "explicit_capture ||\n        !jce_lifecycle_is_paused()"
+    "explicit_capture ||\n        (jce_lifecycle_is_focused() && !jce_lifecycle_is_paused())")
 
 
 # Compile the actual stock SDK adapter, not an independently recreated gate.
@@ -1462,6 +1478,12 @@ function(_jce_default_cache_extract BEGIN END OUT)
 endfunction()
 _jce_default_cache_extract("static void default_player_cache_transition("
     "/* Narrow adapter retained as an actual stock-entry consumption seam. */" _default_cache_helpers)
+_jce_default_cache_extract("/* Optional standalone project composition"
+    "static JceUICanvas      *s_ui_canvas" _default_scene_project_hooks)
+_jce_default_cache_extract("static bool jce_default_main_prepare_scene_target("
+    "static void app_draw(" _default_scene_target_prepare)
+string(APPEND _default_cache_helpers
+    "\n${_default_scene_project_hooks}\n${_default_scene_target_prepare}")
 string(FIND "${_default_main_host_owner}" "static void app_draw(const JceServices *svc, void *ud)\n{" _default_cache_draw_at)
 if(_default_cache_draw_at LESS 0)
     message(FATAL_ERROR "Default cache control requires actual app_draw")
@@ -1477,7 +1499,7 @@ string(SUBSTRING "${_default_cache_draw_tail}" 0 ${_default_cache_draw_end} _def
 _jce_default_cache_extract("    bool present_done = false;"
     "    /* ECS-UI overlay on top of the 3D scene" _default_observation_render)
 _jce_default_cache_extract("    default_frame_observation_publish(&frame_observation, frame_observation_on);"
-    "static void app_exit(" _default_observation_tail)
+    "#include <jce/application/jce_default_store_host.inc.h>" _default_observation_tail)
 set(_default_cache_observed_draw "${_default_cache_draw}\n${_default_observation_render}\n    ++observation.tail_visits;\n${_default_observation_tail}")
 string(REPLACE "static void app_draw(" "static void actual_observed_draw("
     _default_cache_observed_draw "${_default_cache_observed_draw}")
@@ -1757,8 +1779,8 @@ _jce_background_replace("${_min_branch}" "            engine_cpu_tick(e, dt);"
 _jce_background_fixture(test_jce_engine_background_old_cpu_hooks "${_background_old_cpu}"
     "${_background_drawable}" "${_background_watch}" "${_background_lifecycle}" contract)
 _jce_background_replace("${_background_lifecycle}"
-    "case SDL_EVENT_WINDOW_MINIMIZED:\n        state->render_blocked = true;\n        jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST); break;"
-    "case SDL_EVENT_WINDOW_MINIMIZED:\n        state->render_blocked = true;\n        jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE); break;" _background_old_minimize)
+    "jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST); break;\n    case SDL_EVENT_WINDOW_RESTORED:"
+    "jce_lifecycle_emit(JCE_LIFECYCLE_PAUSE); break;\n    case SDL_EVENT_WINDOW_RESTORED:" _background_old_minimize)
 _jce_background_fixture(test_jce_engine_background_old_minimize_pause "${_min_branch}"
     "${_background_drawable}" "${_background_watch}" "${_background_old_minimize}" contract)
 _jce_background_replace("${_background_drawable}"
@@ -1781,6 +1803,11 @@ _jce_background_replace("${_background_watch}"
     "if (SDL_GetAtomicInt(&s_render_paused) != 0)" _background_old_watch)
 _jce_background_fixture(test_jce_engine_background_old_paused_resize "${_min_branch}"
     "${_background_drawable}" "${_background_old_watch}" "${_background_lifecycle}" contract)
+_jce_background_replace("${_background_watch}"
+    "    if (t == SDL_EVENT_WINDOW_HIDDEN) {\n        SDL_SetAtomicInt(&s_render_paused, 1);\n        return true;\n    }\n"
+    "" _background_old_hidden)
+_jce_background_fixture(test_jce_engine_background_old_hidden_draw "${_min_branch}"
+    "${_background_drawable}" "${_background_old_hidden}" "${_background_lifecycle}" contract)
 _jce_background_replace("${_min_branch}"
     "engine_frame_cap_wait(&e->perf_hitch);" "jce_thread_sleep_ms(33);" _background_old_pacing)
 _jce_background_fixture(test_jce_engine_background_old_pacing "${_background_old_pacing}"
@@ -1788,6 +1815,7 @@ _jce_background_fixture(test_jce_engine_background_old_pacing "${_background_old
 set_tests_properties(test_jce_engine_background_old_cpu_hooks
     test_jce_engine_background_old_minimize_pause test_jce_engine_background_old_zero_drawable
     test_jce_engine_background_old_paused_resize test_jce_engine_background_old_pacing
+    test_jce_engine_background_old_hidden_draw
     test_jce_engine_background_missing_drawable_observation test_jce_engine_background_unknown_drawable_zero
     PROPERTIES WILL_FAIL TRUE)
 
@@ -2162,3 +2190,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/audio_retirement_controls.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/audio_pending_controls.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/rml_scene_batch_controls.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/host_store_transport/controls.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/host_store_owner/controls.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/runtime_store/controls.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/entry_factory/controls.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/runtime_store_hosts/controls.cmake")

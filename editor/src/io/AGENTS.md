@@ -1,5 +1,17 @@
 # editor/src/io/ — Scene & Prefab Serialization
 
+The existing Bundle manager copies identity through public opaque file or
+catalog accessors, using only its already-mounted selected catalog ID. Its
+internal authority boolean stays distinct from ABSENT/INVALID metadata, so
+Play cannot fall back to an unrelated authoring project. Partial mount and
+short output refuse identity; close/replacement clears the existing mount
+handles and selected ID. No extra metadata cache or borrowed identity pointer
+survives this owner.
+The standalone Bundle opener keeps the prospective mount and pipeline local
+while adopting the project root. Project adoption may retire the active
+preview. The incoming mount becomes active only after that transition.
+
+
 All source, async, memory, parsed-JSON, Bundle and Catalog scene entries must
 check stop_play_before_scene_swap before any old mount/stream/scene retirement.
 The async entry checks before finishing a prior deferred load. A stopped but
@@ -7,6 +19,11 @@ retained failed Play restore is still an owner: refuse without unmounting it.
 close_bundle_preview returns false for that condition; callers must not publish
 a new project root. Final state destruction settles this through the separate,
 explicitly failed terminal-discard boundary in the Play owner.
+
+Before close_active_bundle_mount clears active FS or retires any mount/file/FS,
+it synchronously releases Game document UI, including never-Play Edit previews.
+UI destruction may still read its borrowed content FS. This idempotent release
+does not stop Play itself; the existing successful Stop gate remains mandatory.
 
 
 ## Identity
@@ -89,3 +106,10 @@ the complete file loader, script VMs, font rasterizer, GUI or GPU.
 The project-context fixture consumes exact dialog/scene admission bodies, the real public manifest/ancestor resolver and real owned host files, with counted publication-refusal ports. Configuration checks the actual sync/async/Bundle wires and preserve policy; the old-always-flush contract must compile and fail ordinary assertions. These controls do not certify GUI Save flows, full SceneSerial/ECS execution or later scene rollback.
 
 Scene follow and asset-root comparison use the same platform-aware private path identity as preflight (Windows case-insensitive, POSIX case-sensitive). Case-different POSIX projects must still publish outgoing state and commit the new root. The native fixture has host-conditional real manifest/directory controls; a Windows run does not certify a POSIX filesystem.
+
+Post-load mesh/material path repair uses the existing exact content-root resolver
+before its legacy fuzzy fallback. A relative path missing under process CWD
+does not authorize basename substitution when that path exists under the selected
+asset root. Plain source binding retains the existing Scenes-parent rule before
+deserialization. This does not change index ambiguity heuristics, collider refs,
+CWD precedence inside the resolver or material backfill policy.

@@ -246,6 +246,8 @@ typedef struct {
 
 struct JceScene {
     ecs_world_t *world;
+    ecs_entity_t mesh_shadow_only_tag;
+    uint64_t shadow_only_generation;
     uint64_t instance_id;
     JceSceneRenderingSettings rendering_settings;
     bool has_rendering_settings;
@@ -342,6 +344,7 @@ struct JceScene {
      * reads may bump it; tools/lint/check_cull_gen_consumers.py fails the
      * build if that file grows a read whose component does not. */
     uint64_t      cull_data_gen;
+    uint64_t      cull_metadata_exempt; /* subset irrelevant only to ecull metadata */
     /* Dirty ring (DOTS-floor L2): every entity whose world matrix was
      * invalidated since the last take — appended by the
      * invalidate_entity_world subtree walk (the only per-entity xform bump
@@ -353,6 +356,7 @@ struct JceScene {
     bool          dirty_overflow;
     uint64_t      dirty_drained_xform;
     JceSceneParticleState particles;
+    JceMeshColorMemo mesh_color_memo;
 };
 
 const JceSceneParticleState *jce_scene_internal_particle_state(const JceScene *s)
@@ -1036,6 +1040,7 @@ JceScene *jce_scene_create(void)
     ECS_COMPONENT_DEFINE(s->world, JceWaterOpticsComponent);
     ECS_COMPONENT_DEFINE(s->world, JceWaterCausticDetailComponent);
     ECS_COMPONENT_DEFINE(s->world, JceWaterNormalDetailComponent);
+    s->mesh_shadow_only_tag = ecs_new_low_id(s->world);
 
     /* VideoPlayer owns a live decoder handle + a GPU texture; install
      * lifecycle hooks so those resources follow correct ownership across
@@ -2185,25 +2190,43 @@ void jce_scene_remove_##NAME(JceScene *s, JceEntity e)                  \
     JCE_SCENE_COMPONENT_REMOVE(s, re, TYPE);                                    \
 }
 
+bool jce_scene_mesh_renderer_shadow_only(const JceScene *s, JceEntity e)
+{
+    return s && e && s->shadow_only_generation &&
+           ecs_has_id(s->world, (ecs_entity_t)e, s->mesh_shadow_only_tag);
+}
+
+bool jce_scene_has_shadow_only_meshes(const JceScene *s)
+{
+    return s && s->shadow_only_generation &&
+           ecs_count_id(s->world, s->mesh_shadow_only_tag) > 0;
+}
+
+uint64_t jce_scene_shadow_only_generation(const JceScene *s)
+{
+    return s ? s->shadow_only_generation : 0;
+}
+
+void jce_scene_set_mesh_renderer_shadow_only(JceScene *s, JceEntity e, bool enabled)
+{
+    const ecs_entity_t re = jce_scene_resolve_entity(s, e);
+    if (!re || !s->mesh_shadow_only_tag || !ecs_has(s->world, re, JceMeshRenderer))
+        return;
+    if (enabled == jce_scene_mesh_renderer_shadow_only(s, e))
+        return;
+    if (enabled)
+        ecs_add_id(s->world, re, s->mesh_shadow_only_tag);
+    else
+        ecs_remove_id(s->world, re, s->mesh_shadow_only_tag);
+    ++s->shadow_only_generation;
+}
+
 /* Like JCE_COMP_IMPL but the runtime set path bumps the per-entity material_gen
  * (lever ③): a gameplay/script SetMeshRenderer must invalidate any cached draw
  * command for that entity. (The editor inspector mutates via get_mut with no set
  * call; the runtime-only draw-cmd cache does not run in-editor, so that seam is
  * covered separately when/if the cache is extended to the editor.) */
 #define JCE_COMP_IMPL_MATERIAL(TYPE, NAME)                              \
-void jce_scene_set_##NAME(JceScene *s, JceEntity e, const TYPE *v)      \
-{                                                                       \
-    if (!s || !v) return;                                               \
-    ecs_entity_t re = jce_scene_resolve_entity(s, e);                   \
-    if (!re) return;                                                     \
-    /* NULL interned strings: jce_scene_component_normalise.h. */       \
-    TYPE _n = *v;                                                       \
-    jce_scene_normalise_mesh_renderer(s, &_n);                          \
-    JCE_SCENE_COMPONENT_SET(s, re, TYPE, &_n);                               \
-    jce_scene_invalidate_entity_material(s, e);                         \
-    JCE_COMP_CULL_BUMP(s);                                              \
-}                                                                       \
-                                                                        \
 TYPE *jce_scene_get_##NAME(JceScene *s, JceEntity e)                    \
 {                                                                       \
     if (!s) return NULL;                                                \
@@ -2225,6 +2248,7 @@ void jce_scene_remove_##NAME(JceScene *s, JceEntity e)                  \
     if (!s) return;                                                     \
     ecs_entity_t re = jce_scene_resolve_entity(s, e);                   \
     if (!re) return;                                                     \
+    jce_scene_set_mesh_renderer_shadow_only(s, e, false);                 \
     JCE_SCENE_COMPONENT_REMOVE(s, re, TYPE);                                    \
     jce_scene_invalidate_entity_material(s, e);                         \
 }
@@ -2266,25 +2290,36 @@ void jce_scene_remove_##NAME(JceScene *s, JceEntity e)                  \
 
 JCE_COMP_IMPL_WORLD(JceTransform,          transform)
 JCE_COMP_IMPL_WORLD(JcePivotComponent,     pivot)
-/* Cull-relevant: jce_sr_cull.c reads fields of this component, so a
- * write has to invalidate the entity-cull freeze. */
-#undef  JCE_COMP_CULL_BUMP
-#define JCE_COMP_CULL_BUMP(s)   ((s)->cull_data_gen++)
-JCE_COMP_IMPL_MATERIAL(JceMeshRenderer,       mesh_renderer)
-#undef  JCE_COMP_CULL_BUMP
-#define JCE_COMP_CULL_BUMP(s)   ((void)0)
 
-/* Read-only ecs_get_id variant for CONCURRENT worker-thread reads under
- * multi-threaded readonly mode. jce_scene_get_mesh_renderer uses ecs_get_mut
- * (write-intent → trips the exclusive-access assert, disallowed in readonly
- * mode); this is a verified pure read (flecs.c:9147) safe from many threads. */
-const JceMeshRenderer *jce_scene_get_mesh_renderer_const(const JceScene *s, JceEntity e)
+bool jce_scene_update_local_transform(JceScene *s, JceEntity e, const JceTransform *value)
 {
-    if (!s) return NULL;
-    ecs_entity_t re = jce_scene_resolve_entity((JceScene *)s, e);
-    if (!re) return NULL;   /* resolve already proved liveness */
-    return (const JceMeshRenderer *)ecs_get_id(s->world, re, ecs_id(JceMeshRenderer));
+    if (!value) return false;
+    const JceTransform *current = jce_scene_get_transform(s, e);
+    if (!current) return false;
+    /* The stored value does not include earlier commands in a deferral.
+     * A caller using the component pointer may already have edited it. */
+    if (current != value && memcmp(current, value, sizeof(*value)) == 0 &&
+        !ecs_is_deferred(s->world)) return true;
+    jce_scene_set_transform(s, e, value);
+    return true;
 }
+
+void jce_scene_set_local_scale(JceScene *s, JceEntity e, jce_vec3 scale)
+{
+    JceTransform *current = jce_scene_get_transform(s, e);
+    if (!current) return;
+    /* A deferred update may supersede the stored value before this write. */
+    if (memcmp(&current->scale, &scale, sizeof scale) == 0 &&
+        !ecs_is_deferred(s->world)) return;
+    JceTransform updated = *current;
+    updated.scale = scale;
+    jce_scene_set_transform(s, e, &updated);
+}
+
+/* The typed setter lives beside the other private mesh accessors. */
+JCE_COMP_IMPL_MATERIAL(JceMeshRenderer,       mesh_renderer)
+
+#include "jce_scene_mesh_access.inc.h"
 
 /* Multi-threaded readonly-mode wrappers — call from the single coordinator
  * thread, bracketing a parallel ecs_get_*_const fan-out. Makes the world fully
@@ -2549,31 +2584,33 @@ void jce_scene_each_light_probe_group(JceScene *s, JceEntityCallback cb, void *u
 
 JCE_COMP_IMPL(JceCameraComponent,             camera)
 JCE_COMP_IMPL(JceDirectionalLight,            dir_light)
-/* PointLight keeps historical invalidation except proven intensity-only writes. */
-#undef  JCE_COMP_CULL_BUMP
-#define JCE_COMP_CULL_BUMP(s)   ((s)->cull_data_gen++)
-/* ecull retains light membership, not intensity. Selection/gather/shadows
- * read current parameters each frame; all other fields keep historical bumps. */
+/* The metadata table retains light presence, never intensity, position,
+ * radius or shadow parameters. Gather reads the live values. Keep the full
+ * generation for frozen visibility, shadow keys and history. A new light,
+ * inherited override or deferred command still invalidates both proofs. */
+#define JCE_LIGHT_EXISTING(s, re, TYPE) \
+    const bool _existing_light = !ecs_is_deferred((s)->world) && ecs_owns((s)->world, (re), TYPE)
+#undef JCE_COMP_CULL_BUMP
+#define JCE_COMP_CULL_BUMP(s) do { \
+    ++(s)->cull_data_gen; \
+    if (_existing_light) ++(s)->cull_metadata_exempt; \
+} while (0)
 #undef JCE_COMP_CULL_PREPARE
-#define JCE_COMP_CULL_PREPARE(s, re, TYPE, v) const bool _point_light_cull_changed = scene_point_light_cull_changed(ecs_get((s)->world, (re), TYPE), (v))
+#define JCE_COMP_CULL_PREPARE(s, re, TYPE, v) const bool _point_light_cull_changed = scene_point_light_cull_changed(ecs_get((s)->world, (re), TYPE), (v)); \
+    JCE_LIGHT_EXISTING(s, re, TYPE)
 #undef JCE_COMP_CULL_APPLY
 #define JCE_COMP_CULL_APPLY(s) do { if (_point_light_cull_changed) JCE_COMP_CULL_BUMP(s); } while (0)
 JCE_COMP_IMPL(JcePointLight,                  point_light)
 #undef JCE_COMP_CULL_PREPARE
-#define JCE_COMP_CULL_PREPARE(s, re, TYPE, v) ((void)0)
+#define JCE_COMP_CULL_PREPARE(s, re, TYPE, v) JCE_LIGHT_EXISTING(s, re, TYPE)
 #undef JCE_COMP_CULL_APPLY
 #define JCE_COMP_CULL_APPLY(s) JCE_COMP_CULL_BUMP(s)
-#undef  JCE_COMP_CULL_BUMP
-#define JCE_COMP_CULL_BUMP(s)   ((void)0)
-/* Cull-relevant: jce_sr_cull.c reads fields of this component, so a
- * write has to invalidate the entity-cull freeze. */
-#undef  JCE_COMP_CULL_BUMP
-#define JCE_COMP_CULL_BUMP(s)   ((s)->cull_data_gen++)
 JCE_COMP_IMPL(JceSpotLight,                   spot_light)
-/* Same cull bump as the spot beside it: a light that moves or changes size
- * changes what the culler must reconsider. */
 JCE_COMP_IMPL(JceAreaLight,                   area_light)
-#undef  JCE_COMP_CULL_BUMP
+#undef JCE_LIGHT_EXISTING
+#undef JCE_COMP_CULL_PREPARE
+#define JCE_COMP_CULL_PREPARE(s, re, TYPE, v) ((void)0)
+#undef JCE_COMP_CULL_BUMP
 #define JCE_COMP_CULL_BUMP(s)   ((void)0)
 JCE_COMP_IMPL(JceSkyboxComponent,             skybox)
 JCE_COMP_IMPL(JceSpriteRendererComponent,     sprite_renderer)
@@ -3235,10 +3272,8 @@ static void entity_iter_cb(ecs_iter_t *it)
     }
 }
 
-void jce_scene_each_entity(JceScene *s, JceEntityCallback cb, void *user_data)
+static ecs_query_t *scene_entity_query(JceScene *s)
 {
-    if (!s || !cb) return;
-
     /* Cache the query.  It was previously created with ecs_query() and torn
      * down with ecs_query_fini() on EVERY call — and this runs 4-5x per frame
      * during Play (video update, particles probe + each, viewer scan, audio-3D
@@ -3249,10 +3284,16 @@ void jce_scene_each_entity(JceScene *s, JceEntityCallback cb, void *user_data)
         s->each_query = ecs_query(s->world, {
             .terms = {{ .id = ecs_id(JceTransform) }},
         });
-        if (!s->each_query) return;
     }
+    return s->each_query;
+}
 
-    ecs_iter_t it = ecs_query_iter(s->world, s->each_query);
+void jce_scene_each_entity(JceScene *s, JceEntityCallback cb, void *user_data)
+{
+    if (!s || !cb) return;
+    ecs_query_t *query = scene_entity_query(s);
+    if (!query) return;
+    ecs_iter_t it = ecs_query_iter(s->world, query);
     while (ecs_query_next(&it)) {
         for (int i = 0; i < it.count; i++) {
             cb(s, (JceEntity)it.entities[i], user_data);
@@ -3267,7 +3308,7 @@ void *jce_scene_get_world(JceScene *s)
 
 /* ── Scene-graph queries (Unity Find / OverlapSphere, Godot groups) ─────
  * Collect matching entities into a caller buffer; return the count written
- * (<= max).  All iterate transform-bearing entities via jce_scene_each_entity.
+ * (<= max).  All use the same transform-bearing query as jce_scene_each_entity.
  * (Query-by-component awaits a public generic comp-presence-by-id accessor.) */
 typedef struct {
     JceEntity  *out;
@@ -3281,7 +3322,6 @@ typedef struct {
 static void scene_q_tag_cb(JceScene *s, JceEntity e, void *ud)
 {
     SceneQueryCtx *q = (SceneQueryCtx *)ud;
-    if (q->n >= q->max) return;
     const char *t = jce_scene_get_entity_tag_name(s, e);
     if (t && q->str && t[0] && strcmp(t, q->str) == 0) q->out[q->n++] = e;
 }
@@ -3289,7 +3329,6 @@ static void scene_q_tag_cb(JceScene *s, JceEntity e, void *ud)
 static void scene_q_name_cb(JceScene *s, JceEntity e, void *ud)
 {
     SceneQueryCtx *q = (SceneQueryCtx *)ud;
-    if (q->n >= q->max) return;
     const char *nm = jce_scene_entity_name(s, e);
     if (nm && q->str && strcmp(nm, q->str) == 0) q->out[q->n++] = e;
 }
@@ -3297,7 +3336,6 @@ static void scene_q_name_cb(JceScene *s, JceEntity e, void *ud)
 static void scene_q_sphere_cb(JceScene *s, JceEntity e, void *ud)
 {
     SceneQueryCtx *q = (SceneQueryCtx *)ud;
-    if (q->n >= q->max) return;
     JceTransform *t = jce_scene_get_transform(s, e);
     if (!t) return;
     float dx = t->position.x - q->center.x;
@@ -3306,14 +3344,30 @@ static void scene_q_sphere_cb(JceScene *s, JceEntity e, void *ud)
     if (dx*dx + dy*dy + dz*dz <= q->r2) q->out[q->n++] = e;
 }
 
+static int scene_collect_matches(JceScene *s, JceEntityCallback match, SceneQueryCtx *q)
+{
+    ecs_query_t *query = scene_entity_query(s);
+    if (!query) return 0;
+    ecs_iter_t it = ecs_query_iter(s->world, query);
+    while (ecs_query_next(&it)) {
+        for (int i = 0; i < it.count; ++i) {
+            match(s, (JceEntity)it.entities[i], q);
+            if (q->n == q->max) {
+                ecs_iter_fini(&it);
+                return q->n;
+            }
+        }
+    }
+    return q->n;
+}
+
 int jce_scene_query_by_tag(JceScene *s, const char *tag,
                            JceEntity *out, int max)
 {
     if (!s || !tag || !out || max <= 0) return 0;
     SceneQueryCtx q; memset(&q, 0, sizeof(q));
     q.out = out; q.max = max; q.str = tag;
-    jce_scene_each_entity(s, scene_q_tag_cb, &q);
-    return q.n;
+    return scene_collect_matches(s, scene_q_tag_cb, &q);
 }
 
 int jce_scene_query_by_name(JceScene *s, const char *name,
@@ -3322,8 +3376,7 @@ int jce_scene_query_by_name(JceScene *s, const char *name,
     if (!s || !name || !out || max <= 0) return 0;
     SceneQueryCtx q; memset(&q, 0, sizeof(q));
     q.out = out; q.max = max; q.str = name;
-    jce_scene_each_entity(s, scene_q_name_cb, &q);
-    return q.n;
+    return scene_collect_matches(s, scene_q_name_cb, &q);
 }
 
 int jce_scene_query_sphere(JceScene *s, jce_vec3 center, float radius,
@@ -3332,8 +3385,7 @@ int jce_scene_query_sphere(JceScene *s, jce_vec3 center, float radius,
     if (!s || !out || max <= 0 || radius < 0.0f) return 0;
     SceneQueryCtx q; memset(&q, 0, sizeof(q));
     q.out = out; q.max = max; q.center = center; q.r2 = radius * radius;
-    jce_scene_each_entity(s, scene_q_sphere_cb, &q);
-    return q.n;
+    return scene_collect_matches(s, scene_q_sphere_cb, &q);
 }
 
 JceSceneStressState *jce_scene_stress_state(JceScene *s)

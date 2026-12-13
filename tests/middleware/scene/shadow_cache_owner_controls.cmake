@@ -81,12 +81,12 @@ foreach(_shadow_variant IN ITEMS current old_hit_fold old_static_restore old_non
             "        false) return true;" 1 _shadow_selected_pass)
     elseif(_shadow_variant STREQUAL "missing_opaque")
         _jce_shadow_replace("${_shadow_selected_pass}"
-            "            jce_scene_has_comp(scene, e, id)) return true;"
-            "            false) return true;" 1 _shadow_selected_pass)
+            "        if (jce_scene_has_comp(scene, e, id)) return true;"
+            "        if (false) return true;" 1 _shadow_selected_pass)
     elseif(_shadow_variant STREQUAL "missing_alias")
         _jce_shadow_replace("${_shadow_selected_pass}"
-            "(!flag || jce_component_from_legacy_flag(flag) != id)"
-            "(!flag)" 1 _shadow_selected_pass)
+            "        if (jce_scene_has_comp(scene, e, id)) return true;"
+            "        if (!jce_component_legacy_flag(id) && jce_scene_has_comp(scene, e, id)) return true;" 1 _shadow_selected_pass)
     elseif(_shadow_variant STREQUAL "old_hit_fold")
         _jce_shadow_replace("${_shadow_selected}"
             "                sr->shadow_static_caster_key =\n                    sr_shadow_fold_part(sr->shadow_static_caster_key,\n                                        sr->ecull_key_parts[ci]);"

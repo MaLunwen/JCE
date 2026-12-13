@@ -51,12 +51,104 @@ char jce_script_json_null_token;
  * the coroutine + chunk paths above its definition. */
 static void script_arm_watchdog(lua_State *L);
 
+static const char *script_cstring_check_nul(lua_State *L, int arg,
+                                           const char *text, size_t size)
+{
+    if (text && memchr(text, '\0', size))
+        luaL_argerror(L, arg, "string contains NUL");
+    return text;
+}
+
+const char *jce_script_check_cstring(lua_State *L, int arg)
+{
+    size_t size;
+    const char *text = luaL_checklstring(L, arg, &size);
+    return script_cstring_check_nul(L, arg, text, size);
+}
+
+const char *jce_script_opt_cstring(lua_State *L, int arg, const char *fallback)
+{
+    size_t size;
+    const char *text = luaL_optlstring(L, arg, fallback, &size);
+    return script_cstring_check_nul(L, arg, text, size);
+}
+
+const char *jce_script_nullable_cstring(lua_State *L, int arg)
+{
+    size_t size;
+    const char *text;
+    if (!lua_isstring(L, arg))
+        return NULL;
+    text = lua_tolstring(L, arg, &size);
+    return script_cstring_check_nul(L, arg, text, size);
+}
+
+void jce_script_reserve_owned_operation(lua_State *L)
+{
+    luaL_checkstack(L, 2, "owned value copy");
+}
+
+/* Only nonallocating pushes occur between acquiring ownership and pcall.
+ * A zero-upvalue C function and lightuserdata need the two reserved slots.
+ * Keep a defensive reservation here as well: even a private caller that
+ * violated the pre-acquisition rule must retire its resource before error. */
+static int script_protected_owned_call(lua_State *L, lua_CFunction action,
+                                      void *context, void (*release)(void *))
+{
+    int status;
+    if (!lua_checkstack(L, 2)) {
+        release(context);
+        return luaL_error(L, "not enough stack for owned value copy");
+    }
+    lua_pushcfunction(L, action);
+    lua_pushlightuserdata(L, context);
+    status = lua_pcall(L, 1, 1, 0);
+    release(context);
+    if (status != LUA_OK)
+        return lua_error(L);
+    return 1;
+}
+
+typedef struct ScriptOwnedText {
+    char *bytes;
+    size_t size;
+    void (*release)(void *, char *);
+    void *user;
+} ScriptOwnedText;
+
+static int script_copy_owned_text(lua_State *L)
+{
+    ScriptOwnedText *text = (ScriptOwnedText *)lua_touserdata(L, 1);
+    lua_pushlstring(L, text->bytes, text->size);
+    return 1;
+}
+
+static void script_release_owned_text(void *context)
+{
+    ScriptOwnedText *text = (ScriptOwnedText *)context;
+    text->release(text->user, text->bytes);
+}
+
+int jce_script_push_owned_text(lua_State *L, char *bytes, size_t size,
+                              void (*release)(void *, char *), void *user)
+{
+    ScriptOwnedText text = {bytes, size, release, user};
+    return script_protected_owned_call(L, script_copy_owned_text, &text,
+                                       script_release_owned_text);
+}
+
+static void script_release_asset_bytes(void *user, char *bytes)
+{
+    (void)user;
+    jce_free(bytes);
+}
+
 /* ── jce.* bindings ─────────────────────────────────────────────────────── */
 
 static int l_jce_log(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *msg = luaL_optstring(L, 1, "");
+    const char *msg = jce_script_opt_cstring(L, 1, "");
     if (s->have_host && s->host.log)
         s->host.log(s->host.user, msg);
     else
@@ -96,24 +188,26 @@ static bool script_virtual_asset_path_valid(const char *path)
 static int l_jce_asset_read_text(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
+    size_t path_size;
+    const char *path = luaL_checklstring(L, 1, &path_size);
     uint64_t size = JCE_SCRIPT_TEXT_ASSET_MAX_BYTES;
     void *bytes;
 
-    if (!script_virtual_asset_path_valid(path) || !s->have_host ||
+    if (memchr(path, '\0', path_size) ||
+        !script_virtual_asset_path_valid(path) || !s->have_host ||
         !s->host.read_file) {
         lua_pushnil(L);
         return 1;
     }
+    jce_script_reserve_owned_operation(L);
     bytes = s->host.read_file(s->host.user, path, &size);
     if (!bytes || size == 0u || size > JCE_SCRIPT_TEXT_ASSET_MAX_BYTES) {
         jce_free(bytes);
         lua_pushnil(L);
         return 1;
     }
-    lua_pushlstring(L, (const char *)bytes, (size_t)size);
-    jce_free(bytes);
-    return 1;
+    return jce_script_push_owned_text(L, (char *)bytes, (size_t)size,
+                                       script_release_asset_bytes, NULL);
 }
 
 static int script_json_fail(lua_State *L, const char *code)
@@ -169,10 +263,14 @@ static bool script_json_push_value(lua_State *L, const JceJson *node,
     }
     if (jce_json_is_array(node)) {
         int count = jce_json_array_size(node);
+        JceJson *item = jce_json_first_child(node);
 
         lua_createtable(L, count, 0);
-        for (int i = 0; i < count; ++i) {
-            if (!script_json_push_value(L, jce_json_array_at(node, i),
+        /* JSON array children form a linked list. Indexed lookup would walk
+         * the prefix again for every item in a large authored asset. */
+        for (int i = 0; i < count;
+             ++i, item = jce_json_next_sibling(item)) {
+            if (!script_json_push_value(L, item,
                                         depth + 1u, node_count, out_error)) {
                 lua_pop(L, 1);
                 return false;
@@ -207,21 +305,49 @@ static bool script_json_push_value(lua_State *L, const JceJson *node,
     return false;
 }
 
+typedef struct ScriptOwnedJson {
+    JceJson *root;
+    const char *error;
+    uint32_t node_count;
+    bool converted;
+} ScriptOwnedJson;
+
+static int script_copy_owned_json(lua_State *L)
+{
+    ScriptOwnedJson *json = (ScriptOwnedJson *)lua_touserdata(L, 1);
+    /* The recursive C walker retains one table per level plus temporary
+     * values. Reserve within pcall, before its first push, for the existing
+     * depth limit; an allocation failure still retires the Core JSON tree. */
+    luaL_checkstack(L, (int)JCE_SCRIPT_JSON_MAX_DEPTH + 4, "JSON asset depth");
+    json->converted = script_json_push_value(L, json->root, 1u,
+                                             &json->node_count, &json->error);
+    if (!json->converted)
+        lua_pushnil(L);
+    return 1;
+}
+
+static void script_release_owned_json(void *context)
+{
+    ScriptOwnedJson *json = (ScriptOwnedJson *)context;
+    jce_json_free(json->root);
+}
+
 static int l_jce_asset_read_json(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
+    size_t path_size;
+    const char *path = luaL_checklstring(L, 1, &path_size);
     uint64_t size = JCE_SCRIPT_TEXT_ASSET_MAX_BYTES;
-    const char *error = NULL;
-    uint32_t node_count = 0;
+    ScriptOwnedJson json = {0};
     JceJson *root;
     void *bytes;
 
-    if (!script_virtual_asset_path_valid(path))
+    if (memchr(path, '\0', path_size) || !script_virtual_asset_path_valid(path))
         return script_json_fail(L, "invalid_path");
     if (!s->have_host || !s->host.read_file)
         return script_json_fail(L, "not_found");
 
+    jce_script_reserve_owned_operation(L);
     bytes = s->host.read_file(s->host.user, path, &size);
     if (size > JCE_SCRIPT_TEXT_ASSET_MAX_BYTES) {
         jce_free(bytes);
@@ -239,11 +365,13 @@ static int l_jce_asset_read_json(lua_State *L)
         jce_json_free(root);
         return script_json_fail(L, "invalid_root");
     }
-    if (!script_json_push_value(L, root, 1u, &node_count, &error)) {
-        jce_json_free(root);
-        return script_json_fail(L, error ? error : "invalid_json");
+    json.root = root;
+    script_protected_owned_call(L, script_copy_owned_json, &json,
+                                 script_release_owned_json);
+    if (!json.converted) {
+        lua_pop(L, 1);
+        return script_json_fail(L, json.error ? json.error : "invalid_json");
     }
-    jce_json_free(root);
     lua_pushnil(L);
     return 2;
 }
@@ -260,7 +388,7 @@ static int l_jce_asset_read_json(lua_State *L)
 static int l_jce_play_sound(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
+    const char *path = jce_script_check_cstring(L, 1);
     int top = lua_gettop(L);
 
     const float *pos_ptr = NULL;

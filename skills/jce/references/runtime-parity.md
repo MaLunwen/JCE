@@ -27,6 +27,14 @@ Compare effective runtime descriptors, camera settings, input actions, script ti
 
 Resource lookup may differ between loose project files, cooked directories and embedded PAKs. Test a relocated package without source-tree or loose-asset fallback before claiming embedded portability.
 
+Before fuzzy path repair, resolve the complete authored asset-root-relative path
+through the existing content resolver. A path absent from process CWD may still
+exist under the selected asset root; the same basename does not identify the same
+asset. Test duplicate basenames with distinct contents, then verify actual
+post-load references in the rebuilt native host. CPU resolver controls and native
+reference observations are separate evidence; neither alone proves the rendered
+asset or pixel result.
+
 Match render backend and effective rendering settings before a pixel comparison. Verify that temporal passes execute and use the same clock; similar call traces do not guarantee equivalent images.
 
 Windows native D3D Auto uses a private current-window monitor observation to
@@ -46,10 +54,9 @@ work. This span records the CPU startup decision and reported identity, not GPU
 completion, native migration or performance. The actual-owner CPU fixtures and
 assertion-failing controls do not replace native selection/capture evidence.
 
-Current Windows PE high-performance hints remain
-`NvOptimusEnablement=1` / `AmdPowerXpressRequestHighPerformance=1`, and public
-`integrated` / `discrete` still mean Intel / NVIDIA brand aliases. Neither those
-names nor the Auto match guarantee driver routing or improved Copy traffic.
+Windows bgfx packages omit process-wide high-performance PE hints. The public
+`integrated` / `discrete` names remain Intel / NVIDIA brand aliases. Verify the
+active backend and selected device and measure Copy traffic separately.
 See [platform and low-end requirements](crossplatform-lowend.md) for the private
 selection boundaries; retain explicit display/device/presentation observations
 when comparing Editor and executable performance.
@@ -466,3 +473,46 @@ upload/play, so changed clips cannot consume an earlier decode. Zero voices at
 async scene creation alone is expected, not evidence of missing assets. The
 CPU owner controls establish these lifetime rules, not decoder fidelity,
 audible output, GPU behavior or a whole-frame performance improvement.
+
+
+## Identity-bound asynchronous text saves
+
+Use a matching SDK that actually exports the [HostStore API](../../../engine/include/jce/application/jce_host_store.h). Repository headers do not upgrade an older installed binary. A host copies an explicitly authored project identity before script startup; the source project, selected Bundle and application boot must agree. Missing identity keeps ordinary gameplay available without durable saves. Never derive a save namespace from CWD, an executable name or a catalog-local Bundle ID.
+
+Keep the existing stats service and the independent host-owned text store separate. Install the store with `jce_runtime_create_with_store` before any `on_start`, retain it through script `on_destroy`, then close admission and drain accepted writes. Store workers own copied requests and use the existing private threaded executor; they never borrow a VM or use cooperative frame-thread file IO. Bound requests, retained bytes and lifecycle waits. A timeout or uncertain native close retains the owner and writer lease; release the lease last.
+
+The sized `JceAppDesc.prepare_exit` barrier supports retryable Engine retirement before legacy `exit`. Check the actual host capability with `jce_engine_has_app_prepare_exit`; a callback declaration alone does not drive a host's retries. Editor Stop must retain its pending owner, reject replacement Play/scene ownership and finish through its existing closing phase. A final process callback is not automatically repeated. Missing retry/completion evidence cannot certify cleanup.
+
+Scripts use `save_available`, `save_read`, `save_write`, `save_poll`, `save_cancel` and `save_release`. Treat accepted requests separately from completed Core results. Fixed 16-character hexadecimal token strings retain all 64 bits across language number models. Poll does not consume a result; release invalidates a token and can cancel queued work. Do not release accepted final writes during `on_destroy` when the host must drain them. Keep input NUL/UTF-8 validation and owned result/releaser pairing at the real VM boundary. Raw text and escaped transport have different size budgets.
+
+Only a reliable completed `not_found` permits initial `CREATE_NEW`. Unreadable, corrupt, unknown-schema and mismatched documents preserve stored and live state; they are not empty sessions. Version and preference validation stay with the game. Verify real two-process write/read from different working directories, competing writers, delayed cancellation, Stop/re-Play and all three entry paths. CPU ports, pure export/restore and normal VM smoke cannot establish native game persistence or allocation-failure safety for an untested language provider.
+
+
+### Size-safe application entry
+
+Rebuild application entry objects when updating the SDK. `JCE_MAIN(factory)`
+emits `void JCE_CALL jce_app_register_desc_v1(void)` and registers the local
+factory result through `jce_engine_set_app_desc_sized` with the producer's size.
+SDL/JNI do not receive a growing descriptor by value. Keep the private factory
+and macro translation unit on the same headers. A manual entry must use that
+same fixed signature and sized setter. Legacy by-value factory objects and new
+entry hosts deliberately refuse linking; this is a migration requirement, not
+binary compatibility. Existing explicit sized-setter prefixes retain their
+separate documented copy/default contract. Validate a freshly linked consumer
+and final host acknowledgement after changing this boundary.
+
+## Editor replay and numeric controller input
+
+A replayed menu opening does not prove gameplay movement. Validate both script
+keyboard consumers and mapped numeric controller input, then observe actual
+native player/camera movement. Admission follows the current recorded snapshot,
+a visible Game viewport and live Play Runtime; an environment variable alone
+is not evidence. Keep physical Inspector/focus and pointer capture independent.
+
+The Editor prepares whole replay input before pointer/touch/action commit. Modal
+and held-release fences still apply after commit. Repeated preparation within a
+host update must not relend numeric jump/attack edges; arbitrary script pressed
+queries retain host-snapshot semantics. EOF, refusal, hidden Game viewport and
+Stop retire the borrowed replay sample. Test paused Step, held keys across modal
+close, rebinding, pointer/touch preservation and actual reopened hosts. CPU ports
+and hidden-window playback do not certify physical focus or pointer reachability.

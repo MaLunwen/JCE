@@ -3,6 +3,7 @@ import ast
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,100 @@ class Conf:
     def get(self, key, default=None, check_type=None, **options): return self.values.get(key, default)
     def define(self, key, value): self.values[key] = value
 class ConanConfigurationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("conan"), "Conan profile parser unavailable")
+    def test_windows_x64_vulkan_overlay_and_package_identity(self):
+        profiles = ROOT / "conan/profiles"
+        debug = profiles / "windows-x64-debug"
+        release = profiles / "windows-x64"
+        # The XP builder normally supplies clang 22 in its own Conan settings.
+        # Use only the profile parser here, isolated from the user's cache.
+        home = tempfile.TemporaryDirectory(prefix="jce-win-profile-home-")
+        self.addCleanup(home.cleanup)
+        (Path(home.name) / "settings_user.yml").write_text(
+            'compiler:\n  clang:\n    version: ["22"]\n', encoding="utf-8")
+
+        def configured_profiles(host):
+            result = subprocess.run(
+                ["conan", "profile", "show", "-pr:h", str(host), "-pr:b", str(debug),
+                 "--format=json"],
+                check=True, capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, CONAN_HOME=home.name),
+            )
+            return json.loads(result.stdout)
+
+        def check_overlay(conf):
+            prefix = "bgfx/1.146.9306-550:"
+            identity = "user.jce:vulkan_swapchain"
+            self.assertEqual(conf.get(prefix + identity), "sample-field-device-v2")
+            self.assertIn(identity, conf[prefix + "tools.info.package_id:confs"])
+            variables = conf[prefix + "tools.cmake.cmaketoolchain:extra_variables"]
+            self.assertEqual(Path(variables["CMAKE_PROJECT_INCLUDE"]).resolve(),
+                             ROOT / "cmake/JCEBgfxVulkanSwapchain.cmake")
+            self.assertTrue(Path(variables["CMAKE_PROJECT_INCLUDE"]).is_file())
+
+        for host in (release, profiles / "windows-x86", profiles / "windows-arm64"):
+            with self.subTest(host=host.name):
+                actual = configured_profiles(host)
+                check_overlay(actual["host"]["conf"])
+                check_overlay(actual["build"]["conf"])
+        for xp in ("windows-x64-xp-llvm", "windows-x86-xp-llvm"):
+            with self.subTest(host=xp):
+                actual = configured_profiles(profiles / xp)
+                self.assertNotIn("bgfx/1.146.9306-550:user.jce:vulkan_swapchain", actual["host"]["conf"])
+
+        with tempfile.TemporaryDirectory(prefix="jce-vulkan-profile-") as temp:
+            missing = Path(temp) / release.name
+            for fragment in ("base", "avif-codec"):
+                shutil.copyfile(profiles / fragment, Path(temp) / fragment)
+            text = release.read_text(encoding="utf-8")
+            missing.write_text(text.replace("include(windows-vulkan)\n", ""), encoding="utf-8")
+            broken = configured_profiles(missing)
+            with self.assertRaises(AssertionError):
+                check_overlay(broken["host"]["conf"])
+
+    @unittest.skipUnless(shutil.which("cmake"), "CMake script mode unavailable")
+    def test_windows_bgfx_stages_observations_only_in_output(self):
+        # Exercise the actual staging function with tiny source fixtures. No
+        # compiler, driver, downloaded package or user Conan cache is needed.
+        import hashlib
+        module = (ROOT / "cmake/JCEBgfxVulkanSwapchain.cmake").read_text(encoding="utf-8")
+        start = module.index("function(jce_bgfx_stage_renderer ")
+        function = module[start:module.index("endfunction()", start) + len("endfunction()")]
+        success = "g_internalData.context = m_device;\nreturn true;\n"
+        msaa = "(uint64_t(samplerIndex + 1) << BGFX_TEXTURE_RT_MSAA_SHIFT) | BGFX_TEXTURE_RT |\n"
+        with tempfile.TemporaryDirectory(prefix="jce-bgfx-observe-") as temp:
+            folder = Path(temp)
+            (folder / "out").mkdir()
+            script = folder / "stage.cmake"
+            for backend in ("d3d11", "d3d12", "vk"):
+                with self.subTest(backend=backend):
+                    src = folder / ("renderer_" + backend + ".cpp")
+                    original = ((msaa if backend == "vk" else "") + success).encode("ascii")
+                    src.write_bytes(original)
+                    digest = hashlib.sha256(original).hexdigest()
+                    script.write_text("cmake_minimum_required(VERSION 3.20)\n" + function +
+                                      f'\njce_bgfx_stage_renderer("." "out" {backend} {digest})\n',
+                                      encoding="utf-8")
+                    cmd = ["cmake", "-P", str(script)]
+                    subprocess.run(cmd, cwd=folder, check=True, capture_output=True, timeout=15)
+                    self.assertEqual(src.read_bytes(), original)
+                    port = (folder / "out" / src.name).read_text(encoding="utf-8")
+                    self.assertEqual(port.count("bgfx::trace("), 1)
+                    self.assertLess(port.index("g_internalData.context"), port.index("bgfx::trace("))
+                    self.assertLess(port.index("bgfx::trace("), port.index("return true;"))
+                    if backend == "vk":
+                        self.assertNotIn("| BGFX_TEXTURE_RT |", port)
+                        self.assertIn("m_deviceProperties.apiVersion", port)
+                        self.assertIn("m_instanceApiVersion", port)
+                        self.assertIn("JCE device: vulkan device=%u.%u.%u instance=%u.%u.%u", port)
+                    else:
+                        self.assertIn("m_featureLevel", port)
+                        self.assertIn(f"JCE device: {backend} fl=%u.%u", port)
+                    src.write_bytes(original + b"// unexpected provider change\n")
+                    refused = subprocess.run(cmd, cwd=folder, capture_output=True, timeout=15)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(b"Requalify", refused.stderr)
+
     @staticmethod
     def bgfx_fixture(selector=None, os_name="Windows"):
         path = ROOT / "conan/hooks/hook_bgfx_wasm_fix.py"
@@ -185,7 +280,8 @@ class ConanConfigurationTests(unittest.TestCase):
             values = c.conf.values["tools.cmake.cmaketoolchain:extra_variables"]
             self.assertEqual(values["CALLER_SETTING"], 42)
             self.assertEqual(values["CMAKE_POLICY_VERSION_MINIMUM"], "3.5")
-            self.assertEqual(values["BGFX_OPENGL_VERSION"], 31)
+            self.assertEqual(values["BGFX_OPENGL_VERSION"],
+                             {"value": "21", "cache": True, "type": "STRING", "force": True})
             self.assertIn("-DCALLER_FLAG=1", c.conf.values["tools.build:cxxflags"])
             self.assertIn("-DBGFX_CONFIG_MAX_MATRIX_CACHE=131072", c.conf.values["tools.build:cxxflags"])
 
@@ -467,7 +563,13 @@ class BgfxAnnotationConfigurationTests(unittest.TestCase):
                                 "user.jce:source_policy": "pristine-v1"}
                     if cpu == "on":
                         expected["user.jce:bgfx_cpu_profiler_config"] = "directory-defines-v1"
-                    self.assertEqual(actual, expected, "unchanged default bgfx binary lost its historical package ID")
+                    if system == "Windows":
+                        expected["user.jce:bgfx_windows_gpu_hint"] = "driver-default-v1"
+                    self.assertEqual(actual, expected)
+                    hook.pre_generate(owner)
+                    defines = owner.conf.values["tools.build:defines"]
+                    self.assertEqual(defines.count("BGFX_CONFIG_PREFER_DISCRETE_GPU=0"),
+                                     int(system == "Windows"))
         hook, explicit = self.fixture("on")
         hook.post_package_id(explicit)
         hook, automatic = self.fixture("auto", option="ON")

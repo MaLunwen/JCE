@@ -1,5 +1,9 @@
 # Conan dependency configuration
 
+The standard MSVC profiles use windows-vulkan for the versioned
+build-tree provider. Windows uses a conservative GL loader baseline and
+keeps the application tier separate. Preserve XP and non-Windows settings.
+
 Versions are pinned in conanfile.py; profiles own target/compiler configuration.
 Original dependency sources and installed packages must never be modified by
 JCE tooling. Hooks only set generated toolchain configuration or package metadata.
@@ -284,3 +288,15 @@ The codec consumer admits true XP WINVER plus either its true declaration floor
 or the reviewed upstream 0601 selection; it restores that selection after
 parsing shared helpers. Final PE import, actual provider and guest checks remain
 mandatory. No callback reads or edits upstream source/package files.
+
+Windows x64 Release and Debug share the Vulkan swapchain profile fragment. It partitions the pinned bgfx package by a portable sample-count policy and selects the first-party CMake build overlay.
+
+The apple-renderers profile isolates packages built with the JCE Apple
+surface adapters. Bump user.jce:apple_renderers after Apple provider changes.
+The Windows equivalent is user.jce:vulkan_swapchain in windows-vulkan.
+Test profile propagation before reusing a package from a different SDK.
+
+The avif-codec profile keys only libavif/1.3.0. Its CMake project include
+converts enabled Conan codec booleans to SYSTEM while preserving target
+settings and the AOM decoder option. Recheck this workaround at recipe
+upgrades. A successful link alone cannot prove an AV1 decoder is present.

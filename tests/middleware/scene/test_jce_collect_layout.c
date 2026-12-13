@@ -62,6 +62,8 @@ typedef struct {
     SrModelCache *model_lookup_hint;
     unsigned model_inflight;
     uint64_t model_cache_generation;
+    struct { bool enabled; } model_loading_stats; /* Disabled diagnostic port. */
+    struct { unsigned handoffs; } model_upload_budget; /* Opaque reset payload. */
     bool kindcache_on, ecull_metadata_valid, ecull_metadata_trusted;
     SrMetadataKey ecull_metadata_key, ecull_metadata_next;
     bool ecull_frz_valid, ecull_frz_dyn;
@@ -131,6 +133,7 @@ static uint64_t jce_scene_get_structural_epoch(JceScene *s) { return s->structur
 static uint64_t jce_scene_get_xform_counter(JceScene *s) { return s->xform; }
 static uint64_t jce_scene_get_enable_gen(JceScene *s) { return s->enable; }
 static uint64_t jce_scene_get_cull_data_gen(JceScene *s) { return s->data; }
+static uint64_t jce_scene_internal_metadata_gen(JceScene *s) { return s->data; }
 static uint64_t jce_scene_internal_instance_id(JceScene *s) { return s->instance; }
 static TestEntity *test_entity(JceScene *s, JceEntity entity)
 {
@@ -156,6 +159,8 @@ static struct SrFocusAabbEntry *sr_focus_aabb_find(JceSceneRenderer *sr, JceEnti
 static void sr_model_bounds_drain(JceSceneRenderer *sr, JceScene *s,
                                   const EntityList *list, uint64_t generation);
 static void sr_model_bounds_note(JceSceneRenderer *sr, const char *path, JceModel *model);
+/* Shadow-target retention has its own linked SDK fixture. */
+static void sr_local_shadow_resource_published(JceSceneRenderer *sr) { (void)sr; }
 static void jce_scene_each_entity(JceScene *s,
                                   void (*callback)(JceScene *, JceEntity, void *),
                                   void *user)
@@ -278,6 +283,13 @@ static void sr_model_job_destroy(struct SrModelJob *job)
     free(job);
 }
 static void jce_model_destroy(JceModel *model) { ++g_model_releases; free(model); }
+/* Disabled diagnostics are a typed payload port here; the upload fixture
+ * separately executes the complete actual aggregate owner. */
+static void sr_model_loading_report(JceSceneRenderer *sr, bool final)
+{
+    (void)final;
+    if (sr->model_loading_stats.enabled) abort();
+}
 static void sr_model_cache_diagnostics_reset(JceSceneRenderer *sr)
 {
     ++sr->model_cache_generation;

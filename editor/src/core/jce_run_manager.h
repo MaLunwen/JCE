@@ -21,11 +21,13 @@ typedef enum {
 } JceRunState;
 
 typedef struct {
-    char executable_path[512];
+    char executable_path[1024];
     char working_directory[512];
     char arguments[1024];
     bool capture_stdout;
     bool capture_stderr;
+    /* Build Profiles supplies the verified output of the current build. */
+    bool exact_build_artifact;
 } JceRunConfig;
 
 typedef struct {

@@ -1566,18 +1566,25 @@ class CppBackend(ScriptBackend):
         prose -- if the C ABI ever stops declaring an entry, this fails by
         name instead of the C++ wrapper failing to compile later, less
         clearly."""
+        text = C_ABI_HEADER.read_text(encoding="utf-8") if C_ABI_HEADER.is_file() else None
+        return self._validate(members, man, c_text, text)
+
+    def validate_prospective(self, members, man, c_text, generated):
+        return self._validate(members, man, c_text, generated.get(C_ABI_HEADER))
+
+    def _validate(self, members, man, c_text, abi_text):
         problems: list[str] = []
         by_name = {m.name: m for m in members}
 
         # -- CPP1: the C binding really does cover the surface this wraps.
-        if not C_ABI_HEADER.is_file():
+        if abi_text is None:
             problems.append(
                 f"cpp: {C_ABI_HEADER.relative_to(REPO_ROOT).as_posix()} is "
                 f"missing -- the C++ wrapper wraps the C ABI, and there is no "
                 f"C ABI. Regenerate with: python "
                 f"tools/scriptgen/gen_script_c_abi.py --write")
         else:
-            text = C_ABI_HEADER.read_text(encoding="utf-8")
+            text = abi_text
             for e in man["expose"]:
                 if f"{C_PREFIX}{e['name']}(" not in text:
                     problems.append(

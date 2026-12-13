@@ -133,9 +133,9 @@ extern "C" void jce_editor_panel_reflection_probes_content(void)
             ImGui::SetNextItemWidth(-1);
             {
                 static const char *kModes[] = {
-                    "reflectionProbes.mode.baked",
-                    "reflectionProbes.mode.realtime",
-                    "reflectionProbes.mode.custom"
+                    "inspector.refl.mode.baked",
+                    "inspector.refl.mode.realtime",
+                    "inspector.refl.mode.custom"
                 };
                 ImGui::Combo("##mode", &p->mode, jce_editor_i18n_combo(kModes, 3));
             }

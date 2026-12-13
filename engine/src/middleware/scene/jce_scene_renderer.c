@@ -17,6 +17,7 @@
 #include "jce_sr_model_diagnostics.h"
 #include "jce_terrain_cache.h"
 #include "jce_sr_internal.h"
+#include "jce_sr_shadow_targets.h"
 #include "jce_sr_tod_key.h"
 #include "jce_sr_model_table.h"
 #include "jce_sr_colour_output.h"
@@ -33,6 +34,8 @@
 #include "renderer/jce_renderer_caps_internal.h"
 #include "renderer/jce_renderer_lifecycle_internal.h"
 #include "renderer/jce_render_encoder.h"
+#include "renderer/jce_render_pipeline_internal.h"
+#include "renderer/jce_gltf_loader.h"
 
 /* ── Entity collection ────────────────────────────────────────────── */
 
@@ -280,11 +283,9 @@ static bool sr_collect_in_focus(JceSceneRenderer *sr, JceScene *scene,
  * sr_extract_frustum_planes are now declared in jce_sr_internal.h (cross-module
  * helpers consumed by jce_sr_draw.c). */
 
-void sr_rq_flush_queue_and_collect(JceSceneRenderer *sr,
-                                          JceRenderQueue *q)
+void sr_rq_collect(JceSceneRenderer *sr, JceRenderQueue *q)
 {
     if (!sr || !q) return;
-    jce_rq_flush(q, sr->renderer);
     JceRenderQueueStats s;
     jce_rq_last_stats(q, &s);
     sr->stat_rq.commands_in     += s.commands_in;
@@ -292,6 +293,13 @@ void sr_rq_flush_queue_and_collect(JceSceneRenderer *sr,
     sr->stat_rq.batches_merged  += s.batches_merged;
     sr->stat_rq.instances_total += s.instances_total;
     sr->stat_rq_active           = true;
+}
+
+void sr_rq_flush_queue_and_collect(JceSceneRenderer *sr, JceRenderQueue *q)
+{
+    if (!sr || !q) return;
+    jce_rq_flush(q, sr->renderer);
+    sr_rq_collect(sr, q);
 }
 
 void sr_rq_flush_and_collect(JceSceneRenderer *sr)
@@ -369,6 +377,9 @@ static void sr_tex_poll(JceSceneRenderer *sr)
             tex = jce_texture_upload_cpu(j->result);
             j->result = NULL;
         }
+        /* Explicitly textured models enter the depth pass only after every
+         * authored map is resident. A frozen light may already have skipped it. */
+        if (jce_texture_valid(tex)) sr_local_shadow_resource_published(sr);
         sr->tex_cache[i].tex     = tex;
         sr->tex_cache[i].failed  = !jce_texture_valid(tex);
         sr->tex_cache[i].pending = false;
@@ -402,14 +413,18 @@ JceTexture sr_resolve_texture2(JceSceneRenderer *sr,
                                        const char *material_path,
                                        const char *mesh_path)
 {
-    return sr_resolve_texture2_cs(sr, material_path, mesh_path, false);
+    if (sr && sr->has_cbs && sr->cbs.load_texture)
+        return sr_resolve_texture2_cs(sr, material_path, mesh_path, false);
+    return sr_resolve_material_albedo(sr, material_path, false);
 }
 
 JceTexture sr_resolve_texture2_srgb(JceSceneRenderer *sr,
                                     const char *material_path,
                                     const char *mesh_path)
 {
-    return sr_resolve_texture2_cs(sr, material_path, mesh_path, true);
+    if (sr && sr->has_cbs && sr->cbs.load_texture)
+        return sr_resolve_texture2_cs(sr, material_path, mesh_path, true);
+    return sr_resolve_material_albedo(sr, material_path, true);
 }
 
 JceTexture sr_resolve_texture2_cs(JceSceneRenderer *sr,
@@ -559,9 +574,54 @@ bool sr_is_gltf_model_path(const char *path)
     return sr_ends_with_ci(path, ".gltf") || sr_ends_with_ci(path, ".glb");
 }
 
+struct SrGeneratedModelSource {
+    struct SrGeneratedModelSource *next;
+    uint32_t size;
+    char path[sizeof(((SrModelCache *)0)->path)];
+    unsigned char bytes[];
+};
+
+static bool sr_generated_model_namespace(const char *path)
+{
+    return strncmp(path, "generated/", sizeof("generated/") - 1u) == 0;
+}
+
+static bool sr_generated_model_path_valid(const char *path)
+{
+    if (!path || !sr_generated_model_namespace(path)) return false;
+    const size_t length = strlen(path);
+    if (length >= sizeof(((struct SrGeneratedModelSource *)0)->path) ||
+        length <= sizeof("generated/.glb") - 1u ||
+        !sr_ends_with_ci(path, ".glb"))
+        return false;
+
+    const char *segment = path + sizeof("generated/") - 1u;
+    if (*segment == '.') return false;
+    for (const char *p = segment; *p; ++p) {
+        if (*p == '/') {
+            if (p == segment || p[1] == '.') return false;
+            segment = p + 1;
+        } else if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                     (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static struct SrGeneratedModelSource **sr_generated_model_link(
+    JceSceneRenderer *sr, const char *path)
+{
+    struct SrGeneratedModelSource **link = &sr->generated_models;
+    while (*link && strcmp((*link)->path, path) != 0)
+        link = &(*link)->next;
+    return link;
+}
+
 /* Async glTF decode job. The render thread uploads the CPU intermediate. */
 struct SrModelJob {
     const JcePakArchive *pak;
+    const struct SrGeneratedModelSource *generated;
     char                 path[256];
     JceModelCpu         *cpu;      /* worker → main */
     bool                 prepare_observed; /* render-owner only */
@@ -573,7 +633,9 @@ static JceAsyncRunResult sr_model_worker(JceAsyncContext *ctx, void *arg)
     if (jce_async_context_cancel_requested(ctx))
         return JCE_ASYNC_RUN_CANCELLED;
 
-    j->cpu = jce_model_decode_gltf_cpu(j->pak, j->path);   /* no bgfx */
+    j->cpu = j->generated
+        ? jce_gltf_decode_static_glb_cpu(j->generated->bytes, j->generated->size, j->path)
+        : jce_model_decode_gltf_cpu(j->pak, j->path);
     if (!j->cpu) {
         jce_async_context_fail(ctx, -1, "model CPU decode failed");
         return JCE_ASYNC_RUN_FAILED;
@@ -593,6 +655,8 @@ static void sr_model_job_destroy(struct SrModelJob *job)
     JCE_FREE(job);
 }
 
+#include "jce_sr_model_loading_log.h"
+
 /* RENDER thread: upload a bounded number of finished async model decodes per
  * bgfx frame.  CPU decode remains parallel, but a model can fan out into many
  * vertex/index/wireframe resources.  Submitting several completed models in
@@ -600,10 +664,21 @@ static void sr_model_job_destroy(struct SrModelJob *job)
  * drivers can reject that burst even though the payload is small. */
 static void sr_model_poll(JceSceneRenderer *sr)
 {
-    if (!sr || sr->model_inflight == 0) return;
+    if (!sr) return;
+    sr_model_loading_configure(sr);
+    sr_model_loading_report(sr, false);
+    if (sr->model_inflight == 0) return;
 
     uint32_t frame = jce_renderer_get_frame_index(sr->renderer);
-    if (sr->model_upload_frame_valid && sr->model_upload_frame == frame)
+    const bool candidate = sr->model_loading_stats.candidate;
+    if (candidate) {
+        if (!sr->model_upload_frame_valid || sr->model_upload_frame != frame) {
+            memset(&sr->model_upload_budget, 0, sizeof(sr->model_upload_budget));
+            sr->model_upload_frame = frame;
+            sr->model_upload_frame_valid = true;
+        }
+        if (!sr_model_upload_budget_allows(&sr->model_upload_budget)) return;
+    } else if (sr->model_upload_frame_valid && sr->model_upload_frame == frame)
         return;
 
     uint32_t uploaded = 0;
@@ -614,11 +689,13 @@ static void sr_model_poll(JceSceneRenderer *sr)
         JceAsyncTask *task = e->task;
         if (!j || !task || !jce_async_task_is_terminal(task)) continue;
 
+        const uint64_t begin = candidate ? jce_time_ticks_ns() : 0;
         JceModel *model = NULL;
         JceSrModelFailure failure = SR_MODEL_FAILURE_DECODE;
         if (jce_async_task_state(task) == JCE_ASYNC_STATE_SUCCEEDED &&
             j->cpu) {
             failure = SR_MODEL_FAILURE_UPLOAD;
+            sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.upload_calls, 1);
             model = jce_model_upload_gltf_cpu(j->cpu);  /* consumes cpu */
             j->cpu = NULL;
         }
@@ -643,6 +720,17 @@ static void sr_model_poll(JceSceneRenderer *sr)
                 "generation=%llu async=1", (void *)sr, (unsigned)e->request_entity,
                 (unsigned)e->path_hash, (unsigned long long)sr->model_cache_generation);
 
+        sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.handoffs, 1);
+        if (model) {
+            sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.upload_successes, 1);
+            sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.upload_bytes, e->vram_bytes);
+        }
+        if (candidate) {
+            sr_model_upload_budget_charge(&sr->model_upload_budget, e->vram_bytes,
+                begin, jce_time_ticks_ns());
+            if (!sr_model_upload_budget_allows(&sr->model_upload_budget)) break;
+            continue;
+        }
         uploaded++;
         if (uploaded >= SR_MODEL_UPLOADS_PER_FRAME) {
             sr->model_upload_frame = frame;
@@ -661,6 +749,7 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
                            uint32_t entity_id)
 {
     if (!sr || !path || path[0] == '\0') return NULL;
+    sr_model_loading_configure(sr);
 
     /*
      * Consecutive entities are commonly grouped by model. Avoid hashing the
@@ -714,6 +803,12 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
             return e->failed ? NULL : e;
         }
     }
+    struct SrGeneratedModelSource *generated = NULL;
+    if (sr_generated_model_namespace(path)) {
+        generated = *sr_generated_model_link(sr, path);
+        if (!generated) return NULL;
+    }
+
     /* Rehash on new-key admission only. Loaded entries remain heap-stable even
      * if this changes every bucket address; older draw code may retain the
      * SrModelCache* returned by a prior call until this pass ends. */
@@ -748,9 +843,9 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
         return NULL;
     }
 
-    /* Callback mode: successful synchronous handoff transfers model ownership
-     * into this cache. NULL is negative admission until explicit reset. */
-    if (sr->has_cbs && sr->cbs.load_model) {
+    /* Callback mode admits stored assets. Generated GLBs always use the
+     * bounded decode/upload path below. */
+    if (!generated && sr->has_cbs && sr->cbs.load_model) {
         SrModelCache *e = (SrModelCache *)JCE_CALLOC(1, sizeof(*e));
         if (!e) {
             sr_model_cache_failure_hash(sr, h, entity_id, SR_MODEL_FAILURE_ENTRY_ALLOCATION);
@@ -781,12 +876,15 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
     /* Runtime mode: decode off the render thread (parse + vertex extraction +
      * image decode), upload later in sr_model_poll().  Bounded concurrency;
      * over the cap we leave the path uncached so it retries next frame. */
-    if (!sr->pak) {
+    if (!generated && !sr->pak) {
         sr_model_cache_failure_hash(sr, h, entity_id, SR_MODEL_FAILURE_NO_ARCHIVE);
         return NULL;
     }
-    if (sr->model_inflight >= SR_MODEL_MAX_INFLIGHT)
+    sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.attempts, 1);
+    if (sr->model_inflight >= SR_MODEL_MAX_INFLIGHT) {
+        sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.deferred, 1);
         return NULL;
+    }
     LOG_DEBUG(LOG_TAG, "model cache request owner=%p entity=%u path_hash=%08x "
         "generation=%llu async=1", (void *)sr, (unsigned)entity_id,
         (unsigned)h, (unsigned long long)sr->model_cache_generation);
@@ -804,6 +902,7 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
     }
     memset(j, 0, sizeof(*j));
     j->pak = sr->pak;
+    j->generated = generated;
     snprintf(j->path, sizeof(j->path), "%s", path);
 
     JceAsyncTaskDesc desc;
@@ -837,6 +936,7 @@ SrModelCache *sr_get_model(JceSceneRenderer *sr, const char *path,
     e->last_used_frame = sr->model_frame;   /* requested this frame */
     sr->model_lookup_hint = e;
     sr->model_inflight++;
+    sr_model_loading_add(&sr->model_loading_stats, &sr->model_loading_stats.admitted, 1);
     return NULL;   /* pending; entity skipped until the decode lands */
 }
 
@@ -1632,6 +1732,7 @@ JceSceneRenderer *jce_scene_renderer_create(JceRenderer *renderer,
     sr->u_sky_tint_mid.idx    = UINT16_MAX;
     sr->u_sky_tint_high.idx   = UINT16_MAX;
     sr->u_sky_equirect.idx  = UINT16_MAX;
+    sr->u_sky_cloud_resolved.idx = UINT16_MAX;
     sr->u_sky_transmittance.idx   = UINT16_MAX;
     sr->u_sky_multiscatter.idx    = UINT16_MAX;
     sr->u_sky_clouds.idx          = UINT16_MAX;
@@ -1685,6 +1786,7 @@ JceSceneRenderer *jce_scene_renderer_create(JceRenderer *renderer,
     sr->u_point_shadow_slot.idx   = UINT16_MAX;
     sr->u_point_cube_vp.idx       = UINT16_MAX;
     sr->u_point_cube_base_slot.idx = UINT16_MAX;
+    sr->u_point_cube_receiver.idx = UINT16_MAX;
     sr->u_csm_vp.idx        = UINT16_MAX;
     sr->u_csm_splits.idx    = UINT16_MAX;
     sr->u_csm_params.idx    = UINT16_MAX;
@@ -2023,6 +2125,7 @@ JceSceneRenderer *jce_scene_renderer_create(JceRenderer *renderer,
        point light + per-point face-0 atlas slot table. */
     sr->u_point_cube_vp = bgfx_create_uniform("u_pointCubeVP",
         BGFX_UNIFORM_TYPE_MAT4, JCE_POINT_SHADOW_MAX * JCE_POINT_CUBE_FACES);
+    sr->u_point_cube_receiver = bgfx_create_uniform("u_pointCubeReceiver", BGFX_UNIFORM_TYPE_VEC4, 1);
     sr->u_point_cube_base_slot = bgfx_create_uniform("u_pointCubeBaseSlot",
         BGFX_UNIFORM_TYPE_VEC4, 4);   /* 16 point lanes -> face-0 slot (-1=none) */
     /* Shadow filter tier — unconditional (gates local shadows even when
@@ -2364,21 +2467,33 @@ struct JceAnimSmBinding *jce_scene_renderer_get_anim_sm(
     return NULL;
 }
 
+/* Find the cache slot index for `path` (or -1).  Mirrors sr_get_model's probe
+ * (break-on-empty) without inserting — used to dedup shared models when summing
+ * a roster's residency. */
+static int sr_model_cache_slot_of(const JceSceneRenderer *sr, const char *path)
+{
+    if (!sr || !path || !path[0]) return -1;
+    uint32_t h = sr_path_hash(path);
+    for (uint32_t probe = 0; probe < sr->model_cache_capacity; probe++) {
+        int i = (int)((h + probe) % sr->model_cache_capacity);
+        const SrModelCache *e = sr->model_cache[i];
+        if (!e) break;
+        if (e->path_hash == h && strcmp(e->path, path) == 0) return i;
+    }
+    return -1;
+}
+
 struct JceModel *jce_scene_renderer_get_model(
     JceSceneRenderer *sr, const char *skeleton_path)
 {
-    if (!sr || !skeleton_path || !skeleton_path[0]) return NULL;
-    for (uint32_t i = 0; i < sr->model_cache_capacity; i++) {
-        SrModelCache *e = sr->model_cache[i];
-        if (e && strcmp(e->path, skeleton_path) == 0)
-            return (struct JceModel *)e->model;
-    }
-    return NULL;
+    int slot = sr_model_cache_slot_of(sr, skeleton_path);
+    return slot >= 0 ? sr->model_cache[slot]->model : NULL;
 }
 
 void jce_scene_renderer_destroy(JceSceneRenderer *sr)
 {
     if (!sr) return;
+    sr_model_loading_report(sr, true);
     if (!sr_model_cache_diagnostics_flush(sr, SR_MODEL_DIAGNOSTICS_DESTROY))
         LOG_WARN(LOG_TAG, "model cache diagnostics unpublished owner=%p trace_unavailable=1",
             (void *)sr);
@@ -2522,6 +2637,12 @@ void jce_scene_renderer_destroy(JceSceneRenderer *sr)
     sr->model_cache = NULL;
     sr->model_cache_capacity = sr->model_cache_used = 0;
     sr->model_lookup_hint = NULL;
+    while (sr->generated_models) {
+        struct SrGeneratedModelSource *source = sr->generated_models;
+        sr->generated_models = source->next;
+        JCE_FREE(source);
+    }
+    sr->generated_model_count = 0;
     sr->model_inflight = 0;
 
     /* This cache owns runtime uploads; callback-provided textures bypass it
@@ -2637,6 +2758,8 @@ void jce_scene_renderer_destroy(JceSceneRenderer *sr)
     if (BGFX_HANDLE_IS_VALID(sr->u_sky_tint_high))
         bgfx_destroy_uniform(sr->u_sky_tint_high);
     if (BGFX_HANDLE_IS_VALID(sr->u_sky_equirect)) bgfx_destroy_uniform(sr->u_sky_equirect);
+    if (BGFX_HANDLE_IS_VALID(sr->u_sky_cloud_resolved))
+        bgfx_destroy_uniform(sr->u_sky_cloud_resolved);
     if (BGFX_HANDLE_IS_VALID(sr->u_sky_transmittance))
         bgfx_destroy_uniform(sr->u_sky_transmittance);
     if (BGFX_HANDLE_IS_VALID(sr->sky_transmittance_tex))
@@ -2681,6 +2804,7 @@ void jce_scene_renderer_destroy(JceSceneRenderer *sr)
     if (BGFX_HANDLE_IS_VALID(sr->u_spot_shadow_slot))    bgfx_destroy_uniform(sr->u_spot_shadow_slot);
     if (BGFX_HANDLE_IS_VALID(sr->u_point_shadow_slot))   bgfx_destroy_uniform(sr->u_point_shadow_slot);
     if (BGFX_HANDLE_IS_VALID(sr->u_point_cube_vp))       bgfx_destroy_uniform(sr->u_point_cube_vp);
+    if (BGFX_HANDLE_IS_VALID(sr->u_point_cube_receiver)) bgfx_destroy_uniform(sr->u_point_cube_receiver);
     if (BGFX_HANDLE_IS_VALID(sr->u_point_cube_base_slot)) bgfx_destroy_uniform(sr->u_point_cube_base_slot);
 
     for (uint32_t i = 0; i < JCE_CSM_MAX_CASCADES; i++) {
@@ -2837,6 +2961,7 @@ void jce_scene_renderer_destroy(JceSceneRenderer *sr)
     sr_depth_prepass_queue_release(sr);
     if (sr->render_queue) jce_rq_destroy(sr->render_queue);
     if (sr->transparent_queue) jce_rq_destroy(sr->transparent_queue);
+    JCE_FREE(sr->transparent_glb_draws);
     if (sr->prev_xform) JCE_FREE(sr->prev_xform);
 
     sr_fullscreen_effect_destroy_all(sr);
@@ -3454,14 +3579,16 @@ uint16_t jce_scene_renderer_render(JceSceneRenderer *sr, JceScene *scene,
      * RP fields historically had no consumer (the panel edited + serialized
      * them but nothing read them).  Watch them per frame; the first RUNTIME
      * change latches the knob "live" (shadow/cascades below) or forwards it
-     * to its real mechanism (MSAA reset, r.taa cvar).  Boot values never
-     * trigger anything => untouched defaults stay byte-identical. */
+     * to its real mechanism (MSAA reset, r.taa cvar). Ordinary boot values
+     * keep the scene and hardware defaults. Explicit forces engage immediately. */
     {
         JceRenderPipelineDesc rp;
         jce_render_pipeline_get(&rp);
         if (sr->rp_seen) {
             if (rp.shadow_resolution != sr->rp_last_shadow_res)
                 sr->rp_shadow_live = true;
+            if (rp.shadow_filter_quality != sr->rp_last_shadow_filter)
+                sr->rp_shadow_filter_live = true;
             if (rp.csm_cascade_count != sr->rp_last_cascades)
                 sr->rp_cascades_live = true;
             if (rp.msaa_samples != sr->rp_last_msaa)
@@ -3469,10 +3596,19 @@ uint16_t jce_scene_renderer_render(JceSceneRenderer *sr, JceScene *scene,
 
         }
         sr->rp_last_shadow_res = rp.shadow_resolution;
+        sr->rp_last_shadow_filter = rp.shadow_filter_quality;
         sr->rp_last_cascades   = rp.csm_cascade_count;
         sr->rp_last_msaa       = rp.msaa_samples;
         sr->rp_seen            = true;
     }
+
+    const uint8_t forced_shadow_knobs = jce_render_pipeline_forced_shadow_knobs();
+    const bool shadow_resolution_override = sr->rp_shadow_live ||
+        (forced_shadow_knobs & JCE_RP_FORCED_SHADOW_RESOLUTION);
+    const bool shadow_filter_override = sr->rp_shadow_filter_live ||
+        (forced_shadow_knobs & JCE_RP_FORCED_SHADOW_FILTER);
+    const bool cascade_override = sr->rp_cascades_live ||
+        (forced_shadow_knobs & JCE_RP_FORCED_SHADOW_CASCADES);
 
     /* Resolve the count before target creation. A per-view or scene override
      * can need more cascades than the global pipeline currently requests. */
@@ -3480,7 +3616,7 @@ uint16_t jce_scene_renderer_render(JceSceneRenderer *sr, JceScene *scene,
         sr->csm_cascade_count =
             cfg->csm_cascades < JCE_CSM_MAX_CASCADES
             ? cfg->csm_cascades : JCE_CSM_MAX_CASCADES;
-    } else if (sr->rp_cascades_live && sr->rp_last_cascades > 0) {
+    } else if (cascade_override && sr->rp_last_cascades > 0) {
         sr->csm_cascade_count =
             sr->rp_last_cascades < JCE_CSM_MAX_CASCADES
             ? sr->rp_last_cascades : JCE_CSM_MAX_CASCADES;
@@ -3495,7 +3631,7 @@ uint16_t jce_scene_renderer_render(JceSceneRenderer *sr, JceScene *scene,
     if (cfg->shadow_map_size != 0) {
         /* Explicit code-level override (runtime desc / tooling): honored as-is. */
         sr_ensure_shadow_map_size(sr, cfg->shadow_map_size);
-    } else if (sr->rp_shadow_live && sr->rp_last_shadow_res >= 256) {
+    } else if (shadow_resolution_override && sr->rp_last_shadow_res >= 256) {
         /* User-engaged render-pipeline resolution (panel / set_knob): an
          * explicit user choice — honored over scene-authored data. */
         sr_ensure_shadow_map_size(sr, sr->rp_last_shadow_res);
@@ -4960,7 +5096,26 @@ ecull_build_done:;
                                 vp_w, vp_h, shadow_distance, split_lambda);
             /* P1 — local (spot) shadow atlas producer, after the directional/CSM
                pass and before the entity/color pass that samples it. */
-            sr_draw_local_shadow_pass(sr, scene, &list, view_id_base);
+            uint16_t local_quality_size = sr->shadow_map_size;
+            /* Preserve renderer/scene/editor choices and the full quality tier.
+             * The integrated hard-filter tier can use the finer cube layout
+             * when the actual scene is small enough to budget local shadows. */
+            if (local_quality_size == 1024u && cfg->shadow_map_size == 0 &&
+                !shadow_resolution_override && !shadow_filter_override &&
+                sr->shadow_filter_tier < 0.5f &&
+                jce_renderer_get_tier() >= JCE_GPU_TIER_MEDIUM &&
+                (!scene_rendering || (scene_rendering->shadow_resolution > sr->shadow_map_size &&
+                    scene_rendering->soft_shadow_mode == JCE_SCENE_SOFT_SHADOW_PCF))) {
+                const bgfx_caps_t *caps = bgfx_get_caps();
+                const bgfx_stats_t *stats = bgfx_get_stats();
+                /* Allow for the new target while the old target is still live. */
+                if (caps && (sr->local_atlas_size == 2048u || !stats ||
+                    stats->gpuMemoryMax <= 0 || stats->gpuMemoryUsed < 0 ||
+                    stats->gpuMemoryMax - stats->gpuMemoryUsed >= 16 * 1024 * 1024))
+                    local_quality_size = sr_local_atlas_quality_size(local_quality_size,
+                        caps->limits.maxTextureSize, cfg->viewport_width, cfg->viewport_height);
+            }
+            sr_draw_local_shadow_pass(sr, scene, &list, view_id_base, local_quality_size);
         } else {
             sr->shadow_use_csm = false; sr->last_csm_valid = false;
             sr->frame_local_active = false;
@@ -5386,7 +5541,6 @@ ecull_build_done:;
             sr->look_gpu.rim[0]  = lr->rim_color[0];
             sr->look_gpu.rim[1]  = lr->rim_color[1];
             sr->look_gpu.rim[2]  = lr->rim_color[2];
-            sr->look_gpu.rim[3]  = 0.0f;
             sr->look_gpu.hemi[0] = lr->ambient_ground_color[0];
             sr->look_gpu.hemi[1] = lr->ambient_ground_color[1];
             sr->look_gpu.hemi[2] = lr->ambient_ground_color[2];
@@ -5397,11 +5551,13 @@ ecull_build_done:;
             sr->look_gpu.wrap[0] = 0.0f; sr->look_gpu.wrap[1] = 4.0f;
             sr->look_gpu.wrap[2] = 0.0f; sr->look_gpu.wrap[3] = 0.0f;
             sr->look_gpu.rim[0]  = 1.0f; sr->look_gpu.rim[1]  = 1.0f;
-            sr->look_gpu.rim[2]  = 1.0f; sr->look_gpu.rim[3]  = 0.0f;
+            sr->look_gpu.rim[2]  = 1.0f;
             sr->look_gpu.hemi[0] = 0.0f; sr->look_gpu.hemi[1] = 0.0f;
             sr->look_gpu.hemi[2] = 0.0f; sr->look_gpu.hemi[3] = 0.0f;
             sr->look_gpu_active  = false;
         }
+        const JceSceneRenderLook *look = jce_scene_internal_get_render_look(scene);
+        sr->look_gpu.rim[3] = look ? look->punctual_inverse_square_softening : 0.0f;
     }
 
     /* Sky stylisation, copied from the scene once per frame: the sky draw runs
@@ -6404,16 +6560,10 @@ uint64_t jce_scene_renderer_model_vram_bytes(const JceSceneRenderer *sr)
 uint64_t jce_scene_renderer_model_path_vram_bytes(const JceSceneRenderer *sr,
                                                   const char *path)
 {
-    if (!sr || !path || !path[0]) return 0;
-    uint32_t h = sr_path_hash(path);
-    for (uint32_t probe = 0; probe < sr->model_cache_capacity; probe++) {
-        int i = (int)((h + probe) % sr->model_cache_capacity);
-        const SrModelCache *e = sr->model_cache[i];
-        if (!e) break;   /* empty slot ends the probe chain */
-        if (e->path_hash == h && strcmp(e->path, path) == 0)
-            return e->model ? e->vram_bytes : 0;
-    }
-    return 0;
+    int slot = sr_model_cache_slot_of(sr, path);
+    if (slot < 0) return 0;
+    const SrModelCache *entry = sr->model_cache[slot];
+    return entry->model ? entry->vram_bytes : 0;
 }
 
 uint32_t jce_scene_renderer_model_evicted_count(const JceSceneRenderer *sr)
@@ -6428,22 +6578,6 @@ uint32_t jce_scene_renderer_model_cache_count(const JceSceneRenderer *sr)
     for (uint32_t i = 0; i < sr->model_cache_capacity; i++)
         if ((sr->model_cache[i] != NULL) && sr->model_cache[i]->model) n++;
     return n;
-}
-
-/* Find the cache slot index for `path` (or -1).  Mirrors sr_get_model's probe
- * (break-on-empty) without inserting — used to dedup shared models when summing
- * a roster's residency. */
-static int sr_model_cache_slot_of(const JceSceneRenderer *sr, const char *path)
-{
-    if (!path || !path[0]) return -1;
-    uint32_t h = sr_path_hash(path);
-    for (uint32_t probe = 0; probe < sr->model_cache_capacity; probe++) {
-        int i = (int)((h + probe) % sr->model_cache_capacity);
-        const SrModelCache *e = sr->model_cache[i];
-        if (!e) break;
-        if (e->path_hash == h && strcmp(e->path, path) == 0) return i;
-    }
-    return -1;
 }
 
 uint64_t jce_scene_renderer_entities_vram_bytes(JceSceneRenderer *sr,
@@ -6501,13 +6635,13 @@ void jce_scene_renderer_set_model_vram_budget(JceSceneRenderer *sr,
 static bool sr_model_referenced_by_anim(const JceSceneRenderer *sr,
                                         const JceModel *model)
 {
+    const JceSkeleton *skeleton = jce_model_get_skeleton((JceModel *)model);
     for (uint32_t i = 0; i < sr->anim_storage.count; i++) {
         const SrAnimInstance *a = sr->anim_storage.records[i].value;
         if (!a->used) continue;
         if (a->model == model) return true;
-        /* retarget map borrows src/dst skeletons owned by this model. */
-        if (model && (a->retarget_dst_skel == jce_model_get_skeleton((JceModel *)model) ||
-                      a->retarget_src_skel == jce_model_get_skeleton((JceModel *)model)))
+        /* Only actual src/dst skeletons participate in the retarget borrow. */
+        if (skeleton && (a->retarget_dst_skel == skeleton || a->retarget_src_skel == skeleton))
             return true;
     }
     return false;
@@ -6516,23 +6650,96 @@ static bool sr_model_referenced_by_anim(const JceSceneRenderer *sr,
 /* Free one model-cache slot's GPU resources and clear the slot, then repair the
  * open-addressing probe chain with a backward-shift delete so no later key in
  * the same cluster becomes unreachable (the cache relies on break-on-empty;
- * leaving a hole would orphan colliding keys).  `slot` MUST hold a loaded,
- * non-pending model that is provably unreferenced.  Returns the freed bytes. */
-static uint64_t sr_model_cache_free_slot(JceSceneRenderer *sr, int slot)
+ * leaving a hole would orphan colliding keys). The caller must establish
+ * that there are no live users before unlinking. Returns freed GPU bytes. */
+static uint64_t sr_model_cache_remove_slot(JceSceneRenderer *sr, int slot)
 {
     SrModelCache *e = sr_model_table_unlink(sr, (uint32_t)slot);
     if (!e) return 0;
     const uint64_t freed = e->vram_bytes;
-    /* Eviction runs before any pass resolves current-frame draws.  Animation
-     * borrowers have already been rejected by sr_model_referenced_by_anim. */
+    if (e->pending) {
+        sr_async_task_cancel_and_release(&e->task);
+        sr_model_job_destroy(e->job);
+        --sr->model_inflight;
+    }
     if (e->model) {
         sr_model_bounds_note(sr, e->path, NULL);
         jce_model_destroy(e->model);
     }
     JCE_FREE(e->batch_members);
     JCE_FREE(e);
-    sr->model_evicted_count++;
     return freed;
+}
+
+bool jce_scene_renderer_register_generated_glb(
+    JceSceneRenderer *sr, const char *path, const void *bytes, uint32_t size)
+{
+    if (!sr || !bytes || size < 12u || memcmp(bytes, "glTF", 4u) != 0 ||
+        !sr_generated_model_path_valid(path) ||
+        sr->generated_model_count >= SR_MODEL_CACHE_MAX ||
+        (size_t)size > SIZE_MAX - sizeof(struct SrGeneratedModelSource))
+        return false;
+
+    struct SrGeneratedModelSource **link = sr_generated_model_link(sr, path);
+    if (*link || sr_model_cache_slot_of(sr, path) >= 0) return false;
+    struct SrGeneratedModelSource *source = JCE_MALLOC(sizeof(*source) + (size_t)size);
+    if (!source) return false;
+    source->next = NULL;
+    source->size = size;
+    memcpy(source->path, path, strlen(path) + 1u);
+    memcpy(source->bytes, bytes, size);
+    *link = source;
+    ++sr->generated_model_count;
+    return true;
+}
+
+JceGeneratedModelStatus jce_scene_renderer_request_generated_glb(
+    JceSceneRenderer *sr, const char *path)
+{
+    if (!sr || !sr_generated_model_path_valid(path) ||
+        !*sr_generated_model_link(sr, path))
+        return JCE_GENERATED_MODEL_MISSING;
+
+    (void)sr_get_model(sr, path, 0);
+    const int slot = sr_model_cache_slot_of(sr, path);
+    if (slot < 0) return sr->model_inflight >= SR_MODEL_MAX_INFLIGHT
+        ? JCE_GENERATED_MODEL_PENDING : JCE_GENERATED_MODEL_FAILED;
+    const SrModelCache *entry = sr->model_cache[slot];
+    if (entry->model) return JCE_GENERATED_MODEL_READY;
+    return entry->pending ? JCE_GENERATED_MODEL_PENDING : JCE_GENERATED_MODEL_FAILED;
+}
+
+bool jce_scene_renderer_release_generated_glb(
+    JceSceneRenderer *sr, const char *path)
+{
+    if (!sr || !sr_generated_model_path_valid(path)) return false;
+
+    struct SrGeneratedModelSource **link = sr_generated_model_link(sr, path);
+    struct SrGeneratedModelSource *source = *link;
+    if (!source) return false;
+    const int slot = sr_model_cache_slot_of(sr, path);
+    if (slot >= 0) {
+        const JceModel *model = sr->model_cache[slot]->model;
+        if (model && sr_model_referenced_by_anim(sr, model)) return false;
+        (void)sr_model_cache_remove_slot(sr, slot);
+    }
+    *link = source->next;
+    JCE_FREE(source);
+    --sr->generated_model_count;
+    return true;
+}
+
+bool jce_scene_renderer_release_cached_model(JceSceneRenderer *sr, const char *path)
+{
+    if (!sr || (sr->has_cbs && sr->cbs.load_model) || sr_generated_model_path_valid(path))
+        return false;
+
+    const int slot = sr_model_cache_slot_of(sr, path);
+    if (slot < 0) return false;
+    const JceModel *model = sr->model_cache[slot]->model;
+    if (model && sr_model_referenced_by_anim(sr, model)) return false;
+    (void)sr_model_cache_remove_slot(sr, slot);
+    return true;
 }
 
 uint32_t jce_scene_renderer_evict_models(JceSceneRenderer *sr,
@@ -6570,7 +6777,8 @@ uint32_t jce_scene_renderer_evict_models(JceSceneRenderer *sr,
         }
         if (victim < 0) break;   /* nothing eligible — bounded best-effort */
 
-        uint64_t freed = sr_model_cache_free_slot(sr, victim);
+        uint64_t freed = sr_model_cache_remove_slot(sr, victim);
+        sr->model_evicted_count++;
         freed_count++;
         resident = (freed >= resident) ? 0 : (resident - freed);
         LOG_DEBUG(LOG_TAG,
@@ -6584,6 +6792,7 @@ uint32_t jce_scene_renderer_evict_models(JceSceneRenderer *sr,
 void jce_scene_renderer_invalidate_model_cache(JceSceneRenderer *sr)
 {
     if (!sr) return;
+    sr_model_loading_report(sr, true);
     if (sr->model_bounds_enabled) {
         sr_anim_instances_destroy(sr);
     }
@@ -6611,6 +6820,8 @@ void jce_scene_renderer_invalidate_model_cache(JceSceneRenderer *sr)
     sr->model_lookup_hint = NULL;
     sr->model_inflight = 0;
     sr_model_cache_diagnostics_reset(sr);
+    memset(&sr->model_loading_stats, 0, sizeof(sr->model_loading_stats));
+    memset(&sr->model_upload_budget, 0, sizeof(sr->model_upload_budget));
 }
 
 void jce_scene_renderer_get_lod_stats(const JceSceneRenderer *sr,

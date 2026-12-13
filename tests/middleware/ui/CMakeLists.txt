@@ -8,7 +8,9 @@ function(_jce_rml_font_fixture NAME KIND)
     jce_add_cxx_test(${NAME}
         KIND ${KIND}
         SOURCES test_jce_rml_default_fonts.cpp
+            "${CMAKE_SOURCE_DIR}/engine/src/middleware/ui/jce_ui.c"
             "${CMAKE_SOURCE_DIR}/engine/src/middleware/ui/jce_rml_font_bytes.c"
+            "${CMAKE_SOURCE_DIR}/engine/src/middleware/ui/jce_ui_content.c"
         LINK jce_core jce_renderer jce_resource jce_platform RmlUi::RmlUi bgfx::bgfx
         INCLUDES "${CMAKE_SOURCE_DIR}/engine/src"
             "${CMAKE_SOURCE_DIR}/engine/src/middleware/ui")
@@ -214,3 +216,21 @@ endforeach()
 unset(_imgui_clip_var)
 
 include("${CMAKE_CURRENT_LIST_DIR}/imgui_capture_ownership_controls.cmake")
+
+
+# Actual archive/VFS content controls. No Rml instance or GPU is created here.
+jce_add_unit_test(test_jce_ui_content
+    SOURCES test_jce_ui_content.c
+    LINK jce_core jce_resource
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src/middleware/ui")
+target_compile_definitions(test_jce_ui_content PRIVATE
+    JCE_UI_CONTENT_TEST_ROOT="${CMAKE_CURRENT_BINARY_DIR}/ui-content-fixture")
+
+jce_add_unit_test(test_jce_ui_image_bounded
+    SOURCES test_jce_ui_image_bounded.c
+    LINK jce_core jce_renderer jce_resource bgfx::bgfx sdl::sdl SDL3_image::SDL3_image
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/engine/src/renderer/internal")
+
+include("${CMAKE_CURRENT_LIST_DIR}/doc_source_controls.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/render_ownership_controls.cmake")

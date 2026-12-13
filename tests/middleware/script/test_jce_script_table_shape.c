@@ -15,7 +15,7 @@
  * that generated the bindings proves only that the generator agrees with
  * itself, which is exactly the self-consistency spec 4.4 warns about.
  *
- * 118 entries: 109 generated functions + 8 hand-written functions + json_null.
+ * 126 entries: 117 generated functions + 8 hand-written functions + json_null.
  * This line said 81 long after the list below said 105 -- prose beside a
  * golden list is the one part of the file nothing checks, so re-derive it
  * from the list rather than trusting it.
@@ -48,7 +48,7 @@ void setUp(void)    { g_keys[0] = '\0'; }
 void tearDown(void) {}
 
 static const char *const K_EXPECTED =
-    "118\n"
+    "126\n"
     "anim_set_bool:function\n"
     "anim_set_float:function\n"
     "anim_set_int:function\n"
@@ -123,10 +123,18 @@ static const char *const K_EXPECTED =
     "request_quit:function\n"
     "request_scene:function\n"
     "rpc_send:function\n"
+    "save_available:function\n"
+    "save_cancel:function\n"
     "save_game:function\n"
+    "save_poll:function\n"
+    "save_read:function\n"
+    "save_release:function\n"
+    "save_write:function\n"
     "send_message:function\n"
     "set_component_enabled:function\n"
     "set_cursor:function\n"
+    "set_local_affine:function\n"
+    "set_local_trs:function\n"
     "set_locale:function\n"
     "set_parent:function\n"
     "set_position:function\n"

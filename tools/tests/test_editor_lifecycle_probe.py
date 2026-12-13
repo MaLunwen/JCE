@@ -83,6 +83,52 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_scenes(before, before, after)
 
+    def test_bone_attachment_target_renames_bijectively_without_mutating_input(self):
+        before, after = snapshot(), snapshot(2**32 + 101, 2**32 + 102)
+        for value, target in ((before, 1), (after, 2**32 + 101)):
+            value["scene"]["entities"][1]["components"].extend([
+                {"type": "BoneAttachment", "target": target, "bone": "LeftFoot",
+                 "offsetX": 0, "payload": {"target": 1}},
+                {"type": "BoneAttachment", "target": 0, "bone": "RightFoot"},
+            ])
+        originals = copy.deepcopy((before, after))
+        self.assertTrue(validate_scenes(before, before, after)["restored"])
+        normalized = canonical_snapshot(after)["scene"]["entities"][1]["components"]
+        self.assertEqual(normalized[-2]["target"], 1)
+        self.assertEqual(normalized[-2]["payload"], {"target": 1})
+        self.assertEqual(normalized[-1]["target"], 0)
+        self.assertEqual((before, after), originals)
+
+    def test_bone_attachment_retarget_and_unrelated_payload_changes_still_fail(self):
+        before, after = snapshot(), snapshot(2**32 + 101, 2**32 + 102)
+        for value, target in ((before, 1), (after, 2**32 + 101)):
+            value["scene"]["entities"][1]["components"].append(
+                {"type": "BoneAttachment", "target": target, "bone": "LeftFoot",
+                 "offsetX": 0, "payload": {"target": 1}})
+            value["scene"]["entities"][1]["components"][0]["target"] = 1
+        for change in ("other_live_target", "zero_target", "bone", "offset", "nested", "custom"):
+            with self.subTest(change=change):
+                bad = copy.deepcopy(after)
+                component = bad["scene"]["entities"][1]["components"][-1]
+                if change == "other_live_target": component["target"] = 2**32 + 102
+                if change == "zero_target": component["target"] = 0
+                if change == "bone": component["bone"] = "RightFoot"
+                if change == "offset": component["offsetX"] = 0.01
+                if change == "nested": component["payload"]["target"] = 2**32 + 101
+                if change == "custom": bad["scene"]["entities"][1]["components"][0]["target"] = 2**32 + 101
+                with self.assertRaises(ValueError): validate_scenes(before, before, bad)
+
+    def test_bone_attachment_rejects_invalid_or_missing_target(self):
+        for target in (-1, True, False, 1.0, "1", None, 999):
+            with self.subTest(target=target):
+                value = snapshot()
+                value["scene"]["entities"][1]["components"].append(
+                    {"type": "BoneAttachment", "target": target, "bone": "LeftFoot"})
+                with self.assertRaises(ValueError): canonical_snapshot(value)
+        value = snapshot()
+        value["scene"]["entities"][1]["components"].append({"type": "BoneAttachment", "bone": "LeftFoot"})
+        with self.assertRaises(ValueError): canonical_snapshot(value)
+
     def test_static_scene_does_not_claim_mutation_or_script_execution(self):
         result = validate_scenes(snapshot(),snapshot(),snapshot(101,102))
         self.assertFalse(result["during_mutation_observed"])

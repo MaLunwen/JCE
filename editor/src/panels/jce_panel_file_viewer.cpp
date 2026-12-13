@@ -30,6 +30,7 @@ extern "C" {
 #include <jce/renderer/jce_lowlevel.h>
 #include <jce/renderer/jce_pbr_material.h>
 #include <jce/resource/jce_image_decode.h>
+#include <jce/resource/jce_asset_format.h>
 }
 
 #include <math.h>
@@ -160,7 +161,7 @@ static bool s_fv_restoring     = false; /* suppress focus/side-effects + re-save
 static bool s_fv_restored      = false; /* one-shot restore latch */
 static bool s_fv_shutting_down = false; /* don't wipe the saved list at exit */
 
-static void fv_open_internal(const char *path, bool force_text, int goto_line);
+static bool fv_open_internal(const char *path, bool force_text, int goto_line, bool external = false);
 
 static void fv_tabs_persist(void)
 {
@@ -249,14 +250,12 @@ static JceFileViewerType fv_detect_ext(const char *ext)
 {
     if (!ext || !ext[0]) return JCE_FV_TEXT;
 
-    if (strcmp(ext, ".png") == 0 || strcmp(ext, ".jpg") == 0
-        || strcmp(ext, ".jpeg") == 0 || strcmp(ext, ".jfif") == 0
-        || strcmp(ext, ".bmp") == 0 || strcmp(ext, ".tga") == 0 || strcmp(ext, ".hdr") == 0
-        || strcmp(ext, ".gif") == 0 || strcmp(ext, ".webp") == 0
-        || strcmp(ext, ".ico") == 0 || strcmp(ext, ".psd") == 0
-        || strcmp(ext, ".dds") == 0 || strcmp(ext, ".ktx") == 0
-        || strcmp(ext, ".ktx2") == 0)
+    const int asset_type = jce_asset_type_from_ext(ext);
+    if (asset_type == JCEASSET_TYPE_TEXTURE || strcmp(ext, ".jfif") == 0
+        || strcmp(ext, ".ico") == 0)
         return JCE_FV_IMAGE;
+    if (asset_type == JCEASSET_TYPE_SOUND || strcmp(ext, ".oga") == 0)
+        return JCE_FV_AUDIO;
 
     if (strcmp(ext, ".gltf") == 0 || strcmp(ext, ".glb") == 0
         || strcmp(ext, ".obj") == 0 || strcmp(ext, ".fbx") == 0
@@ -292,23 +291,6 @@ static JceFileViewerType fv_detect_ext(const char *ext)
         || strcmp(ext, ".properties") == 0)
         return JCE_FV_TEXT;
 
-    /* Keep in sync with the SOUND row of k_ext_table in
-     * engine/src/resource/jce_asset_ext.c and with the audio kind filter in
-     * jce_panel_assets.cpp. .m4a and .aac were missing here while every other
-     * layer already called them audio — the asset browser colours them as
-     * audio, the "Audio" kind filter keeps them, and the cooker maps them to
-     * JCEASSET_TYPE_SOUND — so double-clicking one fell through to
-     * JCE_FV_BINARY and opened a hex dump with no error. That reads exactly
-     * like "this build cannot decode AAC", which is why it was reported as the
-     * patented codecs having gone missing; the decoder was simply never
-     * reached (jce_fv_audio.cpp -> jce_audio_load_memory -> the M4A branch at
-     * jce_audio.c:836). */
-    if (strcmp(ext, ".wav") == 0 || strcmp(ext, ".ogg") == 0
-        || strcmp(ext, ".mp3") == 0 || strcmp(ext, ".flac") == 0
-        || strcmp(ext, ".opus") == 0 || strcmp(ext, ".oga") == 0
-        || strcmp(ext, ".m4a") == 0 || strcmp(ext, ".aac") == 0)
-        return JCE_FV_AUDIO;
-
     if (strcmp(ext, ".mp4") == 0 || strcmp(ext, ".m4v") == 0
         || strcmp(ext, ".webm") == 0 || strcmp(ext, ".mov") == 0
         || strcmp(ext, ".mkv") == 0 || strcmp(ext, ".avi") == 0
@@ -328,7 +310,7 @@ static bool fv_looks_like_text(const char *data, int len)
     return true;
 }
 
-static void fv_open_info_tab(const char *open_path,
+static bool fv_open_info_tab(const char *open_path,
                              const char *name,
                              const char *ext,
                              uint64_t file_size,
@@ -339,18 +321,18 @@ static void fv_open_info_tab(const char *open_path,
     FvTab *tab;
 
     if (!open_path || !name || !message) {
-        return;
+        return false;
     }
 
     if (s_fv.tab_count >= FV_MAX_TABS)
         fv_close_tab(0);
     if (s_fv.tab_count >= FV_MAX_TABS)
-        return;
+        return false;
 
     msg_len = strlen(message);
     buf = (char *)ED_MALLOC(msg_len + 1u);
     if (!buf) {
-        return;
+        return false;
     }
     memcpy(buf, message, msg_len + 1u);
 
@@ -376,6 +358,7 @@ static void fv_open_info_tab(const char *open_path,
         *jce_editor_panel_visible_ptr(JCE_PANEL_FILE_VIEWER) = true;
         jce_editor_panel_request_focus("###file_viewer");
     }
+    return true;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -399,9 +382,9 @@ JceFileViewerType jce_file_viewer_detect_type(const char *path)
 /* Shared open path.  `force_text` pins the tab to the plain-text code
  * viewer (no specialized-viewer redirect, no scene side-load) — the
  * "view the real JSON source" mode; `goto_line` > 0 jumps there. */
-static void fv_open_internal(const char *path, bool force_text, int goto_line)
+static bool fv_open_internal(const char *path, bool force_text, int goto_line, bool external)
 {
-    if (!path || !path[0]) return;
+    if (!path || !path[0]) return false;
     if (!s_fv_restoring) fv_tabs_restore_once();
     if (!s_fv_restoring) s_fv.autoplay_path[0] = '\0';
 
@@ -411,7 +394,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
     /* .matgraph.json belongs to the Material Graph panel, not a
      * generic preview tab (unless the raw text was asked for).  Skipped
      * during tab restore: it would pop a different panel at startup. */
-    if (!force_text && !s_fv_restoring) {
+    if (!external && !force_text && !s_fv_restoring) {
         const size_t pn = std::strlen(open_path);
         const char  *suf = ".matgraph.json";
         const size_t sn = std::strlen(suf);
@@ -424,7 +407,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
             }
             if (match) {
                 jce_editor_open_material_graph(open_path);
-                return;
+                return true;
             }
         }
     }
@@ -462,16 +445,20 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
                 tab->goto_line           = goto_line;
                 tab->goto_flash          = (goto_line > 0) ? 2.5f : 0.0f;
                 tab->goto_scroll_pending = (goto_line > 0);
-            } else if (!s_fv_restoring && is_scene_file_path(open_path)) {
+            } else if (!external && !s_fv_restoring && is_scene_file_path(open_path)) {
                 jce_state_load_scene_file(open_path);
             }
-            return;
+            return true;
         }
     }
 
     /* Evict oldest if full. */
-    if (s_fv.tab_count >= FV_MAX_TABS)
-        fv_close_tab(0);
+    if (s_fv.tab_count >= FV_MAX_TABS) {
+        int oldest = 0;
+        while (external && oldest < s_fv.tab_count && s_fv.tabs[oldest].modified) ++oldest;
+        if (oldest == s_fv.tab_count) return false;
+        fv_close_tab(oldest);
+    }
 
     /* Extract file name. */
     const char *name = open_path;
@@ -497,7 +484,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
     if (!jce_fs_host_get_size(open_path, &file_size_u64)) {
         jce_editor_console_log_level(JCE_CONSOLE_ERROR,
             "file viewer: cannot open '%s'", open_path);
-        return;
+        return false;
     }
     const uint64_t file_size = file_size_u64;
 
@@ -519,8 +506,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
             open_path,
             (double)file_size / (1024.0 * 1024.0),
             FV_MAX_ASSET_BYTES / (1024 * 1024));
-        fv_open_info_tab(open_path, name, ext, file_size, info_msg);
-        return;
+        return fv_open_info_tab(open_path, name, ext, file_size, info_msg);
     }
 
 
@@ -551,7 +537,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
     if (!buf) {
         jce_editor_console_log_level(JCE_CONSOLE_ERROR,
             "file viewer: cannot open '%s'", open_path);
-        return;
+        return false;
     }
     int actually_read = (int)got;
 
@@ -612,7 +598,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
         JceImage img;
         bool decoded = false;
 
-        /* Try generic LDR decode (PNG/JPG/BMP/TGA/GIF/PSD/PIC/PNM/HDR8). */
+        /* Decode to RGBA8 through the same service used by thumbnails and cooking. */
         if (jce_image_decode(buf, (size_t)actually_read, &img)) {
             decoded = true;
         }
@@ -676,7 +662,7 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
 
         /* Fallback for DDS/KTX/KTX2: bgfx natively decodes these
          * container formats via jce_texture_create_from_encoded(). */
-        if (!jce_texture_valid(tab->gpu_tex) && actually_read > 0) {
+        if (!jce_texture_valid(tab->gpu_tex) && actually_read > 0 && !fv_is_heif_ext(ext)) {
             const JceGfxMemory *mem =
                 jce_gfx_memory_copy(buf, (uint32_t)actually_read);
             if (mem) {
@@ -729,11 +715,17 @@ static void fv_open_internal(const char *path, bool force_text, int goto_line)
         *jce_editor_panel_visible_ptr(JCE_PANEL_FILE_VIEWER) = true;
         jce_editor_panel_request_focus("###file_viewer");
 
-        if (ftype == JCE_FV_SCENE && !force_text)
+        if (ftype == JCE_FV_SCENE && !force_text && !external)
             jce_state_load_scene_file(open_path);
     }
 
     LOG_INFO(LOG_TAG, "opened '%s' (type %d)", name, (int)ftype);
+    return true;
+}
+
+bool jce_file_viewer_preview_external(const char *path)
+{
+    return path && strlen(path) < sizeof(FvTab::path) && fv_open_internal(path, false, 0, true);
 }
 
 void jce_file_viewer_open(const char *path)

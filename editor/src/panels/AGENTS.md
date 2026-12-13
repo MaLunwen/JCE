@@ -1,7 +1,19 @@
 # editor/src/panels/ — ImGui Dock Panels
 
-Natural scheduled Game captures do not force hidden, clipped or unfocused
-viewport work. The panel uses the controller's explicit forces-render policy,
+Input Manager's one KEY-binding lookup supplies both physical ImGui and admitted
+raw-replay gameplay queries, including unsaved rebinds and the existing missing-
+keyboard-bind fallback. Scancode conversion remains the shared Editor table.
+Game View uses `core/jce_editor_gameplay_input.h` for its numeric camera-relative
+sample; analog magnitudes clamp only above one. Physical Inspector/app-focus,
+capture, free-pointer, pad and explicit auto-look/walk policies remain separate.
+The panel lends only physical script keyboard input; replay admission belongs
+to Play's current-snapshot precommit owner, never a cached replay environment
+request. Physical attack retains its held sampling; raw replay attack uses the
+current pressed edge. Document mailbox intent blocks that same frame, before
+either attack or pending jump can reach gameplay.
+
+Natural scheduled Game captures follow ordinary visibility. A visible
+unfocused viewport continues rendering. The panel uses the controller's explicit forces-render policy,
 then requires the existing current-frame completed CPU render extent before
 requesting a natural image. It waits on ordinary render admission and does not
 fall back to another target or desktop image. Deterministic capture keeps its
@@ -223,7 +235,7 @@ hidden-ID suffix. Preserve existing widget IDs when correcting display text.
 ## Don't
 
 Scene/Game policy samples distinguish called wrapper visibility, collapsed
-ImGui Begin, invalid layout, focus loss, clipping and explicit capture using the
+ImGui Begin, invalid layout, clipping and explicit capture using the
 shared private viewport-work/trace helpers. A hidden panel skipped by the outer
 registry has no wrapper sample. Preserve existing admission, layout, pointer
 release and capture behavior; policy samples do not certify render-owner calls
@@ -523,12 +535,11 @@ Test Runner consumes private core/jce_editor_test_run and its existing .test.jso
 
 
 Preferences General persists three authoring FPS rates through the existing
-canonical ui_int/config publication. Scene and Game viewport work shares private
-`core/jce_editor_viewport_work.h`: positive finite dimensions, actual ImGui clip
-visibility and app focus gate offscreen rendering. The engine already skips
-minimized host frames. Empty Game layout clears pointer/viewport ownership rather
-than rendering a clamped 16-pixel target. Positive explicitly requested KPI
-captures bypass clip/focus suppression; empty layout cannot certify a capture.
+canonical ui_int/config publication. Scene and Game use the shared policy in
+`core/jce_editor_viewport_work.h`. A finite, positive image rectangle must
+intersect the panel clip rect on a drawable host frame. Input routing owns input
+focus. The engine skips minimized host frames. Empty Game layout clears pointer
+and viewport ownership. Explicit KPI capture can admit a clipped positive rectangle.
 These observations do not prove OS occlusion, DWM composition or physical GPU
 presentation, and playing simulation retains its existing runtime owner.
 
@@ -694,7 +705,7 @@ semantics in the translations rather than a long private-wrapper fallback.
 
 ## Game observation consumption
 
-Game View reports the current requested extent and its existing layout/focus/clip
+Game View reports the current requested extent and its shared layout/clip
 refusal, then notes the exact Image texture after the real Image call. Hidden,
 collapsed and unvisited intervals cannot inherit a previous completed render.
 Do not substitute valid texture handles or capture-note callbacks for the
@@ -761,3 +772,32 @@ Read-only display never writes a missing preference. Keep these controls
 available without project settings; only project-owned matrix/stat sections
 need that owner. Labels explain Play/Pause scope, independent Edit/2D previews
 and that frustum/budget limits still apply to distance-retained player geometry.
+
+Game View document keyboard admission uses its separate private viewport
+keyboard_focused observation: active host plus the exact Game View window or
+its children, without RootWindow/DockHierarchy expansion. Image hover, pointer
+validity and captured-pointer admission retain their existing policies. Modal
+keys remain available over the Game toolbar; a focused sibling editor dock,
+hidden viewport or host focus loss refuses them. Host focus loss retires the
+observation synchronously; focus gain alone cannot choose a dock. Complete
+UI input-owner/real ImGui docking CPU controls remain distinct from native
+OS key delivery and rendered notebook acceptance.
+
+Game View native input diagnosis is opt-in via JCE_EDITOR_GAME_UI_DIAG=1.
+The private shared owner caps raw/platform, publication and prepare observations
+at 64 rows per process and samples only two ImGui frames after Esc/M/J or host
+focus edges. It observes public ImGui focus, raw key edges and existing overlay
+mailboxes without forwarding input, changing focus or enabling a full trace.
+CPU budget/refusal and dock/max layout controls do not certify OS delivery;
+actual docked/maximized Editor controls remain a separate native requirement.
+
+`jce_panel_assets_external.cpp` hit-tests the presented ImGui window at
+converted drop coordinates and rechecks the admitted project/folder at import.
+Check final file type and each project asset destination component before
+using the exclusive-copy owner. Explicit manifest source roots may be
+external; temporary Asset Browser roots cannot receive native imports.
+
+The Scene canvas stamps its presented rectangle and skips axis/cube controls.
+Native project assets and internal drags commit through jce_scene_view_apply_drop
+with an explicit screen point. Internal hover ghosts and Alt replacement remain
+owned by ImGui. Stale/native read-only surfaces can only preview the file.

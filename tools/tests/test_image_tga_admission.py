@@ -43,9 +43,12 @@ def probe(control, mutation=None):
         text = text.replace(condition, "if (false)", 1)
     functions = "\n".join(SOURCE.production_function(text, signature) for signature in (
         "static bool img_is_gray16_png(", "static bool img_tga_reject(",
-        "static bool img_tga_admitted(", "uint8_t *jce_image_load_rgba8_from_memory(",
+        "static bool img_tga_admitted(", "static size_t img_avif_eof_meta(",
+        "uint8_t *jce_image_load_rgba8_from_memory(",
         "void jce_image_free_rgba8("))
-    return PORTS + "\n" + functions + "\n" + CONTROLS[control]
+    heic = (ROOT / "engine/src/resource/codec_ports/heic/jce_heic.h").read_text(encoding="utf-8")
+    u32 = SOURCE.production_function(heic, "static inline uint32_t jce_heic_u32(")
+    return PORTS + "\n" + u32 + "\n" + functions + "\n" + CONTROLS[control]
 
 
 PORTS = r"""
@@ -58,6 +61,10 @@ PORTS = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+static bool jce_heic_has_brand(const void *data, size_t size)
+{ (void)data; (void)size; return false; }
+static uint8_t *jce_heic_rgba8(const void *data, size_t size, int *w, int *h, const char **reason)
+{ (void)data; (void)size; (void)w; (void)h; (void)reason; abort(); }
 typedef uint8_t stbi_uc;
 typedef struct { const uint8_t *data; size_t size; bool open; } SDL_IOStream;
 typedef struct { int format,w,h,pitch; void *pixels; } SDL_Surface;
@@ -65,6 +72,7 @@ typedef struct { int format,w,h,pitch; void *pixels; } SDL_Surface;
 #define LOG_TAG "controlled-image-admission"
 static unsigned auto_calls,typed_calls,opens,closes,allocations,frees,errors,destroyed;
 static bool auto_success;
+static const uint8_t *expected_auto;
 static char last_error[512];
 static uint8_t pixel[4]={255,0,0,255};
 static SDL_Surface surface={SDL_PIXELFORMAT_RGBA32,1,1,4,pixel};
@@ -75,7 +83,9 @@ static void log_error(const char *tag,const char *fmt,...)
 static SDL_IOStream *SDL_IOFromConstMem(const void *data,size_t size)
 {assert(opens<2);SDL_IOStream *io=&streams[opens++];io->data=data;io->size=size;io->open=true;return io;}
 static SDL_Surface *IMG_Load_IO(SDL_IOStream *io,bool closeio)
-{assert(closeio && io->open);io->open=false;++closes;++auto_calls;return auto_success?&surface:NULL;}
+{assert(closeio && io->open);
+ if(expected_auto)assert(!memcmp(expected_auto,io->data,io->size));
+ io->open=false;++closes;++auto_calls;return auto_success?&surface:NULL;}
 static SDL_Surface *IMG_LoadTyped_IO(SDL_IOStream *io,bool closeio,const char *type)
 {
  assert(closeio && io->open && !strcmp(type,"TGA"));io->open=false;++closes;++typed_calls;
@@ -100,6 +110,33 @@ static void reset(void)
 """
 
 CONTROLS = {
+    "avif": r"""
+int main(void)
+{
+ uint8_t file[36]={0,0,0,16,'f','t','y','p','a','v','i','f',0,0,0,0,
+                   0,0,0,8,'f','r','e','e',0,0,0,0,'m','e','t','a',0,0,0,0};
+ uint8_t saved[sizeof file];memcpy(saved,file,sizeof file);
+ for(size_t n=0;n<sizeof file;++n)assert(img_avif_eof_meta(file,n)==0);
+ assert(img_avif_eof_meta(file,sizeof file)==24);
+ uint8_t expected[sizeof file];memcpy(expected,file,sizeof file);expected[27]=12;
+ reset();auto_success=true;expected_auto=expected;
+ uint8_t *p=jce_image_load_rgba8_from_memory(file,sizeof file,NULL,NULL);
+ assert(p && allocations==2 && frees==1 && !memcmp(saved,file,sizeof file));
+ jce_image_free_rgba8(p);assert(frees==2);expected_auto=NULL;
+ const size_t oversized=16u*1024u*1024u+1u;
+ uint8_t *large=calloc(1,oversized);assert(large);memcpy(large,file,sizeof file);
+ reset();assert(!jce_image_load_rgba8_from_memory(large,oversized,NULL,NULL));
+ assert(!allocations && !opens && errors==1);free(large);
+ file[27]=12;assert(!img_avif_eof_meta(file,sizeof file)); /* explicit length */
+ file[27]=0;file[19]=20;assert(!img_avif_eof_meta(file,sizeof file)); /* nested */
+ file[19]=21;assert(!img_avif_eof_meta(file,sizeof file)); /* overrun */
+ file[19]=1;file[24]=1;assert(!img_avif_eof_meta(file,sizeof file)); /* wide overflow */
+ file[19]=0;file[24]=0;assert(!img_avif_eof_meta(file,sizeof file)); /* free to EOF */
+ file[19]=8;memcpy(file+8,"mif1avif",8);assert(!img_avif_eof_meta(file,sizeof file)); /* minor */
+ memcpy(file+8,"avif",4);file[3]=15;assert(!img_avif_eof_meta(file,sizeof file));
+ puts("AVIF bounded metadata controls PASS");return 0;
+}
+""",
     "small": r"""
 int main(void)
 {
@@ -160,6 +197,9 @@ int main(void)
 
 
 class ImageTgaAdmissionTests(unittest.TestCase):
+    def test_avif_eof_metadata_is_bounded_and_read_only(self):
+        RUN.execute(self, probe("avif"))
+
     def test_actual_owner_small_formats_and_alpha_admission(self):
         RUN.execute(self, probe("small"))
         RUN.execute(self, probe("alpha"))

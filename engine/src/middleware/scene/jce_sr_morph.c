@@ -24,6 +24,7 @@
  */
 
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
 #include <jce/renderer/jce_model.h>   /* morph-weight anim tracks */
 #include "middleware/animation/jce_morph_gpu.h"   /* GPU blendshape deform */
 
@@ -382,7 +383,7 @@ void jce_scene_renderer_submit_model_wireframe(
     JceSceneRenderer *sr, JceScene *scene, uint64_t entity,
     const JceModel *model, uint16_t view_id, const jce_mat4 *world)
 {
-    if (!sr || !scene || !model)
+    if (!sr || !scene || !model || jce_scene_mesh_renderer_shadow_only(scene, entity))
         return;
     SrAnimInstance *ai = sr->anim_storage_scene == scene
         ? sr_find_anim_instance(sr, entity) : NULL;

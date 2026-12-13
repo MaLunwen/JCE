@@ -16,41 +16,16 @@ Thumbs.db
 /out/
 /examples/*/build/
 /examples/*/native/build/
-# Owner-local frozen design/reference archives; publication deferred.
-/examples/caged_kingdom/way/
-/examples/caged_kingdom/build/
-/examples/caged_kingdom/native/build/
+# Retired catalogs and local-only authoring trees.
+/examples/benchmark/
+/examples/caged_kingdom/
+/examples/local/
+/examples/minesweeper/
+/examples/snake_seven/
+/examples/td_lab/
 /scripting/*/build/
 /scripts/android/app/build/
 /scripts/android/build/
-/examples/caged_kingdom/dist/
-/examples/caged_kingdom/_retired_ck_app/
-examples/caged_kingdom/resources/assets/**
-!examples/caged_kingdom/resources/assets/black_hole/
-!examples/caged_kingdom/resources/assets/black_hole/**
-!examples/caged_kingdom/resources/assets/scenes/
-!examples/caged_kingdom/resources/assets/scenes/black_hole_lab.scene.json
-!examples/caged_kingdom/resources/assets/scenes/lightning_lab.scene.json
-!examples/caged_kingdom/resources/assets/scripts/
-!examples/caged_kingdom/resources/assets/scripts/black_hole_lab.lua
-!examples/caged_kingdom/resources/assets/scripts/lightning_lab.lua
-!examples/caged_kingdom/resources/assets/scripts/black_hole_lab.lua.deps.json
-!examples/caged_kingdom/resources/assets/textures/
-!examples/caged_kingdom/resources/assets/textures/black_hole/
-!examples/caged_kingdom/resources/assets/textures/black_hole/**
-!examples/caged_kingdom/resources/assets/models/
-!examples/caged_kingdom/resources/assets/models/morph_probe.glb
-!examples/caged_kingdom/resources/assets/scenes/morph_probe_on.scene.json
-!examples/caged_kingdom/resources/assets/scenes/morph_probe_off.scene.json
-!examples/caged_kingdom/resources/assets/textures/cookie_probe.png
-!examples/caged_kingdom/resources/assets/textures/cookie_probe_b.png
-!examples/caged_kingdom/resources/assets/scenes/cookie_probe_on.scene.json
-!examples/caged_kingdom/resources/assets/scenes/cookie_probe_off.scene.json
-!examples/caged_kingdom/resources/assets/scenes/cookie_two_probe.scene.json
-!examples/caged_kingdom/resources/assets/models/batch_probe.glb
-!examples/caged_kingdom/resources/assets/models/batch_probe.batch.json
-!examples/caged_kingdom/resources/assets/scenes/batch_probe.scene.json
-!examples/caged_kingdom/resources/assets/scenes/ssgi_probe.scene.json
 engine/resources/assets/shaders/
 editor/resources/assets/fonts/
 !editor/resources/assets/i18n/
@@ -63,11 +38,11 @@ bak/
 TODO/
 halloween-test/
 sync_*.py
+!/tools/lint/sync_release_mirrors.py
 !AGENTS.md
 !CLAUDE.md
 /.docs/
 /private/
-/examples/caged_kingdom/resources/assets/black_hole/*.flac
 tools/audit/__pycache__/
 scripts/android/app/src/main/jniLibs/
 scripts/android/app/src/main/assets/
@@ -108,7 +83,6 @@ diag/
 /scripts/android/app/src/main/java/org/app/
 /engine/src/renderer/internal/stb_image.h
 /examples/*/way/paste*.txt
-/examples/caged_kingdom/way/1/NubisEvolved.png
 /tools/build/android/local.properties
 /tools/build/android/app/build/
 /tools/build/android/build/
@@ -135,7 +109,14 @@ diag/
 !tests/consumers/elemental_serenity/resources/assets/particles/
 !tests/consumers/elemental_serenity/resources/assets/particles/**
 
-# Retained local outputs from the relocated Snake regression project.
-/examples/snake_seven/csharp/bin/
-/examples/snake_seven/csharp/obj/
-/examples/snake_seven/shots/
+!/tests/consumers/ember_beacon/.jce/
+/tests/consumers/ember_beacon/.jce/*
+!/tests/consumers/ember_beacon/.jce/input_actions.json
+!/tests/consumers/cinderwatch/.jce/
+/tests/consumers/cinderwatch/.jce/*
+!/tests/consumers/cinderwatch/.jce/project-settings.json
+
+# Local test documents and backup copies left by the Web Conan migration.
+/game_document_pid[0-9]*/
+/tools/build/*.pre_web_conan_fix.bak
+/tools/tests/*.pre_web_conan_fix.bak

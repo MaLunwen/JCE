@@ -220,6 +220,8 @@ JCE_API void      jce_audio_set_volume(JceAudio *audio, JceVoice voice, float vo
 /* Per-voice low-pass cutoff in Hz for occlusion muffling (22050 = bypass). */
 JCE_API void      jce_audio_set_lowpass(JceAudio *audio, JceVoice voice, float cutoff_hz);
 JCE_API void      jce_audio_set_pitch(JceAudio *audio, JceVoice voice, float pitch);
+/* 2D stereo pan uses -1 for left, 0 for center, and 1 for right. Nonfinite values center the voice. */
+JCE_API void      jce_audio_set_pan(JceAudio *audio, JceVoice voice, float pan);
 JCE_API void      jce_audio_set_looping(JceAudio *audio, JceVoice voice, bool loop);
 JCE_API bool      jce_audio_is_playing(const JceAudio *audio, JceVoice voice);
 /* Nonblocking caller-driven stream pause acknowledgement. Controls and queries
@@ -511,9 +513,8 @@ typedef enum {
     JCE_AUDIO_ATTEN_EXPONENTIAL = 3
 } JceAudioAttenuation;
 
-/* Enable / disable spatialisation on a voice.  Voices default to
- * non-spatial (UI sounds, music) — call this immediately after
- * jce_audio_play() to make a voice positional. */
+/* Enable / disable spatialisation on a voice. Clips and pull streams default
+ * to non-spatial (UI sounds, music). Enable it to make a voice positional. */
 /* Continuous 2D<->3D blend, Unity's AudioSource.spatialBlend.
  *
  * jce_audio_voice_set_3d below is a BOOLEAN, and for a long time it was the
@@ -526,8 +527,7 @@ typedef enum {
  * the attenuation can only pull the voice a quarter of the way toward silence.
  * That is the audible axis and it is now continuous.  PANNING IS NOT BLENDED
  * -- once spatialisation is on, miniaudio pans from the 3D direction, and
- * blending that needs a manual pan this engine does not drive.  Unity blends
- * both; saying so here rather than letting the difference be discovered.
+ * this blend does not set a separate 2D pan on the voice.
  *
  * blend <= 0 turns spatialisation off entirely, which is what 0 already did. */
 JCE_API void jce_audio_voice_set_spatial_blend(JceAudio *audio, JceVoice voice,

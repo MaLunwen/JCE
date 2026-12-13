@@ -577,14 +577,15 @@ class BenchmarkSamplesTest(unittest.TestCase):
         self.assertIn("--host", result.stdout)
 
     def test_default_editor_path_uses_build_matrix_for_native_architecture(self):
+        root = Path(__file__).resolve().parents[2]
         with mock.patch("tools.perf_bench.HOST", "darwin"), \
                 mock.patch("tools.perf_bench.host_arch", return_value="aarch64"):
-            self.assertEqual(default_editor_exe().parts[-4:],
-                             ("desktop", "macos-arm64", "release", "jce_editor"))
+            self.assertEqual(default_editor_exe(),
+                             root / "build/desktop/macos-arm64/obj/preset/release/release/jce_editor")
         with mock.patch("tools.perf_bench.HOST", "windows"), \
                 mock.patch("tools.perf_bench.host_arch", return_value="i686"):
-            self.assertEqual(default_editor_exe().parts[-4:],
-                             ("desktop", "windows-x86", "release", "jce_editor.exe"))
+            self.assertEqual(default_editor_exe(),
+                             root / "build/desktop/windows-x86/obj/preset/release/release/jce_editor.exe")
 
     def test_posix_lock_probe_does_not_call_windows_tasklist(self):
         with mock.patch.dict(sys.modules, {"psutil": None}), \

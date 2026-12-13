@@ -10,6 +10,8 @@ set(JCE_VERSION "@PROJECT_VERSION@")
 # Producer shader policy travels with this SDK; consumers must not reuse a
 # previous SDK's stock selection in the same configure process.
 set(JCE_SHADER_COMPATIBILITY "@JCE_SHADER_COMPATIBILITY@")
+set(JCE_SDK_WEBGPU_BROWSER "@JCE_WEBGPU_BROWSER@")
+set(JCE_SDK_SHADER_PROFILES "@JCE_SHADER_PROFILES@")
 
 set(_jce_include_dir "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@")
 set(_jce_lib_dir     "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@")
@@ -219,6 +221,13 @@ elseif(APPLE)
 				"$<$<CONFIG:Debug>:-Wl,-force_load,${_jce_core_debug}>")
 	endif()
 elseif(UNIX)
+    # Linux/Android engine archives are built with per-function/data sections.
+    # Keep force-loading registration objects, then drop unreachable sections
+    # at the final executable link as the in-tree release build already does.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+        set_property(TARGET JCE::JCE APPEND PROPERTY INTERFACE_LINK_OPTIONS
+            "$<$<AND:$<IN_LIST:$<CONFIG>,Release$<SEMICOLON>MinSizeRel>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>>:LINKER:--gc-sections>")
+    endif()
 	if(EXISTS "${_jce_core_release}")
 		set_property(TARGET JCE::JCE APPEND PROPERTY
 			INTERFACE_LINK_OPTIONS
@@ -301,17 +310,19 @@ elseif(EMSCRIPTEN)
 			-sMIN_WEBGL_VERSION=2 -sFULL_ES3=1 -sSTACK_SIZE=1048576
 			-sMALLOC=emmalloc -lwebsocket.js
 			"$<$<CONFIG:Debug>:-sASSERTIONS=1>")
+	if(JCE_SDK_WEBGPU_BROWSER)
+		set_property(TARGET JCE::JCE APPEND PROPERTY INTERFACE_LINK_OPTIONS
+			--use-port=emdawnwebgpu -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=131072)
+	endif()
 	# -lwebsocket.js: jce_net_web.c (engine networking) uses the
 	# emscripten_websocket_* JS API; the JS library must be linked into
 	# every consumer or wasm-ld reports undefined symbols.
 elseif(APPLE)
+	# The producer selected UIKit/OpenGLES or Cocoa/OpenGL for this SDK.
 	set_property(TARGET JCE::JCE APPEND PROPERTY
-		INTERFACE_LINK_LIBRARIES
-			"-framework Cocoa" "-framework Metal" "-framework QuartzCore"
-			"-framework CoreText" "-framework CoreFoundation"
-			"-framework IOKit" "-framework CoreVideo" "-framework CoreAudio"
-			"-framework AudioToolbox" "-framework Carbon" "-framework ForceFeedback"
-			"-framework GameController" "-framework CoreHaptics")
+		INTERFACE_LINK_LIBRARIES "@JCE_APPLE_FRAMEWORKS@")
+	set_property(TARGET JCE::JCE APPEND PROPERTY
+		INTERFACE_LINK_OPTIONS "LINKER:-rpath,@JCE_APPLE_FRAMEWORK_DIR@")
 elseif(UNIX)
 	find_package(Threads REQUIRED)
 	set_property(TARGET JCE::JCE APPEND PROPERTY

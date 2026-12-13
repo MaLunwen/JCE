@@ -12,6 +12,7 @@
 #include <jce/os/core/jce_json.h>
 #include <jce/os/core/jce_log.h>
 #include <jce/os/core/jce_str.h>
+#include <jce/os/core/jce_path.h>
 
 #include "jce_app_path.h"
 
@@ -312,6 +313,29 @@ fail:
 }
 
 /* ── save ───────────────────────────────────────────────────────────── */
+
+JceProjectIdentityStatus JCE_CALL jce_project_read_identity(
+    const JceProject *project, char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY || !project ||
+        !project->manifest_path) return JCE_PROJECT_IDENTITY_INVALID;
+    /* Never rebind a selected source object through a later process CWD.
+     * Existing relative project-load paths remain a legacy metadata gap. */
+    char path[4096];
+    if (!jce_path_normalize_host_absolute(path, sizeof path,
+                                           project->manifest_path))
+        return JCE_PROJECT_IDENTITY_INVALID;
+    uint64_t read = 0, total = 0;
+    char *json = jce_fs_host_read_capped(path,
+        JCE_PROJECT_IDENTITY_JSON_MAX_BYTES, &read, &total);
+    JceProjectIdentityStatus status = JCE_PROJECT_IDENTITY_INVALID;
+    if (json && read == total && read > 0 &&
+        total <= JCE_PROJECT_IDENTITY_JSON_MAX_BYTES)
+        status = jce_project_identity_parse_json(json, (size_t)read, out, capacity);
+    jce_fs_buffer_free(json);
+    return status;
+}
 
 static int project_key_compare(const void *a, const void *b)
 {
@@ -1117,6 +1141,7 @@ bool JCE_CALL jce_project_eject_main_c(const char *project_dir,
 		"    d.update        = app_update;\n"
 		"    d.draw          = app_draw;\n"
 		"    d.exit          = app_exit;\n"
+		"    d.prepare_exit  = app_prepare_exit;\n"
 		"    d.window_width  = 1280;\n"
 		"    d.window_height = 720;\n"
 		"    return d;\n"

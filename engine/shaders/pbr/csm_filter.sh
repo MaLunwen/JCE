@@ -13,6 +13,7 @@
  */
 #ifndef JCE_CSM_FILTER_SH
 #define JCE_CSM_FILTER_SH
+#include "shadow_sampler.sh"
 
 float csm_inverse_map_size(float supplied)
 {
@@ -32,7 +33,7 @@ float csm_inverse_map_size(float supplied)
  * increasing the fetch count, or hiding low resolution behind a wider blur.
  * Atlas addressing, hard tier, bias and min-combination remain caller policy.
  */
-float csm_dynamic_pcf(sampler2D shadow_map, vec2 atlas_uv, float receiver_z,
+float csm_dynamic_pcf(JCE_SHADOW_SAMPLER_TYPE shadow_map, vec2 atlas_uv, float receiver_z,
                       float depth_bias, vec2 texel, vec2 lo, vec2 hi)
 {
     vec2 position = atlas_uv / texel;
@@ -62,7 +63,7 @@ float csm_dynamic_pcf(sampler2D shadow_map, vec2 atlas_uv, float receiver_z,
     return sum;
 }
 
-float csm_pcf_filter(sampler2D shadow_map, vec2 csm_uv, float csm_z,
+float csm_pcf_filter(JCE_SHADOW_SAMPLER_TYPE shadow_map, vec2 csm_uv, float csm_z,
                      float depth_bias, vec2 texel, float filter_radius)
 {
     vec2 scale = texel * filter_radius;

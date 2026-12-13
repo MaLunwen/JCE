@@ -91,8 +91,8 @@ _jce_editor_trace_extract(_probe_host_wire "${_probe_host}"
     "    /* Draw editor panels.  ed_layout spans")
 _jce_editor_trace_write("${_editor_trace_dir}/probe_host.inc.h" "${_probe_host_wire}")
 _jce_editor_trace_replace_once(_probe_host_missing "${_probe_host_wire}"
-    "jce_editor_scene_render_maintenance(w > 0 && h > 0 &&\n        (!io.AppFocusLost || jce_editor_viewport_capture_requested(false)));"
-    "(void)w; (void)h; (void)io; /* ordinary omitted render-admitted pump */")
+    "jce_editor_scene_render_maintenance(w > 0 && h > 0);"
+    "(void)w; (void)h; /* ordinary omitted render-admitted pump */")
 _jce_editor_trace_write("${_editor_trace_dir}/probe_host_missing.inc.h" "${_probe_host_missing}")
 file(READ "${_editor_trace_scene}/jce_editor_probe_maintenance.h" _probe_helper)
 _jce_editor_trace_replace_once(_probe_missing_busy "${_probe_helper}"

@@ -513,6 +513,9 @@ bool     jce_state_history_register_provider(
 void     jce_state_history_unregister_provider(void *user);
 uint64_t jce_state_history_commit_external(void *user);
 void     jce_state_history_clear(void);
+/* Existing history-session identity: changes on scene admission/clear,
+ * stays stable across Play snapshot restore and ordinary Undo/Redo. */
+uint64_t jce_state_history_identity_epoch(void);
 
 void  jce_state_undo(void);
 void  jce_state_redo(void);

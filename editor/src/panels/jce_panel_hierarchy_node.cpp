@@ -506,9 +506,9 @@ void draw_chunk_group_row(uint32_t chunk_id, int depth)
 
         if (clicked) chunk_eye_toggle(chunk_id, !shown);
         if (hovered)
-            ImGui::SetTooltip("%s", jce_editor_i18n_or(
-                shown ? "hierarchy.chunk.hide" : "hierarchy.chunk.show",
-                shown ? "Hide this chunk (filter)" : "Show this chunk (filter)"));
+            ImGui::SetTooltip("%s", shown
+                ? jce_editor_i18n_text("hierarchy.chunk.hide", "Hide this chunk in the filter")
+                : jce_editor_i18n_text("hierarchy.chunk.show", "Show this chunk in the filter"));
         ImGui::PopStyleColor(3);
         ImGui::PopID();
     }

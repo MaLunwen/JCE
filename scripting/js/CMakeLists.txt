@@ -63,11 +63,21 @@ jce_target_warnings(jce_script_vm_js STRICT)
 # is empty -- measured: reading it produced nothing and the SDK shipped
 # jce_script_vm_js.lib without the quickjs it links.  The package's own
 # LIB_DIRS variables are what the generated data file publishes, so look there.
+# The Conan target can change package IDs within one build tree. A cached
+# find_library result would silently install the previous VM into the SDK.
+set(_jce_qjs_dirs ${quickjs-ng_LIB_DIRS_RELEASE} ${quickjs-ng_LIB_DIRS_DEBUG}
+	${quickjs-ng_LIB_DIRS})
+foreach(_jce_qjs_package IN LISTS quickjs-ng_PACKAGE_FOLDER_RELEASE quickjs-ng_PACKAGE_FOLDER_DEBUG)
+	if(_jce_qjs_package)
+		list(APPEND _jce_qjs_dirs "${_jce_qjs_package}/lib")
+	endif()
+endforeach()
+if(_jce_qjs_dirs)
+	unset(JCE_QUICKJS_LIBRARY CACHE)
+endif()
 find_library(JCE_QUICKJS_LIBRARY
 	NAMES qjs libqjs
-	HINTS ${quickjs-ng_LIB_DIRS_RELEASE} ${quickjs-ng_LIB_DIRS_DEBUG}
-	      ${quickjs-ng_LIB_DIRS} "${quickjs-ng_PACKAGE_FOLDER_RELEASE}/lib"
-	      "${quickjs-ng_PACKAGE_FOLDER_DEBUG}/lib"
+	HINTS ${_jce_qjs_dirs}
 	NO_DEFAULT_PATH)
 mark_as_advanced(JCE_QUICKJS_LIBRARY)
 

@@ -1,5 +1,65 @@
 # engine/src/application — Application / Bootstrap (L6)
 
+## Renderer choice at startup
+
+Resolve the launch override before creating the window. Host Auto clears the
+host override and keeps the file policy. A file Auto request may start from
+a remembered graphics backend and still needs a GL-capable fallback window.
+Only an unforced file Auto launch may update the remembered answer after
+successful device admission. Temporary environment and browser URL choices,
+including Auto, preserve both INI keys.
+
+## Engine F3 performance overlay
+
+Keep the API name short on the FPS row. Use the smaller second row for
+the observed native GL or Vulkan version or Direct3D feature level.
+
+`jce_engine.c` owns the F3 event, visibility and draw lifetime through its one
+`EnginePerfOverlay`. The private `jce_engine_perf_overlay.h` owns diagnostic
+text, graph and geometry; OS/core's existing `jce_machine_hud_stats.h` and
+`jce_sysinfo.c` retain sensor ownership. Editor and runtime use this same owner.
+One C99 scale policy sizes the 352-by-236 design from the actual viewport's
+short edge divided by 1200. Its relative footprint is stable across resolutions
+of the same aspect ratio; there is no absolute size cap or font-size floor.
+Native drawing uses drawable extent; the Web adapter uses measured CSS extent
+and applies devicePixelRatio only to its backing store. Do not add a second
+DPI multiplier. Keep the worker/fullscreen native fallback. Very small viewports
+retain proportional fitting; full-content text readability is not guaranteed.
+The optional public Rml document HUD remains a separate consumer component;
+it does not own the engine F3 toggle or this panel's scale.
+`tests/application/perf_overlay_controls.cmake` registers actual-owner draw
+controls and both oversized and fixed-cap policy negatives. The thin focused
+project in `tests/application/perf_overlay` reuses those same registrations.
+CPU submission geometry and browser adapter controls do not certify physical
+GPU pixels, font raster quality or application acceptance.
+
+Stock SDL/JNI hosts require the application-provided fixed-signature
+`jce_app_register_desc_v1`, emitted by JCE_MAIN. The macro registers a local
+descriptor through the existing exported sized setter using producer sizeof;
+no descriptor is returned by value across SDK/application objects. Legacy
+hand-written factories and macro objects must be rebuilt/migrated. New macros
+emit no old factory symbol and hosts use no weak/platform fallback, so unmatched
+entry objects fail to link. The deprecated factory declaration remains lockstep
+only. Factory and macro TUs within an application must share descriptor headers.
+The true sized-setter ABI and its short-prefix/default behavior are unchanged.
+
+The Engine's private JSON parser lease is acquired after its cleanup owner
+and service-session latches exist, before config/trace consumers. Editor reuses
+that same Engine retention. Failed acquisition follows the ordinary fail label;
+refused/deferred cleanup keeps the owner. Async cancellation/join, app.exit,
+subsystem/renderer/shared-pool cleanup and final trace export precede release.
+Release occurs before log/SDL teardown and does not retire external SDK hosts.
+The existing async-retirement fixture checks real headless Engine init failure,
+constructor reentry/refusal and trace export with omitted/early lease controls.
+Headless CPU lifetime evidence does not certify graphical Editor pixels.
+
+
+Application forwards SDL drop events to Platform's synchronous
+`jce_window_dispatch_sdl_drop` before returning to the host. The adapter
+keeps drop strings alive through nested callbacks. A native consumer can
+retain the UTF-8 bytes by copying them during `JceAppDesc.on_event`.
+
+
 The Engine owns the renderer tail around the public end-frame call. The
 private trace-scope helper records that measured interval and the wrapper
 return. The existing Engine device-admission gate follows independently.
@@ -65,6 +125,11 @@ The schema reports the real final log flush/close API outcome, not durable IO,
 and does not certify process exit, unowned resources or GPU fence/Present work.
 
 > Engine boot, subsystem ownership, main entry. Top of the engine; below consumers.
+
+App descriptor and optional peer callback registration are kept in
+`jce_engine_app_registration.inc.h`. The optional lock name scopes an application
+independently of its display title. Ordinary application callers keep the default
+title-derived mutex or lock file.
 
 ## Identity
 
@@ -425,7 +490,7 @@ actual drawable size, physical LOW-device readiness or smooth resizing.
 | (internal) `jce_frame_kpi_writer.h` | `jce_frame_kpi_writer.c` | Bounded copied-record queue, physical stream IO and actual async completion/close lifetime; borrows the existing executor. |
 | (internal) `jce_engine_kpi_capture.h` | `jce_engine_kpi_capture.c` | Per-engine optional capture orchestration, ordinals, stats, encoding budget and terminal-result qualification. |
 | (internal) `jce_engine_window_policy.h` | (header-only) | Application defaults before user INI; effective windowed maximization without mutating saved restore geometry. |
-| `jce_args.h` | `jce_args.c` | argv snapshot + `--dev <assets-dir>` parser (also `JCE_DEV_ASSETS` env). Stashed first thing in `jce_engine_create`; consumers query via `jce_args_get_dev_assets`. |
+| `jce_args.h` | `jce_args.c` | argv snapshot + `--dev <assets-dir>` parser (also `JCE_DEV_ASSETS` env). Stashed first thing in `jce_engine_create`; consumers query via `jce_args_get_dev_assets`. A GUI factory can arm a one-shot `jce_args_on_open_file` callback for complete UTF-8 positional paths before runtime snapshot caps. |
 | `jce_camera_controller.h` | `jce_camera_controller.c` | First/third-person camera input handler (utility for consumers) |
 | `jce_screenshot.h` | `jce_screenshot.c` | PNG file capture via the renderer callback and serial SDL_image writer; memory capture remains reserved |
 | `jce_runtime.h` | `jce_runtime.c` | Shared standalone/editor runtime state. Pointer and touch samples are frame-transient; hosts set the full input first, then replace touch state through `jce_runtime_set_touch_input()`. Touches are finite, stable-order, capped at five, and released automatically when not resubmitted on the next frame. |
@@ -1042,8 +1107,10 @@ new C ABI; the existing public runtimeStats layout is unchanged. The host owns
 one lifecycle listener and borrowed runtime, applies temporary pause/background
 FPS through the existing engine deadline, and pairs audio pause/resume once.
 `run_in_background` is now consumed from the actual runtime boot manifest.
-False prevents unfocused simulation, true permits it; native OS pause/minimized
-retains the existing engine paused-render behavior. Resume deliberately discards
+For focusable windows, false blocks unfocused simulation and true permits it.
+A window created without focus eligibility can run while visibly presented.
+A hidden non-activating window requires background permission. Native OS
+pause and manual pause still take priority. Resume deliberately discards
 one observed inactive interval, never moving the benchmark timer origin or
 manufacturing a render row. Headless hosts register no focus listener. Repeated
 focus, nested lifecycle callbacks, listener allocation failure and close before
@@ -1341,3 +1408,121 @@ physics query checks the live pool/world; character handles remain borrowed
 current-call identities. Keep this accessor with the existing character owner
 rather than growing the frozen large jce_runtime.c. Player-centered debug range
 uses the existing smoothed player-position accessor, with camera fallback.
+
+## Explicit identity selection and immutable Runtime copy
+
+The Project identity reader consumes only its explicit fully qualified host
+manifest with a 1 MiB capped read. Relative retained load/new paths fail closed
+for identity; do not reinterpret them against a later CWD or change general
+legacy project loading here. The public saver preserves unknown project nodes.
+Stock App selects only packaged runtime_boot identity before the identity-aware
+constructor; source project/CWD never selects its storage identity. Missing or
+invalid metadata leaves ordinary runtime running with unavailable status.
+Editor preview selection belongs to its host consumer and uses the opened
+File/exact mounted Catalog instead of an unrelated authoring project.
+
+Runtime's private tail owns copied status/ID, initialized before VM installation
+and on_start; legacy constructors supply ABSENT. There is no host ID cache,
+late setter, new unsized descriptor field or store/VM API. Runtime teardown ends
+that copy, while scene-state retirement/recreation leaves it unchanged. The
+complete constructor fixture forwards its real VM dependency while observing
+identity before callbacks; actual Lua presentation/step/teardown still runs.
+These CPU controls do not certify packaged App or graphical Editor behavior.
+
+## Bounded host-owned text store
+
+Stock integration lives in the SDK implementation include
+`jce_default_store_host.inc.h`, consumed once by `jce_default_main.inc.h` to keep
+the existing large body below its hard file cap. It uses one admitted packaged
+identity for Store open and Runtime construction and preserves independent
+optional stats. Store open is gated by the actual admitted Engine descriptor's
+`jce_engine_has_app_prepare_exit` capability; historical void-only custom hosts
+stay session-only. Non-OK open may retain a cleanup-only owner, never a Runtime
+capability. No identity/path fallback or generated identity is introduced.
+
+Stock prepare_exit detaches renderer borrows, retires streamed entities while
+Runtime still exists, then destroys Runtime so final on_destroy saves can be
+submitted before unbind. Only afterward does finite Store DRAIN run. False
+retains the owner for the existing Engine cleanup retry; no accepted request is
+released/cancelled to manufacture completion. Legacy exit is idempotent after
+this barrier and remains the no-Store fallback. New/reset template, Eject and
+stock-runtime descriptors explicitly opt in. These source wires do not prove
+that the final once-only SDL callback can retry to completion or that an old
+installed SDK/application has acquired the new capability.
+
+`jce_host_store.c` composes the admitted exact nonzero32 lowercase hexadecimal
+Project identity, Platform's official fixed JCE/ProjectStore application-data
+root and independent process lease with the compact Core text service. It
+creates only the derived ID directory before acquiring writer.lock; only the
+acquire result ACQUIRED authorizes Core open. No CWD, executable/project name,
+automatic identity, global owner registry or legacy stats replacement exists.
+The copied identity remains immutable, including a retained cleanup-only owner.
+
+The store owns an existing JceAsyncExecutor configured and verified THREADED
+with exactly one worker, independent of the Engine default executor. Core
+open/read/write/shutdown execute only on that worker. Platform startup path,
+directory and lease IO belongs to explicit open; regular admission/poll never
+performs filesystem IO or waits for a task. One bounded batch selects queued
+rows in token order, serializing reads and writes. No async completion/cleanup
+callback borrows Runtime, VM, scene or caller string storage. Further bounded
+batches are dispatched from owner admission/poll or explicit drain.
+
+Single-threaded Emscripten uses IndexedDB transactions on the browser event
+loop. It namespaces records by the admitted project identity and validates
+the same key and UTF-8 byte rules. There is one active transaction per owner.
+Create uses IndexedDB add and replace uses put. A write result becomes
+observable only on transaction completion or abort. Drain and abort never
+block the event loop. While an entered transaction is pending, close retains
+ownership for retry on a later turn. Browser storage access depends on the
+browser and origin or local-file policy.
+
+Public tokens monotonically advance without wrapping/reuse within an owner.
+Queued cancellation prevents Core admission; cancellation after Core starts
+cannot undo IO and retains its real Core result. Admission OK is queued, never
+committed. Completed results, including terminal unpumped reads, remain owned
+until explicit release or close. Poll exposes an immutable borrowed read view;
+the caller copies it and never frees it. Release invalidates the token at once
+but retains a running row until worker retirement. Private Runtime bind/unbind
+requires the same VALID identity and retains the store through script teardown.
+
+Defaults are8 request slots and4MiB retained-byte reservations, bounded by64
+slots and64MiB. A read reserves the Core1MiB text cap plus sentinel; a write
+reserves its copied bytes plus sentinel. Executor/task/row metadata, temporary
+Core/FS staging and total process memory are separate. This primitive produces
+no JSON envelope and does not impose a transport envelope cap on escaped data.
+Exact key/UTF-8/read-failure/create/replace policy remains with Core; an async
+request outcome is distinct from that Core status.
+
+Only explicit lifecycle methods wait, with finite deadlines. A bound Runtime
+refuses close without changing admission. Closing drains accepted work or
+aborts work not yet in Core; native entered IO is not forcibly revoked. Timeout
+retains task/service/lease and owner for retry. Core, worker/executor and all
+retained results retire before the last process-lease release. OPEN/UNCERTAIN
+native release keeps a cleanup-only owner; it never fabricates cleanup success.
+Failed open also publishes cleanup ownership when immediate retirement cannot
+be confirmed. Engine default cancellation cannot retire this independent owner.
+
+Each entered write observes its actual Core result once on the worker, outside
+the Store mutex and before publishing COMPLETED. Trace-enabled execution emits
+the fixed CORE counter host_store.write.core_status in the existing async task
+context. Non-OK writes use one bounded WARN with the full request token, fixed
+create_new/replace mode and numeric JcePlatformTextStatus; no key, path, project
+identity or payload enters the diagnostic. Queued cancellation emits no Core
+result; late cancellation preserves the actual return. Poll/close retries do
+not repeat diagnostics. Async batch success, DRAIN completion and terminal ACK
+still certify execution/retirement only, never write success or power-loss
+durability. Trace availability/loss and logger compile/runtime filtering remain
+their existing authorities; this is no independent retained ledger.
+
+The focused complete-owner fixture passes13 typed-port cases for strict
+identity/capability, copied payloads, ordered queue, OOM/count/byte bounds,
+queued/late cancellation, released token generations, terminal unpumped results,
+constructor/close timeout, Runtime borrows and uncertain lease cleanup. Five
+ordinary source-wire variants compile and fail assertions. Its separate native
+fixture compiles the actual Core/Platform owners, uses a real threaded executor
+and verifies distinct processes/CWDs, competing writers and a running-abort
+timeout that retains the lease before truthful completion. Observed Core calls
+run on the worker, not the owner thread. These bounded Windows CPU controls do
+not certify arbitrary schedules, sanitizers, SDK or Runtime/VM/default-host/
+Editor integration, CK Session restore or measured critical-frame performance;
+this owner alone does not complete application persistence.

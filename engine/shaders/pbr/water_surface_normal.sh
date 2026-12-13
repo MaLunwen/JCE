@@ -74,7 +74,14 @@ WaterSurfaceNormal water_surface_normal(vec3 vertexNormal, vec3 worldPosition,
         slope *= fftRetention;
         N = vec3(-slope.x + rippleSlope.x, 1.0, -slope.y + rippleSlope.y);
     }
-    BRANCH if (detailedOcean && iceRatio < 1.0)
+    // Explicit physical-water detail is independent of the large-ocean mesh.
+    // Gerstner borrows scene time; FFT retains field phase in the same uniform.
+    // referenceAndBlend.xy is undisplaced world XZ, not the footprint UV.
+    bool explicitDetail = u_water_mode.x >= 0.0 && u_water_mode.x < 1.5 &&
+                          u_water_normal_detail.x > 0.0 &&
+                          u_water_normal_detail.y > 0.0 && u_water_normal_detail.z > 0.0 &&
+                          u_water_absorb.w < 0.5 && u_cameraPos.y >= u_water_params.y;
+    BRANCH if ((detailedOcean || explicitDetail) && iceRatio < 1.0)
     {
         BRANCH if (u_water_normal_detail.x > 0.0 && u_water_normal_detail.y > 0.0)
         {

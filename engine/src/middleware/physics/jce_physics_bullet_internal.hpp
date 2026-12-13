@@ -129,6 +129,9 @@ struct JceBulletCharFeel {
      * carry stop at the edge instead of persisting into the fall. */
     const btCollisionObject *ground_body;
     btVector3                platform_vel;
+    /* Owned force pending until Bullet clears forces at the next step.
+     * Replaced on repeated move(), withdrawn on jump/teleport. */
+    btVector3                idle_support_force;
 };
 
 struct JceBulletWorld {
@@ -251,6 +254,11 @@ void jce_bullet_con_register(JceBulletWorld *bw, uint32_t idx,
  * that influences a contact -- internal-edge smoothing, the authored material
  * combine -- runs inside it. */
 void jce_bullet_install_contact_hook(void);
+
+/* Withdraw pending rider support before a live body moves or is destroyed.
+ * Call only after resolving its generation-packed public handle. */
+void jce_bullet_character_invalidate_support(JceBulletWorld *bw,
+                                            const btCollisionObject *support);
 
 /* Pack the two JCE combine modes into the value carried on a body's
  * btCollisionObject::setUserIndex2.  ZERO means "no material was applied",

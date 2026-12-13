@@ -18,14 +18,19 @@
 #include <jce/renderer/jce_lighting_system.h>
 #include <jce/middleware/scene/jce_material_override.h>
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
 #include "jce_sr_tod_key.h"
 #include "jce_sr_portal.h"
 #include "jce_sr_sprites.h"
 #include "jce_sr_radix_sort.h"
 #include "jce_sr_prim_material_memo.h"
+#include "jce_sr_model_receive.h"
 #include "renderer/jce_render_encoder.h"
 #include "renderer/jce_model_deform_internal.h"
+#include "renderer/jce_model.h"
+#include "renderer/jce_render_queue_internal.h"
 #include "renderer/jce_pbr_cull_override.h"
+#include "renderer/jce_pbr_receive_override.h"
 
 #include <jce/os/core/jce_timer.h>      /* jce_time_perf_counter / _to_ms */
 #include <jce/os/core/jce_perf_phase.h> /* jce_perf_phase_add (sub-phase timing) */
@@ -59,172 +64,7 @@
 #  define SR_ZONE_END(var)          ((void)(var))
 #endif
 
-/* ── Per-entity LOD hysteresis state (large-world-opt P1 #6) ────────────────
- * Open-addressed (linear-probe) table keyed by entity id, replacing the former
- * fixed int8_t[1024] mask that aliased ~50× at 53k entities.  Stored value is
- * (level + 1); 0 == no record.  Grown on demand (load factor < 0.5); pruned to
- * the live touched set so a streaming world can't grow it without bound. */
-static uint32_t sr_lod_state_hash(uint32_t e) { return e * 2654435761u; }
-
-/* Return the stored value (level+1; 0 = no record) for `entity`, marking it
- * touched so the prune keeps it.  Never grows. */
-static uint8_t sr_lod_state_get(JceSceneRenderer *sr, uint32_t entity)
-{
-    if (!sr->lod_state || sr->lod_state_cap == 0 || entity == 0) return 0;
-    uint32_t mask = sr->lod_state_cap - 1;
-    uint32_t h = sr_lod_state_hash(entity) & mask;
-    for (uint32_t i = 0; i < sr->lod_state_cap; i++) {
-        SrLodStateEntry *en = &sr->lod_state[(h + i) & mask];
-        if (en->entity == 0) return 0;          /* empty slot ends the probe */
-        if (en->entity == entity) { en->touched = true; return en->value; }
-    }
-    return 0;
-}
-
-static bool sr_lod_state_grow(JceSceneRenderer *sr, uint32_t need)
-{
-    uint32_t new_cap = sr->lod_state_cap ? sr->lod_state_cap : 1024;
-    while (new_cap < need * 2u) new_cap *= 2u;   /* load factor < 0.5 */
-    SrLodStateEntry *ns =
-        (SrLodStateEntry *)JCE_CALLOC(new_cap, sizeof(SrLodStateEntry));
-    if (!ns) return false;
-    if (sr->lod_state) {
-        uint32_t nmask = new_cap - 1;
-        for (uint32_t i = 0; i < sr->lod_state_cap; i++) {
-            SrLodStateEntry *o = &sr->lod_state[i];
-            if (o->entity == 0) continue;
-            uint32_t h = sr_lod_state_hash(o->entity) & nmask;
-            while (ns[h].entity != 0) h = (h + 1) & nmask;
-            ns[h] = *o;
-        }
-        JCE_FREE(sr->lod_state);
-    }
-    sr->lod_state = ns;
-    sr->lod_state_cap = new_cap;
-    return true;
-}
-
-/* Insert/overwrite the stored value for `entity` (value = level+1). */
-static void sr_lod_state_set(JceSceneRenderer *sr, uint32_t entity, uint8_t value)
-{
-    if (entity == 0) return;
-    if (sr->lod_state_cap == 0 ||
-        (sr->lod_state_count + 1) * 2u >= sr->lod_state_cap) {
-        if (!sr_lod_state_grow(sr, sr->lod_state_count + 1)) return;
-    }
-    uint32_t mask = sr->lod_state_cap - 1;
-    uint32_t h = sr_lod_state_hash(entity) & mask;
-    while (sr->lod_state[h].entity != 0 && sr->lod_state[h].entity != entity)
-        h = (h + 1) & mask;
-    SrLodStateEntry *en = &sr->lod_state[h];
-    if (en->entity == 0) { en->entity = entity; sr->lod_state_count++; }
-    en->value   = value;
-    en->touched = true;
-}
-
-/* Drop entries not referenced since the last prune so the table tracks the
- * active streamed set.  Called once per render after the LOD compute pass. */
-void sr_lod_state_prune(JceSceneRenderer *sr)
-{
-    if (!sr->lod_state) return;
-    for (uint32_t i = 0; i < sr->lod_state_cap; i++) {
-        SrLodStateEntry *en = &sr->lod_state[i];
-        if (en->entity == 0) continue;
-        if (!en->touched) { *en = (SrLodStateEntry){0}; sr->lod_state_count--; }
-        else en->touched = false;   /* reset window for next frame */
-    }
-}
-
-/* ── Per-entity streaming-fade state (Direction B; dithered detail fade-in) ─
- * Parallel open-addressed table mirroring lod_state above (same hash, growth
- * load factor < 0.5, and live-set prune): records the renderer phase-clock time
- * (sr->fade_time) at which an entity was FIRST seen in the color pass so the
- * dithered cross-fade can ramp (now - first_seen) / JCE_SR_FADE_DURATION.
- * Entirely inert until the first draw records a first-seen time. */
-static bool sr_fade_state_grow(JceSceneRenderer *sr, uint32_t need)
-{
-    uint32_t new_cap = sr->fade_state_cap ? sr->fade_state_cap : 1024;
-    while (new_cap < need * 2u) new_cap *= 2u;   /* load factor < 0.5 */
-    SrFadeStateEntry *ns =
-        (SrFadeStateEntry *)JCE_CALLOC(new_cap, sizeof(SrFadeStateEntry));
-    if (!ns) return false;
-    if (sr->fade_state) {
-        uint32_t nmask = new_cap - 1;
-        for (uint32_t i = 0; i < sr->fade_state_cap; i++) {
-            SrFadeStateEntry *o = &sr->fade_state[i];
-            if (o->entity == 0) continue;
-            uint32_t h = sr_lod_state_hash(o->entity) & nmask;
-            while (ns[h].entity != 0) h = (h + 1) & nmask;
-            ns[h] = *o;
-        }
-        JCE_FREE(sr->fade_state);
-    }
-    sr->fade_state = ns;
-    sr->fade_state_cap = new_cap;
-    return true;
-}
-
-/* Return this entity's normalized fade-in factor in [0,1] (1 = fully present),
- * recording the first-seen time on first call.  Marks the entry touched so the
- * prune keeps it.  Returns 1.0 (no fade) when the phase clock is not advancing
- * (still editor preview, fade_time == 0): nothing is streaming, so a static
- * scene renders byte-identically. */
-float sr_fade_factor_for_entity(JceSceneRenderer *sr, uint32_t entity)
-{
-    if (entity == 0) return 1.0f;
-    /* Clock not advancing (still editor) => never fade.  fade_time only grows
-     * while dt_sec>0 (Play / streaming), so this is the static-scene fast exit. */
-    if (sr->fade_time <= 0.0f) return 1.0f;
-
-    if (sr->fade_state_cap == 0 ||
-        (sr->fade_state_count + 1) * 2u >= sr->fade_state_cap) {
-        if (!sr_fade_state_grow(sr, sr->fade_state_count + 1)) return 1.0f;
-    }
-    uint32_t mask = sr->fade_state_cap - 1;
-    uint32_t h = sr_lod_state_hash(entity) & mask;
-    while (sr->fade_state[h].entity != 0 && sr->fade_state[h].entity != entity)
-        h = (h + 1) & mask;
-    SrFadeStateEntry *en = &sr->fade_state[h];
-    if (en->entity == 0) {
-        /* First sighting this session: stamp the start of the fade. */
-        en->entity = entity;
-        en->first_seen = sr->fade_time;
-        sr->fade_state_count++;
-    }
-    en->touched = true;
-    float age = sr->fade_time - en->first_seen;
-    if (age <= 0.0f) return 0.0f;                 /* just appeared this frame */
-    if (age >= JCE_SR_FADE_DURATION) {
-        en->done = true;                          /* retire: prune-immune now */
-        return 1.0f;
-    }
-    return age / JCE_SR_FADE_DURATION;
-}
-
-/* Drop entries not referenced since the last prune so a despawned (then later
- * respawned) cell re-fades and the table tracks the active streamed set. */
-void sr_fade_state_prune(JceSceneRenderer *sr)
-{
-    if (!sr->fade_state) return;
-    for (uint32_t i = 0; i < sr->fade_state_cap; i++) {
-        SrFadeStateEntry *en = &sr->fade_state[i];
-        if (en->entity == 0) continue;
-        /* A finished entry is kept forever (until the table is reset with the
-         * scene). Its only remaining job is to prove this entity has already
-         * faded in, so re-appearing does not restart the fade — and it can do
-         * that job without anyone touching it every frame.
-         *
-         * That per-frame touch was the reason the LOD pass walked EVERY
-         * resident entity: not to compute anything, just to keep these rows
-         * alive. It cost 10.06 ms/frame at 200k entities in a streaming
-         * scene, and it silently disabled the dense-scene fast path next to
-         * it, whose precondition included fade_time <= 0. Entries still
-         * mid-fade prune as before. */
-        if (en->done) { en->touched = false; continue; }
-        if (!en->touched) { *en = (SrFadeStateEntry){0}; sr->fade_state_count--; }
-        else en->touched = false;   /* reset window for next frame */
-    }
-}
+#include "jce_sr_lod_state.inc.h"
 
 /* Compute and CACHE this entity's in-asset auto-LOD level for the frame
  * (large-world-opt P1 #6).  Runs ONCE in the ecull build loop, before both the
@@ -470,16 +310,6 @@ bool sr_try_submit_bindpose_shadow(JceSceneRenderer *sr, JceScene *scene,
     return sr_bindpose_shadow_add(sr, mc->model, &model);
 }
 
-const char *sr_mesh_renderer_model_path(JceScene *scene, JceEntity e)
-{
-    /* get-first (NULL when absent): the enabled check only runs for actual
-     * holders.  Semantically identical — enable state is independent. */
-    JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, e);
-    if (!mr || !mr->visible || !mr->mesh_path[0]) return NULL;
-    if (!jce_scene_component_enabled(scene, e, JCE_COMP_FLAG_MESH_RENDERER)) return NULL;
-    return sr_is_gltf_model_path(mr->mesh_path) ? mr->mesh_path : NULL;
-}
-
 /* Publish an explicitly textured model only when its authored maps are
  * resident. Request all maps together; neither color nor shadow may expose
  * an embedded fallback or a partial override during asynchronous loading. */
@@ -659,16 +489,15 @@ bool sr_try_submit_meshlet_shadow(JceSceneRenderer *sr, JceScene *scene,
 /* Build a PBR material override from an authored MeshRenderer so a glTF MODEL
  * (drawn via jce_model_draw, which otherwise uses the model's embedded
  * materials) honours the scene-assigned material/textures — standard "renderer
- * material slot overrides imported-mesh default" behaviour.  Returns true +
- * fills *out only when the MeshRenderer authored an albedo texture (directly or
- * via its material/mesh sidecar) that actually resolved; returns false to keep
- * the model's own materials (e.g. a self-textured glb whose MeshRenderer has no
- * authored albedo). */
+ * material slot overrides imported-mesh default" behaviour. An authored
+ * albedo must resolve before replacing the model's own material. A resolved
+ * custom program may also supply the surface without an albedo texture. */
 static bool sr_mr_override_material(JceSceneRenderer *sr, const JceMeshRenderer *mr,
-                                    JcePbrMaterial *out)
+                                    JceShaderHandle custom, JcePbrMaterial *out)
 {
     if (!mr || !mr->visible) return false;
-    if (!mr->albedo_tex[0] && !mr->material_path[0]) return false;  /* not authored */
+    const bool textureless_custom = jce_shader_valid(custom) && !mr->albedo_tex[0];
+    if (!mr->albedo_tex[0] && !mr->material_path[0] && !textureless_custom) return false;
 
     JcePbrMaterial pbr = jce_pbr_material_default();
     jce_mesh_renderer_to_pbr(mr, &pbr);
@@ -685,10 +514,9 @@ static bool sr_mr_override_material(JceSceneRenderer *sr, const JceMeshRenderer 
             mr->mesh_path[0]     ? mr->mesh_path     : NULL);
         if (jce_texture_valid(t)) pbr.albedo_map = t;
     }
-    /* Only override once the authored albedo actually resolved — otherwise keep
-     * the model's embedded material (avoids a white flash while the async
-     * texture load is still in flight). */
-    if (!jce_texture_valid(pbr.albedo_map)) return false;
+    /* Keep embedded materials while an authored albedo is still streaming. */
+    if (!jce_texture_valid(pbr.albedo_map) && !textureless_custom) return false;
+    pbr.custom_program = custom.idx;
 
     if (mr->mr_tex[0]) {
         JceTexture t = sr_resolve_texture(sr, mr->mr_tex);
@@ -728,7 +556,7 @@ enum {
 
 static bool sr_inst_batch_add(JceSceneRenderer *sr, JceModel *model,
                               const jce_mat4 *world, uint16_t lod,
-                              const float tint[4])
+                              const float tint[4], bool receive_off)
 {
     /* The tint fragment family has no clustered-lighting variant. Keep these
      * models on the existing one-instance PBR fallback, which preserves each
@@ -749,6 +577,7 @@ static bool sr_inst_batch_add(JceSceneRenderer *sr, JceModel *model,
     e->model = model;
     e->world = *world;
     e->lod   = lod;
+    e->receive_shadows_off = receive_off;
     if (tint) {
         e->tint[0] = tint[0]; e->tint[1] = tint[1];
         e->tint[2] = tint[2]; e->tint[3] = tint[3];
@@ -757,7 +586,8 @@ static bool sr_inst_batch_add(JceSceneRenderer *sr, JceModel *model,
     }
     sr->inst_batch_count++;
     jce_sr_batch_tracker_push(
-        &sr->inst_batch_tracker, (uintptr_t)model, (uint32_t)lod,
+        &sr->inst_batch_tracker, (uintptr_t)model,
+        jce_sr_model_receive_key(lod, receive_off),
         tint ? SR_BATCH_FLAG_TINTED : 0u);
     return true;
 }
@@ -771,7 +601,9 @@ static int sr_inst_cmp(const void *a, const void *b)
     const SrInstEntry *eb = (const SrInstEntry *)b;
     uintptr_t ma = (uintptr_t)ea->model, mb = (uintptr_t)eb->model;
     if (ma != mb) return (ma > mb) - (ma < mb);
-    return (ea->lod > eb->lod) - (ea->lod < eb->lod);
+    const uint32_t ka = jce_sr_model_receive_key(ea->lod, ea->receive_shadows_off);
+    const uint32_t kb = jce_sr_model_receive_key(eb->lod, eb->receive_shadows_off);
+    return (ka > kb) - (ka < kb);
 }
 
 /* ── GPU-driven instanced draw (roadmap #18, Phase 0+1) ─────────────────── */
@@ -904,7 +736,7 @@ static JceSrGpuPolicy sr_gpu_read_policy(const JceSceneRenderer *sr)
 }
 
 static bool sr_gpu_candidate_model(
-    JceModel *model, uint16_t lod, bool tinted, uint32_t records,
+    JceModel *model, uint16_t lod, bool tinted, bool receive_off, uint32_t records,
     const JceSrGpuPolicy *policy, bool force, uint32_t *out_draws)
 {
     jce_mat4 node_lt;
@@ -912,7 +744,7 @@ static bool sr_gpu_candidate_model(
     float local_max[3];
     uint32_t draws;
 
-    if (lod != 0u || tinted ||
+    if (lod != 0u || tinted || receive_off ||
         (!force && !jce_sr_gpu_policy_group_eligible(policy, records)))
         return false;
     if (!jce_model_gpu_instanceable(model, &node_lt) ||
@@ -940,13 +772,16 @@ static void sr_gpu_measure_batch(
     while (i < batch_count) {
         JceModel *model = batch[i].model;
         uint16_t lod = batch[i].lod;
+        const bool receive_off = batch[i].receive_shadows_off;
+        const uint32_t key = jce_sr_model_receive_key(lod, receive_off);
         uint32_t run = 0u;
         bool tinted = false;
         uint32_t run_draws = 0u;
 
         while (i + run < batch_count &&
                batch[i + run].model == model &&
-               batch[i + run].lod == lod) {
+               jce_sr_model_receive_key(batch[i + run].lod,
+                   batch[i + run].receive_shadows_off) == key) {
             const float *tint = batch[i + run].tint;
             if (reject_tint &&
                 (tint[0] != 1.0f || tint[1] != 1.0f ||
@@ -955,7 +790,7 @@ static void sr_gpu_measure_batch(
             run++;
         }
         if (sr_gpu_candidate_model(
-                model, lod, tinted, run, policy, force, &run_draws)) {
+                model, lod, tinted, receive_off, run, policy, force, &run_draws)) {
             groups++;
             records += run;
             if (run_draws > UINT32_MAX - draws)
@@ -1048,7 +883,7 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
             uint32_t draws = 0u;
             if (sr_gpu_candidate_model(
                     sr->inst_batch[0].model, sr->inst_batch[0].lod,
-                    batch_tinted, sr->inst_batch_count,
+                    batch_tinted, sr->inst_batch[0].receive_shadows_off, sr->inst_batch_count,
                     &policy, force, &draws)) {
                 candidate_groups = 1u;
                 candidate_records = sr->inst_batch_count;
@@ -1087,11 +922,13 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
     if (getenv("JCE_INST_DIAG")) {
         static uint32_t s_dl = 0;
         if ((s_dl++ % 60u) == 5u) {
-            uint32_t runs = 0; JceModel *pm = (JceModel *)1; uint16_t pl = 0xffffu;
+            uint32_t runs = 0; JceModel *pm = (JceModel *)1; uint32_t pk = UINT32_MAX;
             bool tinted = false;
             for (uint32_t k = 0; k < sr->inst_batch_count; k++) {
-                if (sr->inst_batch[k].model != pm || sr->inst_batch[k].lod != pl) {
-                    runs++; pm = sr->inst_batch[k].model; pl = sr->inst_batch[k].lod; }
+                const uint32_t key = jce_sr_model_receive_key(
+                    sr->inst_batch[k].lod, sr->inst_batch[k].receive_shadows_off);
+                if (sr->inst_batch[k].model != pm || key != pk) {
+                    runs++; pm = sr->inst_batch[k].model; pk = key; }
                 const float *t = sr->inst_batch[k].tint;
                 if (t[0]!=1.0f||t[1]!=1.0f||t[2]!=1.0f||t[3]!=1.0f) tinted = true;
             }
@@ -1109,6 +946,8 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
     while (i < sr->inst_batch_count) {
         JceModel *m   = sr->inst_batch[i].model;
         uint16_t  lod = sr->inst_batch[i].lod;
+        const bool receive_off = sr->inst_batch[i].receive_shadows_off;
+        const uint32_t key = jce_sr_model_receive_key(lod, receive_off);
         uint32_t run;
         bool run_tinted;
         if (single_group) {
@@ -1119,7 +958,8 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
             run_tinted = false;
             while (i + run < sr->inst_batch_count &&
                    sr->inst_batch[i + run].model == m &&
-                   sr->inst_batch[i + run].lod   == lod) {
+                   jce_sr_model_receive_key(sr->inst_batch[i + run].lod,
+                       sr->inst_batch[i + run].receive_shadows_off) == key) {
                 const float *t = sr->inst_batch[i + run].tint;
                 if (t[0] != 1.0f || t[1] != 1.0f ||
                     t[2] != 1.0f || t[3] != 1.0f) {
@@ -1135,7 +975,7 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
          * instanced path: it binds the reduced index set via
          * jce_model_set_draw_lod and feeds the per-instance i_data4 tint stream.
          * Base, untinted runs (the common case) keep the GPU-driven fast path. */
-        if (lod == 0 && !run_tinted && gpu &&
+        if (lod == 0 && !run_tinted && !receive_off && gpu &&
             (force || jce_sr_gpu_policy_group_eligible(&policy, run)) &&
             sr_gpu_add_run(sr, m, i, run)) {
             /* queued for the GPU pass-2 draw */
@@ -1162,6 +1002,7 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
                 gc.x *= inv; gc.y *= inv; gc.z *= inv;
                 sr_upload_gi_uniforms_at(sr, &gc);
             }
+            const bool previous_receive = jce_pbr_set_receive_shadows_override(receive_off);
             if (lod > 0) jce_model_set_draw_lod(lod);
             if (run_tinted) {
                 /* Gather the per-instance tints in lockstep with the matrices,
@@ -1193,6 +1034,7 @@ static void sr_inst_flush(JceSceneRenderer *sr, uint16_t view_id)
                 jce_model_draw_instanced(m, sr->renderer, view_id, sr->inst_gather, run);
             }
             if (lod > 0) jce_model_set_draw_lod(0);
+            jce_pbr_set_receive_shadows_override(previous_receive);
         }
         i += run;
     }
@@ -1592,6 +1434,7 @@ bool sr_sh_batch_add(JceSceneRenderer *sr, JceModel *model,
     sr->sh_batch[sr->sh_batch_count].model = model;
     sr->sh_batch[sr->sh_batch_count].world = *world;
     sr->sh_batch[sr->sh_batch_count].lod   = lod;
+    sr->sh_batch[sr->sh_batch_count].receive_shadows_off = false;
     sr->sh_batch_count++;
     jce_sr_batch_tracker_push(
         &sr->sh_batch_tracker, (uintptr_t)model, (uint32_t)lod, 0u);
@@ -1776,7 +1619,7 @@ void sr_sh_flush(JceSceneRenderer *sr, uint16_t view_id)
         if (single_group) {
             uint32_t draws = 0u;
             if (sr_gpu_candidate_model(
-                    sr->sh_batch[0].model, sr->sh_batch[0].lod, false,
+                    sr->sh_batch[0].model, sr->sh_batch[0].lod, false, false,
                     sr->sh_batch_count, &policy, force, &draws)) {
                 candidate_groups = 1u;
                 candidate_records = sr->sh_batch_count;
@@ -2055,6 +1898,81 @@ static void sr_draw_model_view_wireframe(JceSceneRenderer *sr, const JceModel *m
         joints, deform, deform_user, overlay, sr_bind_wireframe_color, &draw);
 }
 
+typedef struct SrTransparentGlbDraw {
+    JceRqTransparentKey key;
+    JceEntity entity;
+    jce_mat4 transform;
+    uint32_t lod;
+    float lod_fade;
+    JceModelColorSelection selected;
+} SrTransparentGlbDraw;
+
+typedef struct {
+    JceSceneRenderer *sr;
+    JceScene *scene;
+    const JceSceneRenderConfig *config;
+    const jce_mat4 *camera_view;
+    uint16_t view;
+    uint32_t count;
+} SrTransparentGlbBatch;
+
+static const JcePbrMaterial *sr_glb_effective_material(const JceModel *model,
+    const JceModelPrimitive *primitive, const JcePbrMaterial *override)
+{
+    return override ? override : jce_model_get_material(model, primitive->material_index);
+}
+
+static bool sr_glb_may_blend(const JceModel *model, const JcePbrMaterial *override)
+{
+    return override ? jce_pbr_material_is_transparent(override)
+                    : jce_model_has_blended_primitives(model);
+}
+
+/* Collect each blended primitive and roll back the entity's deferred records
+ * if growth fails, allowing the caller to use its inline compatibility path. */
+static bool sr_glb_defer_blends(SrTransparentGlbBatch *batch, JceEntity entity,
+    const JceModel *model, const jce_mat4 *transform, const JcePbrMaterial *override,
+    uint32_t lod, float lod_fade)
+{
+    JceSceneRenderer *sr = batch->sr;
+    const uint32_t first = batch->count;
+    for (uint32_t n = 0; n < jce_model_node_count(model); ++n) {
+        const JceModelNode *node = jce_model_get_node(model, n);
+        const jce_mat4 world = jce_m4_multiply(transform, &node->local_transform);
+        const float depth = -jce_m4_mul_v4(batch->camera_view,
+            jce_v4(world.col[3].x, world.col[3].y, world.col[3].z, 1.0f)).z;
+        for (uint32_t p = 0; p < node->num_primitives; ++p) {
+            const JceModelPrimitive *primitive = &node->primitives[p];
+            if (!primitive->static_mesh && !primitive->skinned_mesh) continue;
+            const JcePbrMaterial *mat = sr_glb_effective_material(model, primitive, override);
+            if (!jce_pbr_material_is_transparent(mat)) continue;
+            if (batch->count == sr->transparent_glb_capacity) {
+                uint32_t capacity = sr->transparent_glb_capacity;
+                if (capacity > UINT32_MAX / 2 ||
+                    (size_t)(capacity ? capacity * 2 : 32) > SIZE_MAX / sizeof(SrTransparentGlbDraw)) {
+                    batch->count = first;
+                    return false;
+                }
+                capacity = capacity ? capacity * 2 : 32;
+                SrTransparentGlbDraw *data = (SrTransparentGlbDraw *)JCE_REALLOC(
+                    sr->transparent_glb_draws, (size_t)capacity * sizeof(*data));
+                if (!data) {
+                    batch->count = first;
+                    return false;
+                }
+                sr->transparent_glb_draws = data;
+                sr->transparent_glb_capacity = capacity;
+            }
+            sr->transparent_glb_draws[batch->count++] = (SrTransparentGlbDraw){
+                .key = {depth, mat->render_priority}, .entity = entity,
+                .transform = *transform, .lod = lod, .lod_fade = lod_fade,
+                .selected = {n, p, false},
+            };
+        }
+    }
+    return true;
+}
+
 static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
                                             JceScene *scene,
                                             JceEntity e,
@@ -2062,7 +1980,9 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
                                             const jce_mat4 *model,
                                             const JceSceneRenderConfig *cfg,
                                             uint32_t entity_lod, float lod_fade,
-                                            const JceMeshRenderer *resolved_mr)
+                                            const JceMeshRenderer *resolved_mr,
+                                            SrTransparentGlbBatch *translucent,
+                                            const JceModelColorSelection *selected)
 {
     const JceMeshRenderer *mr = resolved_mr;
     const char *path = NULL;
@@ -2091,6 +2011,7 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
 
     SrModelCache *mc = sr_get_model(sr, path, (uint32_t)e);
     if (!mc || !mc->model) return true;
+    if (wireframe && !cfg->draw_opaque) return true;
     if (lines_only) {
         sr_draw_model_view_wireframe(sr, mc->model, view_id, model, NULL,
             0, NULL, NULL, false);
@@ -2119,13 +2040,27 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
      * geometry-only models converted to glTF whose texture lives in the scene.
      * `have_ov` means GENUINE material divergence (different texture/material),
      * which one shared instanced submit cannot express → that entity stays solo. */
-    JcePbrMaterial ov;
-    bool have_ov = sr_mr_override_material(sr, mr, &ov);
     const bool have_cull_override = mr && mr->double_sided;
+    const bool receive_off = mr && mr->shadow_receive_off;
     JceShaderHandle custom = { UINT16_MAX };
     if (mr && mr->has_custom_program) custom.idx = mr->custom_program_idx;
     else if (mr) custom = sr_resolve_custom_program(sr,mr->material_path);
-    const bool have_custom = custom.idx != UINT16_MAX;
+    const bool have_custom = jce_shader_valid(custom);
+    JcePbrMaterial ov;
+    const bool have_ov = sr_mr_override_material(sr, mr, custom, &ov);
+
+    const JceModelColorSelection solids = {0, 0, true};
+    if (!wireframe && !selected) {
+        if (sr_glb_may_blend(mc->model, have_ov ? &ov : NULL)) {
+            if (!cfg->draw_transparent || sr_glb_defer_blends(translucent, e, mc->model,
+                    model, have_ov ? &ov : NULL, entity_lod, lod_fade))
+                selected = &solids;
+        }
+        if (!cfg->draw_opaque) {
+            jce_model_set_draw_index_runs(NULL, NULL, 0);
+            return true;
+        }
+    }
 
     /* Per-entity baseColor tint (large-world-opt P1 #7).  A MeshRenderer can
      * author a non-white baseColor WITHOUT diverging the texture/material; that
@@ -2184,26 +2119,24 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
                                  * state, and additive is not alpha. */
                                 (mr->alpha_mode == 2 && mr->blend_mode > 1));
 
-    if (!wireframe && sr_mlcull_enabled() && !have_custom && !have_ov && !have_uv && !have_cull_override && !checker && !fading && !lod_xfade &&
+    if (!selected && !wireframe && !receive_off && sr_mlcull_enabled() && !have_custom && !have_ov && !have_uv && !have_cull_override && !checker && !fading && !lod_xfade &&
         !have_tint && entity_lod == 0 &&
         sr->foliage_gpu_cull_frame && sr->gpu_frame_planes_valid &&
         jce_gpu_scene_meshlet_supported(sr->gpu_scene) &&
         sr_try_draw_meshlet_culled(sr, e, mc->model, view_id, model))
         return true;
 
-    if (!wireframe && sr->model_receiver_layer == 0 &&
+    if (!selected && !wireframe && sr->model_receiver_layer == 0 &&
         !have_custom && !have_ov && !have_uv && !have_cull_override && !checker && !fading && !lod_xfade &&
         jce_model_is_instanceable(mc->model)) {
         if (sr_inst_batch_add(sr, mc->model, model, (uint16_t)entity_lod,
-                              have_tint ? tint : NULL))
+                              have_tint ? tint : NULL, receive_off))
             return true;
     }
 
     const bool previous_cull = jce_pbr_set_two_sided_override(have_cull_override);
-    if (have_ov) {
-        if (have_custom) ov.custom_program = custom.idx;
-        jce_model_set_material_override(&ov);
-    }
+    const bool previous_receive = jce_pbr_set_receive_shadows_override(receive_off);
+    if (have_ov) jce_model_set_material_override(&ov);
     /* Armed WHETHER OR NOT the material override is: a glTF model draws with
      * its own materials, so this is the only way the renderer's tiling
      * reaches it.  Neutral values arm nothing, so a scene that never touched
@@ -2216,8 +2149,12 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
      * A merged group with a member table goes to jce_sr_batch.c instead, which
      * submits only the index runs this frustum can see -- and coalesces a
      * wholly-visible group back to exactly ONE submit. */
+    const bool apply_tint = have_tint && !have_custom && !have_ov && !checker;
     #define SR_DRAW_ONE() do { \
-        if (have_tint && !have_custom && !have_ov && !checker) { \
+        if (selected) { \
+            jce_model_draw_color_selection(mc->model, sr->renderer, view_id, model, \
+                                           *selected, apply_tint ? tint : NULL); \
+        } else if (apply_tint) { \
             jce_vec4 t1 = { tint[0], tint[1], tint[2], tint[3] }; \
             jce_model_draw_instanced_tinted(mc->model, sr->renderer, view_id, \
                                            model, &t1, 1); \
@@ -2266,10 +2203,33 @@ static bool sr_try_draw_mesh_renderer_model(JceSceneRenderer *sr,
     if (have_uv) jce_pbr_material_set_uv_override(NULL, NULL);
     if (have_ov) jce_model_set_material_override(NULL);
     jce_pbr_set_two_sided_override(previous_cull);
+    jce_pbr_set_receive_shadows_override(previous_receive);
     if (overlay)
         sr_draw_model_view_wireframe(sr, mc->model, view_id, model, NULL,
             0, NULL, NULL, true);
     return true;
+}
+
+static int sr_glb_queued_compare(const void *left, const void *right)
+{
+    const SrTransparentGlbDraw *a = (const SrTransparentGlbDraw *)left;
+    const SrTransparentGlbDraw *b = (const SrTransparentGlbDraw *)right;
+    return jce_rq_compare_transparent(a->key, b->key);
+}
+
+static JceRqTransparentKey sr_glb_queued_key(void *user, uint32_t index)
+{
+    const SrTransparentGlbBatch *batch = (const SrTransparentGlbBatch *)user;
+    return batch->sr->transparent_glb_draws[index].key;
+}
+
+static void sr_glb_draw_deferred(void *user, uint32_t index)
+{
+    const SrTransparentGlbBatch *batch = (const SrTransparentGlbBatch *)user;
+    const SrTransparentGlbDraw *entry = &batch->sr->transparent_glb_draws[index];
+    sr_try_draw_mesh_renderer_model(batch->sr, batch->scene, entry->entity, batch->view,
+        &entry->transform, batch->config, entry->lod, entry->lod_fade,
+        jce_scene_get_mesh_renderer_const(batch->scene, entry->entity), NULL, &entry->selected);
 }
 
 /* ── Entity rendering ─────────────────────────────────────────────── */
@@ -3574,6 +3534,8 @@ JCE_INLINE bool sr_layer_masked_out(JceScene *scene, JceEntity e,
     return (mask & (1u << (jce_scene_get_entity_layer(scene, e) & 31u))) == 0u;
 }
 
+#include "renderer/jce_model_depth_internal.h"
+#include "jce_sr_opaque_tiles.h"
 #include "jce_sr_colour_special_internal.h"
 
 void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
@@ -4351,15 +4313,19 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
     if (use_rq) {
         sr_reset_material_cache(sr);
         jce_rq_clear(sr->render_queue);
-        if (sr->transparent_queue) jce_rq_clear(sr->transparent_queue);
         sr->frame_view_id = view_id;
         sr->frame_scene = scene;
     }
+    if (sr->transparent_queue) jce_rq_clear(sr->transparent_queue);
 
     /* Camera view matrix — used to compute real view-space depth so the
      * transparent queue can sort back-to-front (farthest drawn first). */
     const jce_mat4 cam_view_mat = camera ? jce_camera_view(camera)
                                          : jce_m4_identity();
+    SrTransparentGlbBatch glb_blends = {
+        .sr = sr, .scene = scene, .config = cfg, .camera_view = &cam_view_mat,
+        .view = transparent_view,
+    };
 
     /* Every model primitive needs the same frame state as ordinary meshes. */
     jce_model_set_pre_submit_cb(sr_model_presubmit_cb, sr);
@@ -4631,10 +4597,19 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
      * old path and its enabled test still runs. Non-fast kinds are untouched. */
     const uint8_t *fastb = (kc && !all_visible && visible) ? sr->ecull_fast_byte
                                                            : NULL;
-    for (int i = 0; i < list->count; i++) {
+    const bool have_shadow_only = jce_scene_has_shadow_only_meshes(scene);
+    SrTileRun tiles;
+    tiles.end = 0;
+    const bool tile_sort = sr->tile_scene && kc && camera && cfg->draw_opaque &&
+        cfg->view_mode == JCE_SCENE_VIEW_SHADED &&
+        sr->tile_scene == jce_scene_internal_instance_id(scene);
+    for (int ordinal = 0; ordinal < list->count; ordinal++) {
+        const int i = tile_sort ? sr_tile_index(&tiles, sr, scene, list, ordinal, &cam_view_mat)
+                                : ordinal;
         if (fastb && fastb[i] && !visible[i]) continue;
         const uint64_t _b_skip = slp ? SL_TSC() : 0u;
         JceEntity e = list->entities[i];
+        if (have_shadow_only && jce_scene_mesh_renderer_shadow_only(scene, e)) continue;
         const SrEntityCull *ec = &sr->ecull[i];
         SrEntityCull late_kind;
         if (ec->render_kind == SR_RK_NO_DRAW && nodraw_current)
@@ -5097,9 +5072,13 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
                         /* Distinct per-level mesh override: draw that model. */
                         SrModelCache *lmc = sr_get_model(sr, lpath, (uint32_t)e);
                         if (lmc && lmc->model) {
-                            if (!lines_only)
+                            if (!lines_only) {
+                                const bool previous_receive = jce_pbr_set_receive_shadows_override(
+                                    mr_comp && mr_comp->shadow_receive_off);
                                 jce_model_draw(lmc->model, sr->renderer, view_id,
                                                &model, NULL, 0);
+                                jce_pbr_set_receive_shadows_override(previous_receive);
+                            }
                             if (wireframe)
                                 sr_draw_model_view_wireframe(sr, lmc->model, view_id,
                                     &model, NULL, 0, NULL, NULL, line_overlay);
@@ -5293,7 +5272,7 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
         if (slp) sl_c_skin += SL_TSC() - _b_skin;
         _b_tail = slp ? SL_TSC() : 0u;
 
-        if (cfg->draw_opaque &&
+        if ((cfg->draw_opaque || cfg->draw_transparent) &&
             /* kc classification trust: kc_fast (PRIM/MODEL) provably has no
              * SkeletalAnimator; only SR_RK_MODEL (or unclassified) entities
              * can be gltf-backed, so a plain primitive skips the model try. */
@@ -5302,7 +5281,7 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
             sr_try_draw_mesh_renderer_model(sr, scene, e, view_id, &model, cfg,
                                             entity_lod,
                                             sr->ecull ? sr->ecull[i].lod_fade : 1.0f,
-                                            mr_comp)) {
+                                            mr_comp, &glb_blends, NULL)) {
             continue;
         }
 
@@ -5839,8 +5818,17 @@ void sr_draw_entities(JceSceneRenderer *sr, JceScene *scene,
      * so this submission order is preserved verbatim by bgfx.  Batching is
      * disabled on this queue (see jce_rq_set_no_batch in init) so per-draw
      * blend order stays exact. */
-    if (use_rq && sr->transparent_queue &&
-        jce_rq_count(sr->transparent_queue) > 0) {
+    if (glb_blends.count > 0) {
+        if (sr->transparent_queue)
+            jce_rq_set_material_binder(sr->transparent_queue, sr_bind_material_cb, sr);
+        qsort(sr->transparent_glb_draws, glb_blends.count,
+              sizeof(*sr->transparent_glb_draws), sr_glb_queued_compare);
+        jce_rq_flush_interleaved(sr->transparent_queue, sr->renderer, glb_blends.count,
+            sr_glb_queued_key, sr_glb_draw_deferred, &glb_blends);
+        sr_rq_collect(sr, sr->transparent_queue);
+        JCE_FLUSH_MARK("f_tq_collect");
+    } else if (use_rq && sr->transparent_queue &&
+               jce_rq_count(sr->transparent_queue) > 0) {
         jce_rq_set_material_binder(sr->transparent_queue,
                                    sr_bind_material_cb, sr);
         jce_rq_sort(sr->transparent_queue, JCE_SORT_BACK_TO_FRONT);

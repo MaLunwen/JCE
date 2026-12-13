@@ -367,6 +367,7 @@ bool jce_run_manager_start(const JceRunConfig *cfg)
     }
 
     release_process();
+    if (cfg->exact_build_artifact) return do_spawn_now(cfg);
 
     /* Always try to refresh the game PAK before launching so the
      * external ck.exe sees designer edits without a manual CLI step.
@@ -410,14 +411,16 @@ bool jce_run_manager_start(const JceRunConfig *cfg)
 namespace {
 static bool do_spawn_now(const JceRunConfig *cfg)
 {
-    std::string resolved_exe = resolve_executable(cfg->executable_path);
+    std::string resolved_exe = cfg->exact_build_artifact
+        ? cfg->executable_path : resolve_executable(cfg->executable_path);
     std::string resolved_cwd = cfg->working_directory ? cfg->working_directory : "";
-    if (!path_exists(resolved_exe)) {
+    if (!jce_fs_host_exists_file(resolved_exe.c_str())) {
         std::string msg = std::string("game executable not found: ") +
                           cfg->executable_path;
         if (resolved_exe != cfg->executable_path)
             msg += " (also tried: " + resolved_exe + ")";
-        msg += " — set Preferences > Game > Executable Path";
+        if (!cfg->exact_build_artifact)
+            msg += " — set Preferences > Game > Executable Path";
         set_error(msg);
         return false;
     }
@@ -440,7 +443,8 @@ static bool do_spawn_now(const JceRunConfig *cfg)
      * to re-implement it. The buffer must outlive the spawn call. */
     std::string final_args = cfg->arguments ? cfg->arguments : "";
     JceEditorConfig dev_cfg{};
-    if (jce_editor_config_load(&dev_cfg) && dev_cfg.run_dev_mode) {
+    if (!cfg->exact_build_artifact && jce_editor_config_load(&dev_cfg) &&
+        dev_cfg.run_dev_mode) {
         const char *proj_root = jce_assetdb_get_root();
         if (proj_root && proj_root[0]) {
             std::string assets_dir = std::string(proj_root) + "/assets";

@@ -350,14 +350,16 @@ void draw_comp_mesh_renderer(JceMeshRenderer *mr)
                 jce_editor_i18n("inspector.blendMode.alpha"),
                 jce_editor_i18n("inspector.blendMode.add"),
                 jce_editor_i18n("inspector.blendMode.multiply"),
+                jce_editor_i18n("inspector.blendMode.premultiplied"),
             };
-            int bi = (mr->blend_mode <= 1) ? 0 : (mr->blend_mode - 1);
-            if (bi < 0 || bi > 2) bi = 0;
+            int bi = 0;
+            if (mr->blend_mode >= JCE_BLEND_ALPHA && mr->blend_mode <= JCE_BLEND_PREMULTIPLIED_ALPHA)
+                bi = mr->blend_mode - JCE_BLEND_ALPHA;
             const int prev_bi = bi;
             if (ImGui::Combo(jce_editor_i18n("inspector.blendMode"),
-                             &bi, blend_items, 3)) {
+                             &bi, blend_items, IM_ARRAYSIZE(blend_items))) {
                 const int prev_mode = mr->blend_mode;
-                mr->blend_mode = bi + 1;   /* 0,1,2 -> ALPHA, ADD, MULTIPLY */
+                mr->blend_mode = JCE_BLEND_ALPHA + bi;
                 if (bi != prev_bi) insp_undo_int(&mr->blend_mode, prev_mode);
             }
         }
@@ -385,7 +387,7 @@ void draw_comp_mesh_renderer(JceMeshRenderer *mr)
             }
             insp_track_edit();
             ImGui::SameLine();
-            ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+            ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                 "inspector.renderPriorityHint", "higher draws on top"));
         }
         if (ImGui::Checkbox(jce_editor_i18n("inspector.doubleSided"), &mr->double_sided))
@@ -492,10 +494,10 @@ void draw_comp_mesh_renderer(JceMeshRenderer *mr)
                 mr->material_override_mask |= JCE_MR_OVERRIDE_LOBES;
             insp_track_edit();
         }
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "inspector.lobes.hint",
             "key directional light only; clearcoat also reflects the IBL"));
-        ImGui::TextDisabled("%s", jce_editor_i18n_id(
+        ImGui::TextDisabled("%s", jce_editor_i18n_text(
             "inspector.lobes.hintAniso",
             "anisotropy follows the mesh tangent; a mesh with none gets a "
             "stable frame from its normal, which the rotation then steers"));
@@ -531,7 +533,7 @@ void draw_comp_mesh_renderer(JceMeshRenderer *mr)
                          &mr->stencil_func, funcs, 9))
             insp_undo_int(&mr->stencil_func, prev_func);
         ImGui::SameLine();
-        ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+        ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
             "inspector.stencil.hint", "portals, outlines, UI masking"));
 
         if (mr->stencil_func != 0) {
@@ -1172,24 +1174,30 @@ void draw_comp_volume(JceVolumeComponent *v)
 
 void draw_comp_fullscreen_effect(JceSceneFullscreenEffect *effect)
 {
+    if (!effect) return;
+
     static const char *const insertion_labels[] = {
-        "HDR - Before Post FX", "LDR - After Post FX"
+        "inspector.fullscreen.insertion.hdr",
+        "inspector.fullscreen.insertion.ldr"
     };
     static const char *const blend_labels[] = {
-        "Replace", "Add", "Alpha"
+        "inspector.stencil.op.replace",
+        "inspector.blendMode.add",
+        "inspector.blendMode.alpha"
     };
     static const char *const format_labels[] = {
         "RGBA8", "RGBA16F", "Depth24Stencil8", "Depth32F", "R32F",
         "R16F", "RG16F", "RG32F", "RGBA32F"
     };
     static const char *const address_labels[] = {
-        "Clamp", "Wrap", "Mirror"
+        "inspector.fullscreen.address.clamp",
+        "inspector.fullscreen.address.repeat",
+        "inspector.fullscreen.address.mirror"
     };
     static const char *const filter_labels[] = {
-        "Nearest", "Linear"
+        "inspector.fullscreen.filter.nearest",
+        "curveEditor.interp.linear"
     };
-
-    if (!effect) return;
 
     if (ImGui::Checkbox(jce_editor_i18n_id("inspector.fullscreen.enabled", "fsfx"),
                         &effect->enabled))
@@ -1218,14 +1226,14 @@ void draw_comp_fullscreen_effect(JceSceneFullscreenEffect *effect)
     if (insertion < 0 || insertion >= (int)IM_ARRAYSIZE(insertion_labels))
         insertion = 0;
     if (ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.insertion", "fsfx"),
-                     &insertion, insertion_labels, IM_ARRAYSIZE(insertion_labels))) {
+                     &insertion, jce_editor_i18n_combo(insertion_labels, IM_ARRAYSIZE(insertion_labels)))) {
         insp_undo_set(&effect->insertion, insertion);
     }
 
     int blend = (int)effect->blend;
     if (blend < 0 || blend >= (int)IM_ARRAYSIZE(blend_labels)) blend = 0;
     if (ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.blend", "fsfx"),
-                     &blend, blend_labels, IM_ARRAYSIZE(blend_labels))) {
+                     &blend, jce_editor_i18n_combo(blend_labels, IM_ARRAYSIZE(blend_labels)))) {
         insp_undo_set(&effect->blend, blend);
     }
 
@@ -1265,15 +1273,15 @@ void draw_comp_fullscreen_effect(JceSceneFullscreenEffect *effect)
         if (filter_mag < 0 || filter_mag > 1) filter_mag = 1;
         if (filter_mip < 0 || filter_mip > 1) filter_mip = 1;
         changed |= ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.addressU", "fsfx"),
-                                &address_u, address_labels, IM_ARRAYSIZE(address_labels));
+                                &address_u, jce_editor_i18n_combo(address_labels, IM_ARRAYSIZE(address_labels)));
         changed |= ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.addressV", "fsfx"),
-                                &address_v, address_labels, IM_ARRAYSIZE(address_labels));
+                                &address_v, jce_editor_i18n_combo(address_labels, IM_ARRAYSIZE(address_labels)));
         changed |= ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.minFilter", "fsfx"),
-                                &filter_min, filter_labels, IM_ARRAYSIZE(filter_labels));
+                                &filter_min, jce_editor_i18n_combo(filter_labels, IM_ARRAYSIZE(filter_labels)));
         changed |= ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.magFilter", "fsfx"),
-                                &filter_mag, filter_labels, IM_ARRAYSIZE(filter_labels));
+                                &filter_mag, jce_editor_i18n_combo(filter_labels, IM_ARRAYSIZE(filter_labels)));
         changed |= ImGui::Combo(jce_editor_i18n_id("inspector.fullscreen.mipFilter", "fsfx"),
-                                &filter_mip, filter_labels, IM_ARRAYSIZE(filter_labels));
+                                &filter_mip, jce_editor_i18n_combo(filter_labels, IM_ARRAYSIZE(filter_labels)));
         sampler->struct_size = sizeof(*sampler);
         sampler->address_u = (uint32_t)address_u;
         sampler->address_v = (uint32_t)address_v;

@@ -1332,7 +1332,7 @@ extern "C" bool jce_editor_automation_compile_recipe(void)
         jce_editor_i18n_or("menu.tools.compileRecipe",
                            "Compile a scene recipe..."),
         jce_editor_current_project_root(),
-        "JSON files\0*.json\0All files\0*\0",
+        jce_editor_i18n("fileDialog.filter.json"),
         s_call.pick_path, sizeof(s_call.pick_path),
         &s_call.pick_ready, &s_call.pick_cancelled);
     return true;

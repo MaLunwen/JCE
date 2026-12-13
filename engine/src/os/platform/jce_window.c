@@ -12,6 +12,31 @@
 #include <SDL3/SDL_metal.h>
 #include <string.h>
 #include <math.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+
+EM_JS(int, jce_web_prefers_reduced_motion, (void), {
+    return typeof globalThis.matchMedia === 'function' &&
+        globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0;
+});
+
+/* SDL leaves fixed CSS pixel dimensions on a fill-document canvas when
+ * moving from high DPI back to 1x. The backing store still resizes. */
+EM_JS(void, jce_web_restore_fill_extent, (const char *selector), {
+    const canvas = document.querySelector(UTF8ToString(selector));
+    if (canvas) {
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+    }
+});
+
+EM_JS(void, jce_web_notify_sdl_resize, (void), {
+    window.dispatchEvent(new Event('resize'));
+});
+#endif
 
 /* Verify JCE_WINDOW_* flags match SDL_WINDOW_* at compile time (C99-safe). */
 #define JCE_SASSERT(cond, tag) typedef char jce_sa_##tag[(cond) ? 1 : -1]
@@ -33,8 +58,11 @@ JCE_SASSERT(JCE_WINDOW_INPUT_FOCUS == SDL_WINDOW_INPUT_FOCUS, win_if);
 
 struct JceWindow {
     SDL_Window *sdl_win;
-#if defined(__APPLE__)
+#if JCE_PLATFORM_APPLE
     SDL_MetalView metal_view;
+    SDL_WindowFlags apple_flags;
+    SDL_GLContext apple_gl;
+    JceAppleGlBridge apple_bridge;
 #endif
     int         logical_w;
     int         logical_h;
@@ -42,6 +70,9 @@ struct JceWindow {
     uint32_t    pixel_h;
     uint32_t    point_w;
     uint32_t    point_h;
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+    float       web_pixel_ratio;
+#endif
 };
 
 /* SDL point size is actual event space, not configured logical layout. */
@@ -55,6 +86,10 @@ static void window_cache_point_size(JceWindow *win)
     }
 }
 
+#if JCE_PLATFORM_APPLE
+#include "jce_window_apple.inc.h"
+#endif
+
 JceWindow *jce_window_create(const JceWindowConfig *cfg)
 {
     JceWindow *win = (JceWindow *)JCE_CALLOC(1, sizeof(*win));
@@ -65,19 +100,21 @@ JceWindow *jce_window_create(const JceWindowConfig *cfg)
 
     uint64_t flags = cfg->flags;
 #if JCE_PLATFORM_WEB
-    /* SDL3 RESIZABLE alone does not resize a canvas with the document.
-     * Let the existing SDL Web owner publish size/resize events. */
+    /* SDL owns the full-document CSS extent and the physical backing store.
+     * Keep input in logical points while presenting at the browser's scale. */
     if (cfg->flags & JCE_WINDOW_RESIZABLE)
-        flags |= SDL_WINDOW_FILL_DOCUMENT;
+        flags |= SDL_WINDOW_FILL_DOCUMENT | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #endif
-#if defined(__APPLE__)
-    /* Ensure Apple windows are Metal-capable for bgfx initialization. */
-    flags |= SDL_WINDOW_METAL;
-#endif
-
+#if JCE_PLATFORM_APPLE
+    win->apple_flags = flags;
+    const bool gl = (flags & SDL_WINDOW_OPENGL) != 0;
+    if (!apple_open_surface(win, cfg->title, cfg->logical_w, cfg->logical_h, gl))
+        (void)apple_open_surface(win, cfg->title, cfg->logical_w, cfg->logical_h, !gl);
+#else
     win->sdl_win = SDL_CreateWindow(cfg->title,
                                     cfg->logical_w, cfg->logical_h,
                                     flags);
+#endif
     if (!win->sdl_win) {
         LOG_ERROR(LOG_TAG, "SDL_CreateWindow failed: %s", SDL_GetError());
         JCE_FREE(win);
@@ -90,30 +127,9 @@ JceWindow *jce_window_create(const JceWindowConfig *cfg)
     win->pixel_w = (uint32_t)pw;
     win->pixel_h = (uint32_t)ph;
     window_cache_point_size(win);
-
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    /* On iOS use a 1:1 logical size to match device drawable pixels. */
-    win->logical_w = pw;
-    win->logical_h = ph;
-#endif
-
-#if defined(__APPLE__)
-    win->metal_view = SDL_Metal_CreateView(win->sdl_win);
-    if (!win->metal_view) {
-        LOG_ERROR(LOG_TAG, "SDL_Metal_CreateView failed: %s", SDL_GetError());
-        SDL_DestroyWindow(win->sdl_win);
-        JCE_FREE(win);
-        return NULL;
-    }
-
-    /* bgfx Metal backend expects CAMetalLayer* as native handle. */
-    if (!SDL_Metal_GetLayer(win->metal_view)) {
-        LOG_ERROR(LOG_TAG, "SDL_Metal_GetLayer failed: %s", SDL_GetError());
-        SDL_Metal_DestroyView(win->metal_view);
-        SDL_DestroyWindow(win->sdl_win);
-        JCE_FREE(win);
-        return NULL;
-    }
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+    if (flags & SDL_WINDOW_RESIZABLE)
+        win->web_pixel_ratio = (float)emscripten_get_device_pixel_ratio();
 #endif
 
     /* Explicit performance observation survives DIST INFO stripping. The
@@ -128,6 +144,23 @@ JceWindow *jce_window_create(const JceWindowConfig *cfg)
     }
 
     return win;
+}
+
+bool jce_window_prefers_reduced_motion(void)
+{
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+    return jce_web_prefers_reduced_motion() != 0;
+#elif defined(_WIN32) && defined(SPI_GETCLIENTAREAANIMATION)
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+#else
+    return false;
+#endif
+}
+
+uint32_t JCE_CALL jce_window_get_id(const JceWindow *win)
+{
+    return win && win->sdl_win ? SDL_GetWindowID(win->sdl_win) : 0;
 }
 
 bool jce_window_get_flags(const JceWindow *win, uint32_t *out_flags)
@@ -146,10 +179,11 @@ void jce_window_destroy(JceWindow *win)
 {
     if (!win) return;
     LOG_INFO(LOG_TAG, "window destroyed");
-#if defined(__APPLE__)
-    if (win->metal_view) SDL_Metal_DestroyView(win->metal_view);
-#endif
+#if JCE_PLATFORM_APPLE
+    apple_close_surface(win);
+#else
     if (win->sdl_win) SDL_DestroyWindow(win->sdl_win);
+#endif
     JCE_FREE(win);
 }
 
@@ -285,6 +319,36 @@ void jce_window_get_native(const JceWindow *win, JceNativeWindow *out)
     }
 #endif
 }
+
+#if JCE_PLATFORM_WEB && defined(__EMSCRIPTEN__)
+void jce_window_sync_web_pixel_ratio(JceWindow *win)
+{
+    if (!win || win->web_pixel_ratio <= 0.0f) return;
+    const float ratio = (float)emscripten_get_device_pixel_ratio();
+    if (!(ratio > 0.0f) || !isfinite(ratio) || ratio == win->web_pixel_ratio)
+        return;
+    /* SDL's Emscripten window resize callback skips fullscreen. Recheck the
+     * browser ratio after it exits so the current canvas policy can apply it. */
+    if (SDL_GetWindowFlags(win->sdl_win) & SDL_WINDOW_FULLSCREEN) return;
+
+    win->web_pixel_ratio = ratio;
+    if (ratio == 1.0f) {
+        const char *selector = SDL_GetStringProperty(SDL_GetWindowProperties(win->sdl_win),
+            SDL_PROP_WINDOW_EMSCRIPTEN_CANVAS_ID_STRING, NULL);
+        if (selector) jce_web_restore_fill_extent(selector);
+    }
+    int w = 0, h = 0, pw = 0, ph = 0;
+    if (SDL_GetWindowSize(win->sdl_win, &w, &h) &&
+        SDL_GetWindowSizeInPixels(win->sdl_win, &pw, &ph) &&
+        w > 0 && h > 0 && pw == SDL_lroundf((float)w * ratio) &&
+        ph == SDL_lroundf((float)h * ratio))
+        return; /* The browser's own resize already refreshed SDL. */
+
+    /* A browser can change DPR without window.resize or a media-query change.
+     * Let SDL update its internal ratio, canvas, and logical input space. */
+    jce_web_notify_sdl_resize();
+}
+#endif
 
 void jce_window_handle_resize(JceWindow *win, uint32_t w, uint32_t h)
 {

@@ -22,6 +22,7 @@
  */
 
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
 #include "jce_terrain_cache.h"
 #include <jce/middleware/scene/jce_scene.h>
 #include <jce/middleware/scene/jce_terrain.h>
@@ -1043,10 +1044,12 @@ bool jce_scene_pick_render(JceScenePickPass *pass,
     PickEntityList list;
     memset(&list, 0, sizeof(list));
     jce_scene_each_entity(scene, pick_collect_entity, &list);
+    const bool have_shadow_only = jce_scene_has_shadow_only_meshes(scene);
 
     for (uint32_t i = 0; i < list.count; i++) {
         JceEntity e = list.entities[i];
-        if (!pick_entity_enabled(scene, e))
+        if (!pick_entity_enabled(scene, e) ||
+            (have_shadow_only && jce_scene_mesh_renderer_shadow_only(scene, e)))
             continue;
 
         jce_mat4 model;
@@ -1371,7 +1374,8 @@ JceSceneRayPickResult jce_scene_pick_model_ray(
 {
     if (!sr || !scene || !out_t || !isfinite(max_t) || max_t <= 0.0f)
         return JCE_SCENE_RAY_PICK_UNAVAILABLE;
-    if (!jce_scene_entity_alive(scene, entity) || !pick_entity_enabled(scene, entity))
+    if (!jce_scene_entity_alive(scene, entity) || !pick_entity_enabled(scene, entity) ||
+        jce_scene_mesh_renderer_shadow_only(scene, entity))
         return JCE_SCENE_RAY_PICK_MISS;
 
     const JceSkeletalAnimatorComponent *sa =

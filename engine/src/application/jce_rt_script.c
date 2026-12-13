@@ -10,6 +10,7 @@
  */
 
 #include "jce_rt_script_services.h"
+#include "jce_rt_script_store.h"
 #include "os/core/jce_filesystem_read_internal.h"
 #include "os/core/jce_trace_scope_internal.h"
 #include <jce/os/core/jce_path.h>
@@ -23,6 +24,7 @@
 #include <jce/middleware/script/jce_script_vm.h>  /* per-script language selection */
 #include <jce/resource/jce_image_decode.h>
 #include <jce/renderer/jce_texture.h>
+#include <jce/renderer/jce_scene_renderer.h>
 #include <jce/resource/jce_asset_format.h>        /* the offline script catalog */
 
 /* One shared host serves every language VM; this callback cannot infer its
@@ -359,6 +361,29 @@ static bool rt_script_is_transitioning(void *user)
 	return jce_runtime_is_transitioning((JceRuntime *)user);
 }
 
+static bool rt_script_register_generated_glb(void *user, const char *path,
+                                             const uint8_t *bytes, uint32_t size)
+{
+    JceRuntime *rt = user;
+    return rt && rt->scene_renderer && jce_scene_renderer_register_generated_glb(
+        rt->scene_renderer, path, bytes, size);
+}
+
+static int rt_script_request_generated_glb(void *user, const char *path)
+{
+    JceRuntime *rt = user;
+    return rt && rt->scene_renderer
+        ? (int)jce_scene_renderer_request_generated_glb(rt->scene_renderer, path)
+        : JCE_GENERATED_MODEL_MISSING;
+}
+
+static bool rt_script_release_generated_glb(void *user, const char *path)
+{
+    JceRuntime *rt = user;
+    return rt && rt->scene_renderer &&
+        jce_scene_renderer_release_generated_glb(rt->scene_renderer, path);
+}
+
 /* ── AudioSource control (Unity's Play / Stop / isPlaying) ────────────
  * The authored component used to sound once at spawn and never again. */
 static bool rt_script_audio_play(void *user, JceScriptEntity e)
@@ -571,6 +596,33 @@ static void rt_script_set_rotation(void *user, JceScriptEntity e,
 	jce_scene_set_transform(rt->scene, (JceEntity)e, &t);
 }
 
+static bool rt_script_set_local_trs(void *user, JceScriptEntity e, float px, float py, float pz,
+                                    float rx, float ry, float rz, float sx, float sy, float sz)
+{
+    JceRuntime *rt = (JceRuntime *)user;
+    if (!rt || !rt->scene) return false;
+    JceTransform transform = {
+        .position = jce_v3(px, py, pz),
+        .rotation = jce_euler_to_q(rx, ry, rz),
+        .scale = jce_v3(sx, sy, sz)
+    };
+    return jce_scene_update_local_transform(rt->scene, (JceEntity)e, &transform);
+}
+
+static bool rt_script_set_local_affine(void *user, JceScriptEntity e,
+                                       float xx, float xy, float xz, float yx, float yy, float yz,
+                                       float zx, float zy, float zz, float px, float py, float pz)
+{
+    JceRuntime *rt = (JceRuntime *)user;
+    if (!rt || !rt->scene) return false;
+    const jce_mat4 local = {.raw = {
+        {xx, xy, xz, 0}, {yx, yy, yz, 0}, {zx, zy, zz, 0}, {px, py, pz, 1}
+    }};
+    JceTransform t;
+    if (!jce_m4_try_decompose_trs(&local, &t.position, &t.rotation, &t.scale)) return false;
+    return jce_scene_update_local_transform(rt->scene, (JceEntity)e, &t);
+}
+
 static bool rt_script_get_scale(void *user, JceScriptEntity e, float out[3])
 {
 	JceRuntime *rt = (JceRuntime *)user;
@@ -586,11 +638,7 @@ static void rt_script_set_scale(void *user, JceScriptEntity e,
 {
 	JceRuntime *rt = (JceRuntime *)user;
 	if (!rt || !rt->scene) return;
-	JceTransform *cur = jce_scene_get_transform(rt->scene, (JceEntity)e);
-	if (!cur) return;
-	JceTransform t = *cur;
-	t.scale.x = x; t.scale.y = y; t.scale.z = z;
-	jce_scene_set_transform(rt->scene, (JceEntity)e, &t);
+	jce_scene_set_local_scale(rt->scene, (JceEntity)e, jce_v3(x, y, z));
 }
 
 /* "Cut to the camera called X".  The vcam system owns the override, not the
@@ -2427,6 +2475,16 @@ void rt_script_install_vm(JceRuntime *rt)
 	host.stat_set       = rt_script_service_stat_set;
 	host.stat_get       = rt_script_service_stat_get;
 	host.stat_flush     = rt_script_service_stat_flush;
+    host.save_available = rt_script_store_available;
+    host.save_read = rt_script_store_read;
+    host.save_write = rt_script_store_write;
+    host.save_poll = rt_script_store_poll;
+    host.save_cancel = rt_script_store_cancel;
+    host.save_release = rt_script_store_release;
+    host.save_text_free = rt_script_store_text_free;
+    host.register_generated_glb = rt_script_register_generated_glb;
+    host.request_generated_glb = rt_script_request_generated_glb;
+    host.release_generated_glb = rt_script_release_generated_glb;
 	host.log            = rt_script_log;
 	host.get_script_param = rt_script_get_script_param;
 	host.get_script_param_text = rt_script_get_script_param_text;
@@ -2440,6 +2498,8 @@ void rt_script_install_vm(JceRuntime *rt)
 	host.get_world_position = rt_script_get_world_position;
 	host.line_set_points    = rt_script_line_set_points;
 	host.set_scale      = rt_script_set_scale;
+	host.set_local_trs  = rt_script_set_local_trs;
+	host.set_local_affine = rt_script_set_local_affine;
 	host.set_parent     = rt_script_set_parent;
 	host.get_parent     = rt_script_get_parent;
 	host.find_with_tag  = rt_script_find_with_tag;

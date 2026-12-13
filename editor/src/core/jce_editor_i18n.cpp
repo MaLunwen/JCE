@@ -1,10 +1,10 @@
 /*
  * jce_editor_i18n.cpp  Internationalisation implementation.
  *
- * Parses the JSON string tables in i18n/*.json from the PAK.
+ * Parses the JSON string tables under the PAK i18n directory.
  *
  * The set of locales is *discovered* at startup by walking the PAK
- * archive for entries that match ``i18n/<code>.json``. Adding a new
+ * archive for i18n/<code>.json or i18n/preview/<code>.json. Adding a new
  * translation therefore needs no code change at all — drop the JSON
  * into editor/resources/assets/i18n/, rebuild (CMake GLOB picks it up
  * and packs it into the editor PAK), and the locale appears in the
@@ -20,7 +20,9 @@
 #include "jce_editor_i18n.h"
 
 #include "jce_editor_alloc.h"
+#include "../text/jce_editor_arabic_label.h"
 
+#include <initializer_list>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,16 +37,13 @@ extern "C" {
 #define LOG_TAG       "i18n"
 #define MAX_STRINGS   16384
 #define MAX_KEY_LEN   128
-#define MAX_VALUE_LEN 1024   /* was 512; multibyte (Cyrillic ~1.8B/char) +
-                                longer locales (de/ru) overflowed 512 on the
-                                longest guide prose (~408 src chars). 1024 B
-                                clears the worst case (~755 B for ru). */
-#define MAX_EXPAND_LEN 2048
+#define MAX_EXPAND_LEN 8192
 #define MAX_EXPAND_DEPTH 6
 #define EXPAND_RING_SIZE 8
 #define MAX_CODE_LEN  16
 #define MAX_NATIVE_LEN 64
 #define I18N_DIR_PREFIX "i18n/"
+#define I18N_PREVIEW_PREFIX "i18n/preview/"
 #define I18N_FILE_SUFFIX ".json"
 #define I18N_META_KEY "_meta.nativeName"
 /* The catalog stores only admitted strings and an index sized for the
@@ -59,6 +58,7 @@ struct I18nTable {
     uint16_t *index;
     char *strings;
     uint32_t index_mask;
+    uint32_t count;
 };
 
 static uint32_t i18n_key_hash(const char *key)
@@ -85,7 +85,11 @@ static void i18n_table_index(I18nTable *table, uint32_t count)
 struct LocaleSlot {
     char code[MAX_CODE_LEN];
     char native_name[MAX_NATIVE_LEN];
-    char path[MAX_CODE_LEN + sizeof(I18N_DIR_PREFIX) + sizeof(I18N_FILE_SUFFIX)];
+    char fallback_code[MAX_CODE_LEN];
+    JceLocale fallback;
+    bool preview;
+    int coverage;
+    char path[MAX_CODE_LEN + sizeof(I18N_PREVIEW_PREFIX) + sizeof(I18N_FILE_SUFFIX)];
     I18nTable table;
 };
 
@@ -101,22 +105,65 @@ static struct {
 static char s_expand_ring[EXPAND_RING_SIZE][MAX_EXPAND_LEN];
 static int  s_expand_ring_index;
 
-/* ── JSON parser ──────────────────────────────────────────────────── */
+namespace {
+template<size_t InlineCapacity>
+struct TextScratch {
+    char local[InlineCapacity];
+    char *expanded;
+    size_t capacity;
+    size_t size;
 
-static size_t string_bytes(const char *text, size_t cap)
-{
-    size_t length = strlen(text);
-    return length < cap ? length + 1 : cap;
+    char *data() { return expanded ? expanded : local; }
+    void clear() { size = 0; data()[0] = 0; }
+    void release() {
+        if (expanded) ED_FREE(expanded);
+        expanded = nullptr;
+        capacity = 0;
+        clear();
+    }
+    bool append(const char *bytes, size_t n) {
+        if (n > SIZE_MAX - size - 1) return false;
+        const size_t needed = size + n + 1;
+        const size_t current = expanded ? capacity : InlineCapacity;
+        if (needed > current) {
+            const size_t reserve = current <= SIZE_MAX / 2 && current * 2 > needed
+                                 ? current * 2 : needed;
+            const bool was_local = !expanded;
+            char *p = static_cast<char *>(ED_REALLOC(expanded, reserve));
+            if (!p) return false;
+            if (was_local) memcpy(p, local, size);
+            expanded = p;
+            capacity = reserve;
+        }
+        memcpy(data() + size, bytes, n);
+        size += n;
+        data()[size] = 0;
+        return true;
+    }
+};
+
+constexpr unsigned LABEL_ID_RING = 16;
+constexpr unsigned COMBO_RING = 8;
+TextScratch<192> s_label_id_ring[LABEL_ID_RING] = {};
+TextScratch<1024> s_combo_ring[COMBO_RING] = {};
+unsigned s_label_id_idx = 0;
+unsigned s_combo_idx = 0;
 }
 
-static uint32_t pack_string(char *strings, uint32_t *offset, const char *text, size_t cap)
+/* ── JSON parser ──────────────────────────────────────────────────── */
+
+static uint32_t pack_string(char *strings, uint32_t *offset, const char *text)
 {
     const uint32_t start = *offset;
-    const size_t bytes = string_bytes(text, cap);
-    memcpy(strings + start, text, bytes - 1);
-    strings[start + bytes - 1] = '\0';
+    const size_t bytes = strlen(text) + 1;
+    memcpy(strings + start, text, bytes);
     *offset += (uint32_t)bytes;
     return start;
+}
+
+static bool i18n_is_metadata_key(const char *key)
+{
+    return strncmp(key, "_meta.", sizeof("_meta.") - 1) == 0;
 }
 
 static void parse_locale(const char *json, LocaleSlot *slot)
@@ -128,8 +175,9 @@ static void parse_locale(const char *json, LocaleSlot *slot)
     }
 
     uint32_t count = 0;
+    uint32_t metadata_count = 0;
     int overflow = 0;
-    size_t bytes = 0;
+    uint64_t bytes = 0;
     bool has_native_name = false;
     for (JceJson *item = jce_json_first_child(root); item;
          item = jce_json_next_sibling(item)) {
@@ -142,8 +190,12 @@ static void parse_locale(const char *json, LocaleSlot *slot)
             snprintf(slot->native_name, sizeof(slot->native_name), "%s", value);
             has_native_name = true;
         }
+        if (!slot->fallback_code[0] && strcmp(key, "_meta.fallback") == 0 &&
+            strlen(value) < sizeof(slot->fallback_code))
+            snprintf(slot->fallback_code, sizeof(slot->fallback_code), "%s", value);
         if (count >= MAX_STRINGS) continue;
-        bytes += string_bytes(key, MAX_KEY_LEN) + string_bytes(value, MAX_VALUE_LEN);
+        if (i18n_is_metadata_key(key)) ++metadata_count;
+        bytes += (uint64_t)strlen(key) + strlen(value) + 2;
         ++count;
     }
     if (overflow > 0)
@@ -153,8 +205,13 @@ static void parse_locale(const char *json, LocaleSlot *slot)
         uint32_t capacity = 1;
         while (capacity < count * 2) capacity *= 2;
         const size_t index_bytes = capacity * sizeof(uint16_t);
-        /* The admitted counts and lengths bound all offsets to < 19 MiB. */
-        auto *entries = (I18nEntry *)ED_MALLOC(count * sizeof(I18nEntry) + index_bytes + bytes);
+        const uint64_t allocation = count * sizeof(I18nEntry) + index_bytes + bytes;
+        if (allocation > UINT32_MAX) {
+            LOG_WARN(LOG_TAG, "catalog is too large for 32-bit string offsets: %s", slot->path);
+            jce_json_free(root);
+            return;
+        }
+        auto *entries = (I18nEntry *)ED_MALLOC((size_t)allocation);
         if (entries) {
             auto *index = (uint16_t *)(entries + count);
             char *strings = (char *)(index + capacity);
@@ -166,14 +223,15 @@ static void parse_locale(const char *json, LocaleSlot *slot)
                  item = jce_json_next_sibling(item)) {
                 const char *key = jce_json_member_key(item);
                 if (!key || !jce_json_is_string(item)) continue;
-                entries[i].key = pack_string(strings, &offset, key, MAX_KEY_LEN);
+                entries[i].key = pack_string(strings, &offset, key);
                 entries[i].value = pack_string(strings, &offset,
-                    jce_json_string_value(item, ""), MAX_VALUE_LEN);
+                    jce_json_string_value(item, ""));
                 ++i;
             }
-            slot->table = {entries, index, strings, capacity - 1};
+            slot->table = {entries, index, strings, capacity - 1, count};
             i18n_table_index(&slot->table, count);
-            LOG_INFO(LOG_TAG, "loaded %s (%u strings)", slot->path, count);
+            LOG_DEBUG(LOG_TAG, "loaded %s (UI keys=%u, metadata fields=%u)",
+                     slot->path, count - metadata_count, metadata_count);
         }
     }
     jce_json_free(root);
@@ -210,85 +268,71 @@ static const char *lookup_raw_value(JceLocale locale, const char *key, bool *out
 
     const uint32_t hash = i18n_key_hash(key);
     const char *value = lookup_in_table(locale_table(locale), key, hash);
+    if (!value && locale_in_range(locale) && s_i18n.slots[locale].fallback != JCE_LOCALE_EN)
+        value = lookup_in_table(locale_table(s_i18n.slots[locale].fallback), key, hash);
     if (!value && locale != JCE_LOCALE_EN)
         value = lookup_in_table(locale_table(JCE_LOCALE_EN), key, hash);
     if (value && out_found) *out_found = true;
     return value ? value : key;
 }
 
-static void append_char(char *dst, size_t cap, size_t *io_pos, char ch)
+/* Each substitution writes straight into the caller's buffer, so nested
+   substitutions do not reserve a second expansion buffer on the stack. */
+static bool append_text(char *dst, size_t cap, size_t &pos, const char *text, size_t length)
 {
-    if (!dst || !io_pos || cap == 0) return;
-    if (*io_pos + 1 >= cap) return;
-    dst[*io_pos] = ch;
-    (*io_pos)++;
+    const size_t space = cap - pos - 1;
+    size_t bytes = length < space ? length : space;
+    if (bytes < length) {
+        while (bytes && ((unsigned char)text[bytes] & 0xc0) == 0x80) --bytes;
+    }
+    memcpy(dst + pos, text, bytes);
+    pos += bytes;
+    return bytes == length;
 }
 
-static void append_cstr(char *dst, size_t cap, size_t *io_pos, const char *src)
+static bool expand_into(JceLocale locale, const char *src, char *dst, size_t cap, size_t &pos, int depth)
 {
-    if (!src) return;
     while (*src) {
-        append_char(dst, cap, io_pos, *src);
-        src++;
+        const char *open = strchr(src, '{');
+        if (!open) return append_text(dst, cap, pos, src, strlen(src));
+        if (!append_text(dst, cap, pos, src, (size_t)(open - src))) return false;
+        const char *end = strchr(open + 1, '}');
+        if (!end) return append_text(dst, cap, pos, open, strlen(open));
+
+        const size_t n = (size_t)(end - open - 1);
+        bool found = false;
+        const char *replacement = nullptr;
+        if (n && n < MAX_KEY_LEN && depth < MAX_EXPAND_DEPTH) {
+            char key[MAX_KEY_LEN];
+            memcpy(key, open + 1, n);
+            key[n] = '\0';
+            replacement = lookup_raw_value(locale, key, &found);
+        }
+        if (found) {
+            if (!expand_into(locale, replacement, dst, cap, pos, depth + 1)) return false;
+        } else if (!append_text(dst, cap, pos, open, n + 2)) {
+            return false;
+        }
+        src = end + 1;
     }
+    return true;
 }
 
-static void expand_placeholders(JceLocale locale, const char *src, char *dst, size_t cap, int depth)
+static void expand_placeholders(JceLocale locale, const char *src, char *dst, size_t cap)
 {
-    if (!dst || cap == 0) return;
-
-    size_t out_pos = 0;
-    dst[0] = '\0';
-    if (!src) return;
-
-    const char *p = src;
-    while (*p) {
-        if (*p == '{') {
-            const char *end = strchr(p + 1, '}');
-            if (end && end > p + 1) {
-                char token[MAX_KEY_LEN];
-                size_t token_len = (size_t)(end - (p + 1));
-                if (token_len >= sizeof(token))
-                    token_len = sizeof(token) - 1;
-                memcpy(token, p + 1, token_len);
-                token[token_len] = '\0';
-
-                bool found = false;
-                const char *replacement = lookup_raw_value(locale, token, &found);
-
-                if (found && depth < MAX_EXPAND_DEPTH) {
-                    char nested[MAX_EXPAND_LEN];
-                    expand_placeholders(locale, replacement, nested, sizeof(nested), depth + 1);
-                    append_cstr(dst, cap, &out_pos, nested);
-                } else {
-                    append_char(dst, cap, &out_pos, '{');
-                    append_cstr(dst, cap, &out_pos, token);
-                    append_char(dst, cap, &out_pos, '}');
-                }
-
-                p = end + 1;
-                continue;
-            }
-        }
-
-        append_char(dst, cap, &out_pos, *p);
-        p++;
-    }
-
-    dst[out_pos] = '\0';
+    size_t pos = 0;
+    expand_into(locale, src, dst, cap, pos, 0);
+    dst[pos] = '\0';
 }
 
 /* ── Locale discovery (PAK scan) ────────────────────────────────────── */
 
-/* Returns true when ``path`` matches ``i18n/<stem>.json`` with a stem
-   that is a plausible locale code (lower-case ASCII letters / digits /
-   underscores / hyphens, max MAX_CODE_LEN-1 chars). Extracts the stem
-   into ``out_code``. */
-static bool match_locale_path(const char *path, char out_code[MAX_CODE_LEN])
+/* Match direct JSON files in one of the two editor catalog directories. */
+static bool match_locale_path(const char *path, const char *prefix, char out_code[MAX_CODE_LEN])
 {
     if (!path) return false;
-    const size_t prefix_len = sizeof(I18N_DIR_PREFIX) - 1;
-    if (strncmp(path, I18N_DIR_PREFIX, prefix_len) != 0) return false;
+    const size_t prefix_len = strlen(prefix);
+    if (strncmp(path, prefix, prefix_len) != 0) return false;
     const char *stem = path + prefix_len;
     /* Reject nested paths like i18n/sub/foo.json — locales live flat. */
     if (strchr(stem, '/') || strchr(stem, '\\')) return false;
@@ -309,10 +353,22 @@ static bool match_locale_path(const char *path, char out_code[MAX_CODE_LEN])
     return true;
 }
 
+static char locale_char(char c)
+{
+    if (c == '-') return '_';
+    return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+}
+
+static bool same_code(const char *a, const char *b)
+{
+    while (*a && *b && locale_char(*a) == locale_char(*b)) { ++a; ++b; }
+    return *a == *b;
+}
+
 static int find_slot_by_code(const char *code)
 {
     for (int i = 0; i < s_i18n.count; i++) {
-        if (strcmp(s_i18n.slots[i].code, code) == 0) return i;
+        if (same_code(s_i18n.slots[i].code, code)) return i;
     }
     return -1;
 }
@@ -356,38 +412,43 @@ static int compare_slots(const void *a, const void *b)
 {
     const LocaleSlot *sa = (const LocaleSlot *)a;
     const LocaleSlot *sb = (const LocaleSlot *)b;
-    /* English is pinned to index 0 — handled by the caller before
-       sorting the remainder, but be defensive. */
-    if (strcmp(sa->code, "en") == 0) return -1;
-    if (strcmp(sb->code, "en") == 0) return  1;
     return strcmp(sa->code, sb->code);
 }
 
 static void discover_locales(const JcePakArchive *pak)
 {
-    s_i18n.count = 0;
+    /* Reserve the fallback even when an oversized PAK lists English last. */
+    s_i18n.count = 1;
+    strcpy(s_i18n.slots[0].code, "en");
+    strcpy(s_i18n.slots[0].path, "i18n/en.json");
     if (!pak) return;
 
-    uint32_t n = jce_pak_count(pak);
-    for (uint32_t i = 0; i < n && s_i18n.count < JCE_MAX_LOCALES; i++) {
-        const JcePakAsset *asset = jce_pak_get(pak, i);
-        if (!asset || !asset->path) continue;
+    const uint32_t n = jce_pak_count(pak);
+    int skipped = 0;
+    /* Full catalogs win name collisions and capacity slots, regardless of
+       the archive's hash order. en.json always occupies the first slot. */
+    for (const char *prefix : {I18N_DIR_PREFIX, I18N_PREVIEW_PREFIX}) {
+        const bool preview = strcmp(prefix, I18N_PREVIEW_PREFIX) == 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            const JcePakAsset *asset = jce_pak_get(pak, i);
+            char code[MAX_CODE_LEN];
+            if (!asset || !match_locale_path(asset->path, prefix, code)) continue;
+            if (find_slot_by_code(code) >= 0) continue;
+            if (s_i18n.count == JCE_MAX_LOCALES) {
+                ++skipped;
+                continue;
+            }
 
-        char code[MAX_CODE_LEN];
-        if (!match_locale_path(asset->path, code)) continue;
-        if (find_slot_by_code(code) >= 0) continue; /* duplicate guard */
-
-        LocaleSlot *slot = &s_i18n.slots[s_i18n.count++];
-        memset(slot, 0, sizeof(*slot));
-        strncpy(slot->code, code, sizeof(slot->code) - 1);
-        slot->code[sizeof(slot->code) - 1] = '\0';
-        snprintf(slot->path, sizeof(slot->path),
-                 I18N_DIR_PREFIX "%s" I18N_FILE_SUFFIX, code);
+            LocaleSlot &slot = s_i18n.slots[s_i18n.count++];
+            snprintf(slot.code, sizeof(slot.code), "%s", code);
+            snprintf(slot.path, sizeof(slot.path), "%s", asset->path);
+            slot.preview = preview;
+        }
     }
-
-    /* Sort: "en" first, then the rest alphabetically by code. */
-    if (s_i18n.count > 1)
-        qsort(s_i18n.slots, (size_t)s_i18n.count, sizeof(LocaleSlot), compare_slots);
+    if (skipped)
+        LOG_WARN(LOG_TAG, "locale limit %d: %d additional catalogs skipped", JCE_MAX_LOCALES, skipped);
+    if (s_i18n.count > 2)
+        qsort(s_i18n.slots + 1, (size_t)s_i18n.count - 1, sizeof(LocaleSlot), compare_slots);
 }
 
 /* ── Public API ────────────────────────────────────────────────────── */
@@ -401,8 +462,77 @@ const char *jce_editor_i18n_locale_code(JceLocale locale)
 JceLocale jce_editor_i18n_locale_from_code(const char *code)
 {
     if (!code) return JCE_LOCALE_EN;
-    int idx = find_slot_by_code(code);
-    if (idx >= 0) return (JceLocale)idx;
+    const int exact = find_slot_by_code(code);
+    if (exact >= 0) return exact;
+
+    /* Some settings use BCP 47 tags, others use SDL-style underscores. */
+    char tag[64];
+    const size_t length = strlen(code);
+    if (length == 0 || length >= sizeof(tag)) return JCE_LOCALE_EN;
+    for (size_t i = 0; i <= length; ++i) {
+        const char c = locale_char(code[i]);
+        if (c && c != '_' && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9'))
+            return JCE_LOCALE_EN;
+        tag[i] = c;
+    }
+
+    /* Script/region choices where simply stripping the region would select
+       the wrong installed translation. Preserve explicit Hant/Hans. */
+    char *rest = strchr(tag, '_');
+    if (rest) {
+        *rest++ = '\0';
+        const char *script = "";
+        const char *region = "";
+        for (char *part = rest; part && *part; ) {
+            char *next = strchr(part, '_');
+            if (next) *next++ = '\0';
+            const size_t n = strlen(part);
+            if (n <= 1) break; // extension or private-use sequence
+            if (n == 4 && !*script) script = part;
+            if ((n == 2 || (n == 3 && part[0] >= '0' && part[0] <= '9')) && !*region)
+                region = part;
+            part = next;
+        }
+        /* A regional entry can still match a tag with a script or extension,
+           for example pt-BR-u-nu-latn. Chinese script takes precedence. */
+        if (*region && !(strcmp(tag, "zh") == 0 && *script)) {
+            char candidate[64];
+            const int n = snprintf(candidate, sizeof(candidate), "%s_%s", tag, region);
+            if (n >= 0 && (size_t)n < sizeof(candidate)) {
+                const int regional = find_slot_by_code(candidate);
+                if (regional >= 0) return regional;
+            }
+        }
+        if (strcmp(tag, "zh") == 0) {
+            const bool traditional = *script ? strcmp(script, "hant") == 0 :
+                strcmp(region, "hk") == 0 || strcmp(region, "mo") == 0 || strcmp(region, "tw") == 0;
+            const int zh = find_slot_by_code(traditional ? "zh_tw" : "zh_cn");
+            if (zh >= 0) return zh;
+        }
+        if (strcmp(tag, "es") == 0 && strlen(region) == 2) {
+            static const char *const latam_regions[] = {
+                "ar", "bo", "cl", "co", "cr", "cu", "do", "ec", "gt", "hn", "mx",
+                "ni", "pa", "pe", "pr", "py", "sv", "us", "uy", "ve"
+            };
+            for (const char *r : latam_regions) {
+                if (strcmp(region, r) == 0) {
+                    const int latam = find_slot_by_code("es_419");
+                    if (latam >= 0) return latam;
+                    break;
+                }
+            }
+        }
+        const int base = find_slot_by_code(tag);
+        if (base >= 0) return base;
+    }
+    const char *alias = nullptr;
+    if (strcmp(tag, "nb") == 0) alias = "no";
+    else if (strcmp(tag, "zh") == 0) alias = "zh_cn";
+    else if (strcmp(tag, "pt") == 0) alias = "pt_br";
+    if (alias) {
+        const int match = find_slot_by_code(alias);
+        if (match >= 0) return match;
+    }
     return JCE_LOCALE_EN;
 }
 
@@ -412,6 +542,12 @@ const char *jce_editor_i18n_locale_native_name(JceLocale locale)
     return s_i18n.slots[locale].native_name;
 }
 
+int jce_editor_i18n_locale_preview_percent(JceLocale locale)
+{
+    if (!locale_in_range(locale) || !s_i18n.slots[locale].preview) return -1;
+    return s_i18n.slots[locale].coverage;
+}
+
 bool jce_editor_i18n_init(const JcePakArchive *pak)
 {
     jce_editor_i18n_shutdown();
@@ -419,24 +555,39 @@ bool jce_editor_i18n_init(const JcePakArchive *pak)
 
     discover_locales(pak);
 
-    /* English must exist — synthesise a placeholder slot otherwise so
-       that the rest of the code (and the language picker) can keep
-       running with key-as-value fallback. */
-    if (s_i18n.count == 0 || strcmp(s_i18n.slots[0].code, "en") != 0) {
+    if (!pak || !jce_pak_find(pak, s_i18n.slots[0].path))
         LOG_WARN(LOG_TAG, "no en.json found in editor PAK; falling back to keys");
-        const int keep = s_i18n.count < JCE_MAX_LOCALES ? s_i18n.count : JCE_MAX_LOCALES - 1;
-        memmove(&s_i18n.slots[1], &s_i18n.slots[0], (size_t)keep * sizeof(LocaleSlot));
-        s_i18n.count = keep + 1;
-        LocaleSlot *slot = &s_i18n.slots[0];
-        memset(slot, 0, sizeof(*slot));
-        strcpy(slot->code, "en");
-        strcpy(slot->native_name, "English");
-        snprintf(slot->path, sizeof(slot->path), "i18n/en.json");
-    }
-
     for (int i = 0; i < s_i18n.count; ++i)
         resolve_locale(pak, &s_i18n.slots[i]);
 
+    /* One direct parent, then English. The chain is bounded even if a
+       third-party pair of catalogs declares a cycle. */
+    for (int i = 1; i < s_i18n.count; ++i) {
+        LocaleSlot &slot = s_i18n.slots[i];
+        if (!slot.fallback_code[0]) {
+            const size_t length = strcspn(slot.code, "-_");
+            if (slot.code[length])
+                snprintf(slot.fallback_code, sizeof(slot.fallback_code), "%.*s",
+                         (int)length, slot.code);
+        }
+        const int parent = find_slot_by_code(slot.fallback_code);
+        slot.fallback = parent >= 0 && parent != i ? parent : JCE_LOCALE_EN;
+    }
+
+    const I18nTable &english = s_i18n.slots[JCE_LOCALE_EN].table;
+    for (int i = 1; i < s_i18n.count; ++i) {
+        LocaleSlot &slot = s_i18n.slots[i];
+        if (!slot.preview) continue;
+        unsigned total = 0, translated = 0;
+        for (uint32_t j = 0; j < english.count; ++j) {
+            const char *key = english.strings + english.entries[j].key;
+            if (i18n_is_metadata_key(key)) continue;
+            ++total;
+            const char *value = lookup_in_table(&slot.table, key, i18n_key_hash(key));
+            if (value && *value) ++translated;
+        }
+        slot.coverage = total ? (int)(100u * translated / total) : 0;
+    }
     LOG_INFO(LOG_TAG, "discovered %d locale(s)", s_i18n.count);
     s_i18n.initialized = true;
     return true;
@@ -448,6 +599,10 @@ void jce_editor_i18n_shutdown(void)
         ED_FREE(s_i18n.slots[i].table.entries);
     memset(&s_i18n, 0, sizeof(s_i18n));
     s_expand_ring_index = 0;
+    for (auto &slot : s_label_id_ring) slot.release();
+    for (auto &slot : s_combo_ring) slot.release();
+    s_label_id_idx = 0;
+    s_combo_idx = 0;
 }
 
 void jce_editor_i18n_set_locale(JceLocale locale)
@@ -472,7 +627,7 @@ const char *jce_editor_i18n(const char *key)
 
     char *expanded = s_expand_ring[s_expand_ring_index % EXPAND_RING_SIZE];
     s_expand_ring_index = (s_expand_ring_index + 1) % EXPAND_RING_SIZE;
-    expand_placeholders(s_i18n.active, raw, expanded, MAX_EXPAND_LEN, 0);
+    expand_placeholders(s_i18n.active, raw, expanded, MAX_EXPAND_LEN);
     return expanded;
 }
 
@@ -486,7 +641,7 @@ const char *jce_editor_i18n_or(const char *key, const char *fallback)
         return raw;
     char *expanded = s_expand_ring[s_expand_ring_index % EXPAND_RING_SIZE];
     s_expand_ring_index = (s_expand_ring_index + 1) % EXPAND_RING_SIZE;
-    expand_placeholders(s_i18n.active, raw, expanded, MAX_EXPAND_LEN, 0);
+    expand_placeholders(s_i18n.active, raw, expanded, MAX_EXPAND_LEN);
     return expanded;
 }
 
@@ -539,7 +694,7 @@ static bool search_label_matches(JceLocale locale, const char *label, const char
     if (search_contains(label, query)) return true;
     if (!strchr(label, '{')) return false;
     char expanded[MAX_EXPAND_LEN];
-    expand_placeholders(locale, label, expanded, sizeof(expanded), 0);
+    expand_placeholders(locale, label, expanded, sizeof(expanded));
     return search_contains(expanded, query);
 }
 
@@ -574,57 +729,54 @@ int jce_editor_i18n_locale_count(void)
     return s_i18n.count;
 }
 
-/* Rotating buffer pool for "label##id" strings. 16 slots avoids clobber
-   even when many widgets share a single ImGui::SameLine() row. */
-#define LABEL_ID_RING 16
-#define LABEL_ID_LEN  192
-static char s_label_id_ring[LABEL_ID_RING][LABEL_ID_LEN];
-static unsigned s_label_id_idx = 0;
+/* The API supports multiple outstanding labels within one UI submission.
+ * The common case fits in the local buffers. A long translation grows the
+ * individual slot on demand; later frames reuse its capacity. */
+const char *jce_editor_i18n_text(const char *key, const char *fallback)
+{
+    const char *logical = jce_editor_i18n_or(key, fallback);
+    // printf directives must reach the formatter in logical order.
+    if (strchr(logical, '%')) return logical;
+    char shaped[256];
+    const char *display = jce_editor_text::arabic_short_label(logical, shaped, sizeof(shaped));
+    if (display == logical) return logical;
+
+    auto &buffer = s_label_id_ring[s_label_id_idx++ % LABEL_ID_RING];
+    buffer.clear();
+    return buffer.append(display, strlen(display)) ? buffer.data() : logical;
+}
 
 const char *jce_editor_i18n_id(const char *key, const char *id_suffix)
 {
-    const char *txt = jce_editor_i18n(key);
-    char *buf = s_label_id_ring[s_label_id_idx % LABEL_ID_RING];
-    s_label_id_idx = (s_label_id_idx + 1) % LABEL_ID_RING;
-    /* The ImGui ID is encoded after "###" so it stays stable across
-       locale changes (the visible label may change but the ID does not).
-       We always include `key` in the ID portion because many call sites
-       reuse the same `id_suffix` for every widget in a component (e.g.
-       "uim", "uib", "wc", "j2d") — without `key` those widgets would
-       collide and ImGui would warn about conflicting IDs. */
-    if (key && key[0]) {
-        if (id_suffix && id_suffix[0])
-            snprintf(buf, LABEL_ID_LEN, "%s###%s.%s", txt, id_suffix, key);
-        else
-            snprintf(buf, LABEL_ID_LEN, "%s###%s", txt, key);
-    } else if (id_suffix && id_suffix[0]) {
-        snprintf(buf, LABEL_ID_LEN, "%s###%s", txt, id_suffix);
-    } else {
-        snprintf(buf, LABEL_ID_LEN, "%s", txt);
-    }
-    return buf;
-}
+    auto &buffer = s_label_id_ring[s_label_id_idx++ % LABEL_ID_RING];
+    buffer.clear();
+    char shaped[256];
+    const char *label = jce_editor_text::arabic_short_label(jce_editor_i18n(key), shaped, sizeof(shaped));
+    if (!buffer.append(label, strlen(label))) return key ? key : "";
 
-/* Combo NUL-separated string buffer pool. */
-#define COMBO_RING 8
-#define COMBO_LEN  1024
-static char s_combo_ring[COMBO_RING][COMBO_LEN];
-static unsigned s_combo_idx = 0;
+    const bool has_key = key && *key;
+    const bool has_suffix = id_suffix && *id_suffix;
+    if (has_key || has_suffix) {
+        if (!buffer.append("###", 3) ||
+            (has_suffix && !buffer.append(id_suffix, strlen(id_suffix))) ||
+            (has_suffix && has_key && !buffer.append(".", 1)) ||
+            (has_key && !buffer.append(key, strlen(key))))
+            return has_key ? key : id_suffix;
+    }
+    return buffer.data();
+}
 
 const char *jce_editor_i18n_combo(const char *const *keys, int count)
 {
-    char *buf = s_combo_ring[s_combo_idx % COMBO_RING];
-    s_combo_idx = (s_combo_idx + 1) % COMBO_RING;
-    size_t off = 0;
+    if (!keys || count <= 0) return "\0";
+    auto &buffer = s_combo_ring[s_combo_idx++ % COMBO_RING];
+    buffer.clear();
     for (int i = 0; i < count; ++i) {
-        const char *t = jce_editor_i18n(keys[i]);
-        size_t len = strlen(t);
-        if (off + len + 2 >= COMBO_LEN) break;
-        memcpy(buf + off, t, len);
-        off += len;
-        buf[off++] = '\0';
+        char shaped[256];
+        const char *item = jce_editor_text::arabic_short_label(jce_editor_i18n(keys[i]), shaped, sizeof(shaped));
+        /* append includes the item's terminator. The buffer supplies one
+         * further terminator for ImGui's double-NUL list. */
+        if (!buffer.append(item, strlen(item) + 1)) return "\0";
     }
-    if (off < COMBO_LEN) buf[off] = '\0';
-    else buf[COMBO_LEN - 1] = '\0';
-    return buf;
+    return buffer.data();
 }

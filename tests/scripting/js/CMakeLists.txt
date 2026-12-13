@@ -12,3 +12,5 @@ endif()
 jce_add_unit_test(test_jce_script_vm_js
 	SOURCES test_jce_script_vm_js.c
 	LINK    jce_core jce_script jce_script_vm_js)
+
+include("${CMAKE_CURRENT_LIST_DIR}/owned_text_controls.cmake")

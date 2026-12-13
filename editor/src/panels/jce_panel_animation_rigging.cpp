@@ -436,15 +436,21 @@ void draw_constraints_section(JceScene *scene, JceEntity e,
                  * their time on it before concluding the feature is broken. */
                 static const char *kLimbs[] = { "LeftArm", "RightArm",
                                                 "LeftLeg", "RightLeg" };
+                const char *limb_labels[] = {
+                    jce_editor_i18n_text("panel.animRig.limb.leftArm", nullptr),
+                    jce_editor_i18n_text("panel.animRig.limb.rightArm", nullptr),
+                    jce_editor_i18n_text("panel.animRig.limb.leftLeg", nullptr),
+                    jce_editor_i18n_text("panel.animRig.limb.rightLeg", nullptr)
+                };
                 int cur = -1;
                 for (int li = 0; li < 4; li++)
                     if (std::strcmp(c.root_bone, kLimbs[li]) == 0) cur = li;
-                const char *preview = (cur >= 0) ? kLimbs[cur] : "—";
+                const char *preview = (cur >= 0) ? limb_labels[cur] : "—";
                 if (ImGui::BeginCombo(jce_editor_i18n("panel.animRig.limb"),
                                       preview)) {
                     for (int li = 0; li < 4; li++) {
                         const bool sel = (cur == li);
-                        if (ImGui::Selectable(kLimbs[li], sel) && !sel) {
+                        if (ImGui::Selectable(limb_labels[li], sel) && !sel) {
                             /* Same shape as the kind combo just above: one
                              * batch per discrete pick, because the activate /
                              * deactivate pair track_edit() relies on never

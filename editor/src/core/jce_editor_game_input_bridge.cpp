@@ -250,6 +250,7 @@ void jce_editor_game_input_bridge_handle_event(
     }
     if (event->type == JCE_EVENT_WINDOW_FOCUS_LOST) {
         bridge->viewport.focused = false;
+        bridge->viewport.keyboard_focused = false;
         clear_sample(bridge);
         return;
     }

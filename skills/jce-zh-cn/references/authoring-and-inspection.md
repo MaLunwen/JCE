@@ -43,3 +43,9 @@ owner staging，不改变资产查找根，并记录有意的 semantic delta。�
 通过公开 packer 的实际 BOM 证明所选脚本 sidecar 和资产经过 staging 仍完整。
 保留可选字体原字节及对应的 pinned 许可记录，不强制它覆盖常用默认字体或
 进入默认依赖闭包。
+
+原生 Rml 文档须同时创作文字与滚动控件的几何尺寸。Rml 没有浏览器默认滚动条
+皮肤：overflow 容器需要明确的 `scrollbarvertical` 宽度及轨道/滑块样式。
+复用 `engine/ui/engine_settings.rml` 的机制，应用配色仍归自己的样式表。
+在小、大视口分别验证简短与溢出的多语种正文；标签正确不代表可滚动正文正确。
+修改文本、字体回退或通用绑定 owner 前，先核对实际边界及原生截图。

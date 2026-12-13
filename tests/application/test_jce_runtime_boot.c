@@ -10,6 +10,7 @@
 #include <jce/middleware/scene/jce_scene.h>
 #include <jce/middleware/scene/jce_sequencer.h>
 #include <jce/os/core/jce_filesystem.h>
+#include <jce/os/core/jce_alloc.h>
 #include <jce/resource/jce_archive_cook.h>
 #include <jce/resource/jce_image_decode.h>
 #include <jce/resource/jce_pak_loader.h>
@@ -19,9 +20,71 @@
 #include "unity.h"
 
 #include <string.h>
+#include <stdio.h>
 
-void setUp(void) {}
-void tearDown(void) {}
+#ifdef JCE_BOOT_IDENTITY_FAULT_OWNER
+/* Transparent dependency ports around the complete current Boot owner.
+ * This forces owner-boundary refusal, not vendor-wide allocator OOM. */
+static unsigned boot_alloc_attempts, boot_alloc_successes, boot_frees, boot_reads;
+static int boot_refuse_alloc, boot_read_mode;
+static void *boot_live_buffers[16];
+static JcePakArchive *boot_fault_pak;
+static void *boot_observed_malloc(size_t size)
+{
+    ++boot_alloc_attempts;
+    if (boot_refuse_alloc) return NULL;
+    void *bytes = jce_malloc(size);
+    if (bytes) {
+        for (size_t i=0;i<16;++i) if (!boot_live_buffers[i]) {
+            boot_live_buffers[i]=bytes; ++boot_alloc_successes; return bytes;
+        }
+        jce_free(bytes); return NULL;
+    }
+    return NULL;
+}
+static void boot_observed_free(void *bytes)
+{
+    if (bytes) {
+        ++boot_frees;
+        for (size_t i=0;i<16;++i) if (boot_live_buffers[i]==bytes)
+            boot_live_buffers[i]=NULL;
+    }
+    jce_free(bytes);
+}
+static size_t boot_observed_decompress(const JcePakArchive *pak,
+    const JcePakAsset *asset, void *out, size_t capacity)
+{
+    ++boot_reads;
+    if (boot_read_mode==1) return 0;
+    size_t size=jce_pak_decompress_ex(pak,asset,out,capacity);
+    return boot_read_mode==2 && size ? size-1 : size;
+}
+#define jce_malloc boot_observed_malloc
+#define jce_free boot_observed_free
+#define jce_pak_decompress_ex boot_observed_decompress
+#include JCE_BOOT_IDENTITY_FAULT_OWNER
+#undef jce_malloc
+#undef jce_free
+#undef jce_pak_decompress_ex
+#endif
+void setUp(void)
+{
+#ifdef JCE_BOOT_IDENTITY_FAULT_OWNER
+    boot_alloc_attempts=boot_alloc_successes=boot_frees=boot_reads=0;
+    boot_refuse_alloc=boot_read_mode=0;
+#endif
+}
+void tearDown(void)
+{
+#ifdef JCE_BOOT_IDENTITY_FAULT_OWNER
+    if (boot_fault_pak) { jce_pak_close(boot_fault_pak); boot_fault_pak=NULL; }
+    /* Negative omitted-free controls retain their real ownership witness,
+     * then release test-tracked buffers without laundering the owner count. */
+    for (size_t i=0;i<16;++i) if (boot_live_buffers[i]) {
+        jce_free(boot_live_buffers[i]);boot_live_buffers[i]=NULL;
+    }
+#endif
+}
 
 static const void *JCE_CALL test_pak_find(const JcePakArchive *pak,
                                           const char *path)
@@ -322,9 +385,99 @@ static void test_loads_pak_backed_material_references(void)
     jce_fs_set_pak_provider(NULL);
 }
 
+
+static void test_boot_identity_comes_only_from_admitted_boot_metadata(void)
+{
+    const char *json[] = {
+        "{\"contract\":\"jce.runtime_boot\",\"schema\":1,\"startup_scene\":\"\"}",
+        "{\"contract\":\"jce.runtime_boot\",\"schema\":1,\"startup_scene\":\"\",\"project_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"contract\":\"wrong\",\"schema\":1,\"project_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"contract\":\"jce.runtime_boot\",\"schema\":1,\"project_id\":\"bad\"}",
+        "{\"contract\":\"jce.runtime_boot\",\"schema\":1,\"project_id\":\"0123456789abcdef0123456789abcdef\",\"project_\\u0069d\":\"1123456789abcdef0123456789abcdef\"}",
+        "{\"contract\":\"jce.runtime_boot\",\"schema\":1,\"project_id\":\"0123456789abcdef0123456789abcdef\\u0000\"}"
+    };
+    JceProjectIdentityStatus expected[] = {JCE_PROJECT_IDENTITY_ABSENT,
+        JCE_PROJECT_IDENTITY_VALID, JCE_PROJECT_IDENTITY_INVALID,
+        JCE_PROJECT_IDENTITY_INVALID, JCE_PROJECT_IDENTITY_INVALID,
+        JCE_PROJECT_IDENTITY_INVALID};
+    for (unsigned i = 0; i < sizeof(json)/sizeof(json[0]) + 2; ++i) {
+        const bool missing = i == sizeof(json)/sizeof(json[0]);
+        const bool oversized = i == sizeof(json)/sizeof(json[0]) + 1;
+        size_t size = missing ? 2u : oversized ? JCE_PROJECT_IDENTITY_JSON_MAX_BYTES+1u : strlen(json[i]);
+        char *bytes = jce_malloc(size); TEST_ASSERT_NOT_NULL(bytes);
+        if (oversized) { memset(bytes, ' ', size); memcpy(bytes, "{}", 2); }
+        else memcpy(bytes, missing ? "{}" : json[i], size);
+        JceCookInput input = {missing ? "unrelated.json" : JCE_RUNTIME_BOOT_MANIFEST_PATH, bytes, size};
+        JceCookConfig config = {0}; void *blob = NULL; size_t blob_size = 0;
+        TEST_ASSERT_TRUE(jce_archive_cook(&input, 1, &config, &blob, &blob_size, NULL));
+        jce_free(bytes); JcePakArchive *pak = jce_pak_open_owned(blob, blob_size);
+        TEST_ASSERT_NOT_NULL(pak); char id[33] = "poison";
+        JceProjectIdentityStatus status = missing ? JCE_PROJECT_IDENTITY_ABSENT
+            : oversized ? JCE_PROJECT_IDENTITY_INVALID : expected[i];
+        TEST_ASSERT_EQUAL_INT(status, jce_runtime_boot_project_identity_load_pak(pak, id, sizeof(id)));
+        TEST_ASSERT_EQUAL_STRING(status == JCE_PROJECT_IDENTITY_VALID
+            ? "0123456789abcdef0123456789abcdef" : "", id);
+        TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+            jce_runtime_boot_project_identity_load_pak(pak, id, sizeof(id)-1));
+        TEST_ASSERT_EQUAL_STRING("", id); jce_pak_close(pak);
+    }
+    char id[33] = "poison";
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_runtime_boot_project_identity_load_pak(NULL, id, sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("", id);
+}
+
+
+#ifdef JCE_BOOT_IDENTITY_FAULT_OWNER
+static void test_boot_identity_faults_clear_output_and_retire_exact_buffer(void)
+{
+    static const char json[] = "{\"contract\":\"jce.runtime_boot\",\"schema\":1,"
+        "\"startup_scene\":\"\",\"project_id\":\"0123456789abcdef0123456789abcdef\"}";
+    JceCookInput input={JCE_RUNTIME_BOOT_MANIFEST_PATH,json,sizeof(json)-1};
+    JceCookConfig config={0};void *blob=NULL;size_t blob_size=0;
+    TEST_ASSERT_TRUE(jce_archive_cook(&input,1,&config,&blob,&blob_size,NULL));
+    JcePakArchive *pak=jce_pak_open_owned(blob,blob_size);TEST_ASSERT_NOT_NULL(pak);
+    boot_fault_pak=pak;
+    for (unsigned mode=0;mode<4;++mode) {
+        boot_alloc_attempts=boot_alloc_successes=boot_frees=boot_reads=0;
+        boot_refuse_alloc=mode==0;boot_read_mode=mode==1?1:mode==2?2:0;
+        char id[33]="poison";
+        JceProjectIdentityStatus status=jce_runtime_boot_project_identity_load_pak(pak,id,sizeof(id));
+        printf("BOOT_IDENTITY_FAULT mode=%u status=%d alloc_attempts=%u alloc_success=%u frees=%u reads=%u clear=%d\n",
+            mode,(int)status,boot_alloc_attempts,boot_alloc_successes,boot_frees,boot_reads,id[0]==0);
+        TEST_ASSERT_EQUAL_INT(mode==3?JCE_PROJECT_IDENTITY_VALID:JCE_PROJECT_IDENTITY_INVALID,status);
+        TEST_ASSERT_EQUAL_STRING(mode==3?"0123456789abcdef0123456789abcdef":"",id);
+        TEST_ASSERT_EQUAL_UINT(1,boot_alloc_attempts);
+        TEST_ASSERT_EQUAL_UINT(mode?1:0,boot_alloc_successes);
+        TEST_ASSERT_EQUAL_UINT(mode?1:0,boot_frees);
+        TEST_ASSERT_EQUAL_UINT(mode?1:0,boot_reads);
+    }
+    jce_pak_close(pak);boot_fault_pak=NULL;
+    size_t huge_size=JCE_PROJECT_IDENTITY_JSON_MAX_BYTES+1u;
+    char *huge=jce_malloc(huge_size);TEST_ASSERT_NOT_NULL(huge);
+    memset(huge,' ',huge_size);memcpy(huge,"{}",2);
+    input=(JceCookInput){JCE_RUNTIME_BOOT_MANIFEST_PATH,huge,huge_size};
+    TEST_ASSERT_TRUE(jce_archive_cook(&input,1,&config,&blob,&blob_size,NULL));
+    jce_free(huge);pak=jce_pak_open_owned(blob,blob_size);TEST_ASSERT_NOT_NULL(pak);
+    boot_fault_pak=pak;
+    boot_alloc_attempts=boot_alloc_successes=boot_frees=boot_reads=0;
+    char id[33]="poison";
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_runtime_boot_project_identity_load_pak(pak,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("",id);
+    TEST_ASSERT_EQUAL_UINT(0,boot_alloc_attempts);TEST_ASSERT_EQUAL_UINT(0,boot_reads);
+    printf("BOOT_IDENTITY_FAULT oversize_alloc_attempts=%u oversize_reads=%u\n",boot_alloc_attempts,boot_reads);
+    jce_pak_close(pak);boot_fault_pak=NULL;
+}
+#endif
+
 int main(void)
 {
     UNITY_BEGIN();
+#ifdef JCE_BOOT_IDENTITY_FAULT_OWNER
+    RUN_TEST(test_boot_identity_faults_clear_output_and_retire_exact_buffer);
+#endif
+    RUN_TEST(test_boot_identity_comes_only_from_admitted_boot_metadata);
     RUN_TEST(test_parse_accepts_relative_startup_scene);
     RUN_TEST(test_parse_rejects_wrong_contract);
     RUN_TEST(test_parse_rejects_host_path_escape);

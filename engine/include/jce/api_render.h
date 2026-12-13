@@ -21,6 +21,7 @@ extern "C" {
 #include <jce/renderer/jce_offscreen_target.h>
 #include <jce/renderer/jce_quality_preset.h>
 #include <jce/renderer/jce_render_pipeline.h>
+#include <jce/renderer/jce_depth_priming.h>
 #include <jce/renderer/jce_render_queue.h>
 #include <jce/renderer/jce_reflection_probe_bake.h>
 #include <jce/renderer/jce_scene_pick.h>

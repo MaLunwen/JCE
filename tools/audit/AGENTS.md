@@ -7,6 +7,13 @@ compares against `dedup_baseline.json`. Refresh a baseline only with the reviewe
 change that explains it. Prove new gates with positive and negative controls.
 Optional unavailable tools report SKIPPED explicitly; never call a skip a pass.
 
+workspace_inventory.py groups HEAD and index paths by their closest versioned
+AGENTS.md. Git porcelain reports staged, unstaged, untracked and unmerged work,
+including both ends of a reported rename. Root-owned paths share the `.` bucket.
+Ignored scratch/build products stay outside this inventory. Run it from the
+repository root, adding --json for individual paths. This is a read-only work
+list; layer and dependency checks stay with the existing architecture suite.
+
 The default failure transcript is build/reports/architecture-audit-failure.txt.
 An explicit --log keeps its caller-selected path and success/failure behavior;
 IO failure still preserves the real audit result. Legacy reports/ history is
@@ -34,7 +41,7 @@ remain separate checks. test_abi_ordered_prefix.py consumes the real emitter,
 diff and CLI, including a full-checker omitted-location ordinary-failure control;
 never update the baseline to mask a classification defect.
 
-Singleton state inventory excludes C++ using aliases, which own no storage,
+Singleton state inventory excludes C++ using and namespace aliases, which own no storage,
 while retaining mutable anonymous-namespace variables and callback-typed state.
 It consumes the shared cached/untracked-not-ignored working-tree inventory in
 strict mode, subtracting only Git-declared deletions; Git/read failures refuse
@@ -45,3 +52,13 @@ actual source declarations/files, temporary Git indexes, counted command ports
 and ordinary missing-classifier/untracked-wire assertion failures. These Python
 controls do not extend the lexical scanner to direct function-pointer syntax
 or certify native ownership/lifetime behavior.
+
+Direct cJSON_Parse* calls have one exact first-party owner:
+engine/src/os/core/jce_json.c. Dependency include permission for a sanctioned
+node-surgery bridge does not authorize a second parser entry. The existing
+dependency-boundaries gate enforces this even without the optional ownership
+matrix, preserving its source/vendor exclusions and masking comment/string
+decoys. This finite lexical control does not expand macros, evaluate build
+conditions or prove native parser concurrency. Its ordinary allowed-owner,
+allowed-node-bridge and rejected-bypass controls extend the registered
+tools/tests/test_host_pak_dependency_ownership.py suite.

@@ -16,6 +16,8 @@
 
 #include <bgfx/c99/bgfx.h>
 #include <limits.h>
+#include <math.h>
+#include <stdlib.h>  /* optional CPU-only compositor depth receipt */
 
 #define LOG_TAG "editor_bridge"
 
@@ -64,6 +66,8 @@ struct JceOffscreenTarget {
      * were created with `NULL, 0` and keeping them would present
      * uninitialised memory.  See jce_offscreen_target_prepare_keep. */
     bool fresh;
+    uint16_t prepared_depth_clear_flags; /* exact keep-depth policy from prepare */
+    uint8_t clear_palette_index;
 
     /* Explicit CPU diagnostics: one main-view tuple, never a view registry. */
     bool resource_diag, view_diag_valid;
@@ -74,6 +78,55 @@ struct JceOffscreenTarget {
 
     RetiredTarget retired[BRIDGE_RETIRE_SLOTS];
 };
+
+/* bgfx's pinned palette has 16 entries. The scene prepass owns 0 through 2.
+ * Hold each slot for the target's lifetime and keep freed slots unavailable
+ * through the current CPU submission. bgfx snapshots the palette at frame
+ * submission, so the render thread owns its in-flight copy. */
+enum { CLEAR_PALETTE_FIRST = 3, CLEAR_PALETTE_COUNT = 16 };
+static struct {
+    uint32_t submission;
+    uint16_t used;
+    uint16_t retired;
+} clear_palette;
+
+static void clear_palette_update_submission(void)
+{
+    const uint32_t submission = jce_renderer_offscreen_submission_index();
+    if (clear_palette.submission != submission) {
+        clear_palette.submission = submission;
+        clear_palette.retired = 0;
+    }
+}
+
+static uint8_t clear_palette_slot(JceOffscreenTarget *bridge)
+{
+    if (bridge->clear_palette_index)
+        return bridge->clear_palette_index;
+
+    clear_palette_update_submission();
+    const uint16_t unavailable = clear_palette.used | clear_palette.retired;
+    for (uint8_t index = CLEAR_PALETTE_FIRST; index < CLEAR_PALETTE_COUNT; ++index) {
+        const uint16_t bit = (uint16_t)(1u << index);
+        if (!(unavailable & bit)) {
+            clear_palette.used |= bit;
+            bridge->clear_palette_index = index;
+            return index;
+        }
+    }
+    return 0;
+}
+
+static void clear_palette_retire(JceOffscreenTarget *bridge)
+{
+    if (bridge->clear_palette_index) {
+        clear_palette_update_submission();
+        const uint16_t bit = (uint16_t)(1u << bridge->clear_palette_index);
+        clear_palette.used &= (uint16_t)~bit;
+        clear_palette.retired |= bit;
+        bridge->clear_palette_index = 0;
+    }
+}
 
 static const bgfx_caps_t *default_get_caps(void *user)
 { (void)user; return bgfx_get_caps(); }
@@ -522,6 +575,7 @@ void jce_offscreen_target_destroy(JceOffscreenTarget *bridge)
         if (*link)
             *link = bridge->next;
     }
+    clear_palette_retire(bridge);
     if (BGFX_HANDLE_IS_VALID(bridge->target_fbo)) {
         destroy_color_alias(bridge, &bridge->identity, &bridge->color_alias,
                             JCE_OFFSCREEN_REASON_WRAPPER_CLOSE);
@@ -541,10 +595,12 @@ void jce_offscreen_retirement_collect(const JceRenderer *renderer, uint32_t fram
 
 void jce_offscreen_retirement_shutdown(const JceRenderer *renderer)
 {
+    clear_palette.used = clear_palette.retired = 0;
     JceOffscreenTarget **head = jce_renderer_offscreen_head(renderer);
     while (*head) {
         JceOffscreenTarget *b = *head;
         *head = b->next;
+        b->clear_palette_index = 0;
         if (BGFX_HANDLE_IS_VALID(b->target_fbo)) {
             destroy_color_alias(b, &b->identity, &b->color_alias,
                                 JCE_OFFSCREEN_REASON_RENDERER_CLOSE);
@@ -627,14 +683,12 @@ bool jce_offscreen_target_prepare(JceOffscreenTarget *bridge,
 }
 
 static bool bridge_prepare_keep(JceOffscreenTarget *bridge,
-                                      uint32_t width,
-                                      uint32_t height,
-                                      const float *view16,
-                                      const float *proj16,
-                                      uint32_t clear_rgba,
-                                      bool keep_color,
-                                      bool keep_depth,
-                                      const char *view_name)
+                               uint32_t width, uint32_t height,
+                               const float *view16, const float *proj16,
+                               uint32_t fallback_rgba,
+                               const float clear_linear_rgba[4],
+                               bool keep_color, bool keep_depth,
+                               const char *view_name)
 {
     if (!bridge || !view16 || !proj16)
         return false;
@@ -672,7 +726,26 @@ static bool bridge_prepare_keep(JceOffscreenTarget *bridge,
     uint16_t clear_flags = 0u;
     if (!keep_color) clear_flags |= BGFX_CLEAR_COLOR;
     if (!keep_depth) clear_flags |= BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL;
-    bgfx_set_view_clear(bridge->view_id, clear_flags, clear_rgba, 1.0f, 0);
+    /* The compositor may reuse the exact same view id. Keep the authored
+     * depth-clear policy, including Camera Don't Clear; never infer it from
+     * a game name, a postfx type or the target's size. */
+    bridge->prepared_depth_clear_flags =
+        clear_flags & (BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL);
+    uint8_t palette_index = 0;
+    if (!keep_color && clear_linear_rgba &&
+        bridge->color_format == BGFX_TEXTURE_FORMAT_RGBA16F &&
+        isfinite(clear_linear_rgba[0]) && isfinite(clear_linear_rgba[1]) &&
+        isfinite(clear_linear_rgba[2]) && isfinite(clear_linear_rgba[3]))
+        palette_index = clear_palette_slot(bridge);
+
+    if (palette_index) {
+        bgfx_set_palette_color(palette_index, clear_linear_rgba);
+        bgfx_set_view_clear_mrt(bridge->view_id, clear_flags, 1.0f, 0, palette_index,
+                                UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX,
+                                UINT8_MAX, UINT8_MAX, UINT8_MAX);
+    } else {
+        bgfx_set_view_clear(bridge->view_id, clear_flags, fallback_rgba, 1.0f, 0);
+    }
     bgfx_set_view_transform(bridge->view_id, view16, proj16);
     bgfx_set_view_frame_buffer(bridge->view_id, fbo);
     view_resource_diag(bridge, width, height, rect_w, rect_h, fbo);
@@ -692,10 +765,21 @@ bool jce_offscreen_target_prepare_keep(JceOffscreenTarget *bridge,
                                       bool keep_depth,
                                       const char *view_name)
 {
+    return jce_offscreen_target_prepare_keep_linear(
+        bridge, width, height, view16, proj16, clear_rgba, NULL,
+        keep_color, keep_depth, view_name);
+}
+
+bool jce_offscreen_target_prepare_keep_linear(
+    JceOffscreenTarget *bridge, uint32_t width, uint32_t height,
+    const float *view16, const float *proj16, uint32_t fallback_rgba,
+    const float clear_linear_rgba[4], bool keep_color, bool keep_depth,
+    const char *view_name)
+{
     JceTraceScope scope = jce_trace_scope_begin("renderer.view_configure");
     bool succeeded = bridge_prepare_keep(bridge, width, height, view16, proj16,
-                                        clear_rgba, keep_color, keep_depth,
-                                        view_name);
+                                        fallback_rgba, clear_linear_rgba,
+                                        keep_color, keep_depth, view_name);
     jce_trace_scope_end(scope, succeeded ? JCE_TRACE_TASK_SUCCEEDED
                               : bridge ? JCE_TRACE_TASK_FAILED
                                        : JCE_TRACE_TASK_CANCELLED);
@@ -805,7 +889,25 @@ void jce_offscreen_target_composite_texture(
     bgfx_set_view_name(view_id, "Renderer/OffscreenComposite", INT32_MAX);
     bgfx_set_view_frame_buffer(view_id, bridge->target_fbo);
     bgfx_set_view_rect(view_id, 0, 0, width, height);
-    bgfx_set_view_clear(view_id, BGFX_CLEAR_NONE, 0, 1.0f, 0);
+    /* JCE_PARITY_PRESENT_DEPTH_V2: a fullscreen composite can reuse the
+     * bridge's OWN main view id. The old CLEAR_NONE stomped the earlier
+     * prepare_keep depth clear, so later depth-tested UI saw stale depth.
+     * Restore ONLY the prepared depth/stencil policy in that case. This also
+     * preserves authored Camera Don't Clear instead of unconditionally
+     * resetting depth. A DIFFERENT-view composite still uses CLEAR_NONE. */
+    const bool same_view_presentation = view_id == bridge->view_id;
+    const uint16_t depth_clear = same_view_presentation
+        ? bridge->prepared_depth_clear_flags : BGFX_CLEAR_NONE;
+    bgfx_set_view_clear(view_id, depth_clear, 0, 1.0f, 0);
+    if (same_view_presentation && getenv("JCE_LOG_PRESENT_DEPTH")) {
+        static unsigned s_receipts = 0u;
+        if (s_receipts++ < 2u)
+            LOG_WARN(LOG_TAG,
+                "parity presentation depth: same-view=1 view=%u fbo=%u "
+                "clear=%s (CPU configuration, not GPU proof)",
+                (unsigned)view_id, (unsigned)bridge->target_fbo.idx,
+                depth_clear ? "depth+stencil" : "none (authored keep-depth)");
+    }
     jce_mat4 view = jce_m4_identity();
     jce_mat4 proj = jce_m4_ortho(0.0f, (float)width, (float)height, 0.0f,
                                  0.0f, 100.0f, caps->homogeneousDepth);

@@ -252,6 +252,47 @@ static void test_os_pause_and_zero_drawable_resize_watch_never_resize_or_draw(vo
     TEST_ASSERT_EQUAL_UINT(1,resizes);TEST_ASSERT_EQUAL_UINT(1,window_resizes);TEST_ASSERT_EQUAL_UINT(1,iterations);
 }
 
+static void JCE_CALL count_focus_loss(JceLifecycleEvent event, void *user)
+{
+    if (event == JCE_LIFECYCLE_FOCUS_LOST) ++*(unsigned *)user;
+}
+
+static void test_hidden_window_stops_drawing_and_show_recovers_without_focus(void)
+{
+    TEST_ASSERT_TRUE(engine_drawable_allowed(&engine));
+    SDL_Event event = {0};
+    event.type = SDL_EVENT_WINDOW_HIDDEN;
+    engine_host_lifecycle_event(&engine.host_lifecycle, engine.window, SDL_EVENT_WINDOW_FOCUS_LOST);
+    unsigned loss_count = 0;
+    const JceLifecycleHandle listener = jce_lifecycle_register(count_focus_loss, 0, &loss_count);
+    TEST_ASSERT_NOT_EQUAL(0, listener.id);
+    flags = JCE_WINDOW_HIDDEN;
+    TEST_ASSERT_TRUE(jce_resize_event_watch(&engine, &event));
+    engine_host_lifecycle_event(&engine.host_lifecycle, engine.window, event.type);
+    TEST_ASSERT_EQUAL_UINT(1, loss_count);
+    TEST_ASSERT_TRUE(engine.host_lifecycle.render_blocked);
+    TEST_ASSERT_EQUAL_UINT(JCE_ENGINE_DRAWABLE_MINIMIZED, engine.host_lifecycle.drawable_reason);
+    TEST_ASSERT_FALSE(jce_lifecycle_is_paused());
+    TEST_ASSERT_FALSE(engine_drawable_allowed(&engine));
+    jce_lifecycle_unregister(listener);
+
+    event.type = SDL_EVENT_WINDOW_EXPOSED;
+    TEST_ASSERT_TRUE(jce_resize_event_watch(&engine, &event));
+    TEST_ASSERT_EQUAL_UINT(0, iterations);
+    TEST_ASSERT_EQUAL_UINT(0, resizes);
+
+    event.type = SDL_EVENT_WINDOW_SHOWN;
+    flags = 0;
+    TEST_ASSERT_TRUE(jce_resize_event_watch(&engine, &event));
+    engine_host_lifecycle_event(&engine.host_lifecycle, engine.window, event.type);
+    TEST_ASSERT_TRUE(engine_drawable_allowed(&engine));
+    TEST_ASSERT_FALSE(jce_lifecycle_is_focused());
+    TEST_ASSERT_EQUAL_UINT(1, iterations);
+    TEST_ASSERT_EQUAL_UINT(1, resizes);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, engine_host_step_dt(&engine.host_lifecycle, .1f));
+    TEST_ASSERT_EQUAL_FLOAT(.016f, engine_host_step_dt(&engine.host_lifecycle, .016f));
+}
+
 static JceTraceEvent drawable_events[1024];
 static uint32_t drawable_event_count;
 static uint64_t drawable_packet;
@@ -487,6 +528,7 @@ int main(void)
     RUN_TEST(test_restoration_uses_actual_focus_and_discards_one_wall_interval);
     RUN_TEST(test_finite_background_dt_and_same_pacing_owner_consumes_low_cap);
     RUN_TEST(test_os_pause_and_zero_drawable_resize_watch_never_resize_or_draw);
+    RUN_TEST(test_hidden_window_stops_drawing_and_show_recovers_without_focus);
     RUN_TEST(test_drawable_trace_initial_repeat_size_and_generation);
     RUN_TEST(test_drawable_trace_simultaneous_reasons_and_restore);
     RUN_TEST(test_drawable_trace_unknown_extent_and_flags_are_not_known_zero);

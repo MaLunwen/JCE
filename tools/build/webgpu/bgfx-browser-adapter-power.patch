@@ -1,0 +1,36 @@
+--- a/glcontext_html5.cpp
++++ b/glcontext_html5.cpp
+@@ -11,6 +11,7 @@
+ #	if BGFX_USE_HTML5
+ 
+ #		include "emscripten.h"
++#		include "jce_web_adapter_power.h"
+ 
+ // from emscripten gl.c, because we're not going to go
+ // through egl
+@@ -74,6 +75,7 @@
+ 		const bimg::ImageBlockInfo& depthStecilBlockInfo = bimg::getBlockInfo(bimg::TextureFormat::Enum(_resolution.formatDepthStencil) );
+ 
+ 		emscripten_webgl_init_context_attributes(&s_attrs);
++		s_attrs.powerPreference = jce_web_adapter_power_preference();
+ 		s_attrs.alpha                     = 0 != colorBlockInfo.aBits;
+ 		s_attrs.premultipliedAlpha        = false;
+ 		s_attrs.depth                     = 0 != depthStecilBlockInfo.depthBits;
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -1,4 +1,5 @@
+ #include <emscripten/emscripten.h>
++#include "jce_web_adapter_power.h"
+ #include <stdlib.h>
+ #include <stdio.h>
+ /*
+@@ -942,7 +943,8 @@
+ 					{
+ 						.nextInChain          = NULL,
+ 						.featureLevel         = WGPUFeatureLevel_Undefined,
+-						.powerPreference      = WGPUPowerPreference_HighPerformance,
++						.powerPreference      = jce_web_adapter_power_preference() == 1
++							? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance,
+ 						.forceFallbackAdapter = false,
+ 						.backendType          = WGPUBackendType_Undefined,
+ 						.compatibleSurface    = NULL,

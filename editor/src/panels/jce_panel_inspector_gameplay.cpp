@@ -462,11 +462,16 @@ void draw_comp_vegetation_scatter(JceVegetationScatterComponent *vs,
      * Pick the shape here; order matches JceVegetationScatterComponent.mesh_shape
      * (0=cube,1=sphere,2=plane,3=capsule,4=cylinder). */
     if (vs->mesh_path[0] == '\0') {
-        static const char *const kShapes[] = { "Cube", "Sphere", "Plane", "Capsule", "Cylinder" };
+        static const char *const kShapes[] = {
+            "menu.gameObject.createCube",
+            "menu.gameObject.createSphere",
+            "menu.gameObject.createPlane",
+            "inspector.shape.capsule",
+            "menu.gameObject.createCylinder"
+        };
         int shp = (vs->mesh_shape < 0 || vs->mesh_shape > 4) ? 0 : vs->mesh_shape;
-        ImGui::TextUnformatted(jce_editor_i18n_id("inspector.vegetationScatter.primitive",
-                                                  "Primitive (no mesh)"));
-        if (ImGui::Combo("##veg_primitive", &shp, kShapes, 5)) {
+        ImGui::TextUnformatted(jce_editor_i18n_text("inspector.vegetationScatter.primitive", nullptr));
+        if (ImGui::Combo("##veg_primitive", &shp, jce_editor_i18n_combo(kShapes, IM_ARRAYSIZE(kShapes)))) {
             vs->mesh_shape = shp; ch = true;
         }
     }
@@ -479,7 +484,7 @@ void draw_comp_vegetation_scatter(JceVegetationScatterComponent *vs,
     /* Density mask (large-world #8a): a grayscale texture whose R channel over
      * the area rect modulates per-instance keep-probability — sparse where dark,
      * dense where bright.  Empty = uniform density. */
-    ImGui::TextUnformatted(jce_editor_i18n_id("inspector.vegetationScatter.densityMask",
+    ImGui::TextUnformatted(jce_editor_i18n_text("inspector.vegetationScatter.densityMask",
                                               "Density Mask (grayscale)"));
     if (jce_draw_path_input_asset("##veg_density_mask", vs->density_mask_path,
                                   sizeof vs->density_mask_path, JCE_ASSET_KIND_TEXTURE))
@@ -536,7 +541,7 @@ void draw_comp_vegetation_scatter(JceVegetationScatterComponent *vs,
         if (ImGui::Button(jce_editor_i18n_id("inspector.vegetationScatter.clearEmpty", "Clear"))) {
             memset(vs->density_paint, 0, sizeof vs->density_paint); ch = true;
         }
-        ImGui::TextDisabled("(%s)", jce_editor_i18n_id("inspector.vegetationScatter.paintNote",
+        ImGui::TextDisabled("(%s)", jce_editor_i18n_text("inspector.vegetationScatter.paintNote",
             "Arm 'Paint in Scene' + drag on the terrain to carve density."));
     }
 
@@ -1513,14 +1518,14 @@ static void draw_script_params(JceScriptComponent *scr)
 
     if (decl_n > 0) {
         ImGui::TextDisabled("%s",
-            jce_editor_i18n_id("inspector.script.declaredBy",
+            jce_editor_i18n_text("inspector.script.declaredBy",
                                "declared by the script:"));
         ImGui::SameLine();
         ImGui::Text("%d", decl_n);
         if (missing > 0) {
             ImGui::SameLine();
             ImGui::TextDisabled("(%d %s)", missing,
-                jce_editor_i18n_id("inspector.script.notAdded", "not added"));
+                jce_editor_i18n_text("inspector.script.notAdded", "not added"));
         }
         ImGui::SameLine();
         ImGui::BeginDisabled(missing == 0);
@@ -1543,7 +1548,7 @@ static void draw_script_params(JceScriptComponent *scr)
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", jce_editor_i18n_id(
+            ImGui::SetTooltip("%s", jce_editor_i18n_text(
                 "inspector.script.syncHint",
                 "Adds every @export the script declares, with its default. "
                 "Values you have already set are kept, and parameters the "
@@ -1604,10 +1609,10 @@ static void draw_script_params(JceScriptComponent *scr)
              * way once a script has changed under a scene. */
             if (undeclared) {
                 ImGui::SameLine();
-                ImGui::TextDisabled("%s", jce_editor_i18n_id(
+                ImGui::TextDisabled("%s", jce_editor_i18n_text(
                     "inspector.script.undeclared", "(not declared)"));
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", jce_editor_i18n_id(
+                    ImGui::SetTooltip("%s", jce_editor_i18n_text(
                         "inspector.script.undeclaredHint",
                         "The script no longer declares an @export with "
                         "this name. The value is kept -- remove the row "

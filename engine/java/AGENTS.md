@@ -35,7 +35,7 @@ verify ownership and exception order; they do not certify a physical JVM/GPU run
 3. **ABI handshake is mandatory.** `JceRuntime`'s static initializer calls `nativeApiVersion()` and rejects a mismatch against `EXPECTED_API_VERSION`. Bump that constant in lockstep with `project(JCE VERSION ...)` in the root `CMakeLists.txt`.
 4. **`JceRuntime.Result` mirrors `JceAppResult`** (`jce_engine.h`) ordinal-for-ordinal. Never collapse it back into a boolean: callers need to tell a clean quit from an error quit.
 5. **No third-party Java deps** — JDK only. No Gradle plugins, no Kotlin.
-6. **The bridge knows no game.** The app descriptor arrives through the generic `jce_app_get_desc()` contract (`JCE_MAIN()` in `<jce/application/jce_main.h>`); never reference a specific game's factory.
+6. **The bridge knows no game.** The app descriptor is registered through the fixed-signature `jce_app_register_desc_v1()` entry (`JCE_MAIN()` in `<jce/application/jce_main.h>`), using the producer's size with the public sized setter. Rebuild legacy by-value factory objects; never reference a specific game's factory.
 7. **Config/PAK paths cross via system properties** (`jce.config.path`, `jce.pak.path`) — set in Java, read in C with `System.getProperty`.
 
 ## Don't

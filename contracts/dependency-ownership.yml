@@ -35,7 +35,7 @@ capabilities:
       - engine/tools_include/
       - tools/
     link_whitelist: [jce_core, jce_platform, jce_renderer, jce_resource, jce_scene,
-      jce_audio, jce_video, jce_ui, jce_save, jce_application, jce_ai_dispatch, jce_cook,
+      jce_audio, jce_video, jce_hevc_image, jce_ui, jce_save, jce_application, jce_ai_dispatch, jce_cook,
       jce_tool_cli_bootstrap, jce_tool_cli_io, jce_bundle_pack, jce_ibl_bake]
     notes: covers SDL_iostream/atomic/thread/mutex/timer/cpuinfo/filesystem/stdinc etc.
       CLI bootstrap owns UTF-8 argv via SDL_main only; CLI IO owns private SDL_iostream
@@ -271,9 +271,16 @@ capabilities:
     owner: miniaudio
     version: "0.11.25"
     facade: jce_audio_*
-    include_whitelist: [engine/src/middleware/audio/, engine/src/resource/, tools/]
+    include_whitelist: [engine/src/middleware/audio/, engine/src/media/midi/jce_miniaudio_midi_backend.h, engine/src/resource/, tools/]
     link_whitelist: [jce_audio, jce_resource, jce_cook]
     forbidden_alternatives: [SDL audio, OpenAL, second mixer]
+
+  - capability: midi-channel-messages
+    owner: choc
+    version: "cci.20230918"
+    facade: private JCE MIDI channel-message reader
+    include_whitelist: [engine/src/media/midi/jce_midi_reader.cpp]
+    link_whitelist: [jce_audio, jce_cook, jce_bundle_pack]
 
   - capability: codec-opus
     owner: opus
@@ -307,9 +314,9 @@ capabilities:
 
   - capability: codec-patented
     owner: vendored fdk-aac / openh264 / libhevc
-    facade: jce video/audio modules, compile-gated JCE_ENABLE_PATENTED_CODECS
+    facade: jce video/audio and HEIC image import, compile-gated JCE_ENABLE_PATENTED_CODECS
     include_whitelist: [engine/src/middleware/video/, engine/src/middleware/audio/]
-    link_whitelist: [jce_video, jce_audio]
+    link_whitelist: [jce_video, jce_audio, jce_hevc_image]
     notes: release default ON (editor legacy import), dist FORCES OFF, conan neutral. ADR pending.
 
   - capability: scripting-lua

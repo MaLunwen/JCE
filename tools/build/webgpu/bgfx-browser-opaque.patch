@@ -1,0 +1,88 @@
+--- a/renderer_webgpu.h
++++ b/renderer_webgpu.h
+@@ -8,4 +8,5 @@
+ 
+ #include "renderer.h"
++#include "jce_webgpu_opaque.h"
+ 
+ #define USE_WEBGPU_DYNAMIC_LIB (0 \
+@@ -529,4 +530,5 @@
+ 		uint16_t jceFade = UINT16_MAX;
+ 		uint16_t jceAlpha = UINT16_MAX;
++		JceWebGpuOpaque jceOpaque;
+ 		UniformBuffer* m_constantBuffer;
+ 
+@@ -588,4 +590,6 @@
+ 			wgpuRelease(prime);
+ 			wgpuRelease(shade);
++			wgpuRelease(opaque);
++			wgpuRelease(directOpaque);
+ 		}
+ 
+@@ -594,4 +598,6 @@
+ 		WGPURenderPipeline  prime;
+ 		WGPURenderPipeline  shade;
++		WGPURenderPipeline  opaque;
++		WGPURenderPipeline  directOpaque;
+ 	};
+ 
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -2963,4 +2963,28 @@
+ 					WGPUStencilOperation_Keep, WGPUStencilOperation_Zero };
+ 				renderPipeline->shade = wgpuDeviceCreateRenderPipeline(m_device, &renderPipelineDesc);
++				// Share the depth/stencil state and layout with the ordinary shade.
++				const auto* fs = program.m_fsh;
++				const auto specialize = [&](bool direct) -> WGPURenderPipeline
++				{
++					const auto source = fs->jceOpaque.source(
++						{ (const char*)fs->m_code->data, fs->m_code->size }, fs->m_size, direct);
++					if (source.empty()) return nullptr;
++					WGPUShaderSourceWGSL wgsl = {};
++					wgsl.chain.sType = WGPUSType_ShaderSourceWGSL;
++					wgsl.code = {source.data(), source.size()};
++					WGPUShaderModuleDescriptor desc = {};
++					desc.nextInChain = &wgsl.chain;
++					desc.label = WGPU_STRING_VIEW_INIT;
++					WGPUShaderModule module = wgpuDeviceCreateShaderModule(m_device, &desc);
++					if (!module) return nullptr;
++					fragmentState.module = module;
++					const auto pipeline = wgpuDeviceCreateRenderPipeline(m_device, &renderPipelineDesc);
++					fragmentState.module = fs->m_module;
++					wgpuRelease(module);
++					return pipeline;
++				};
++				renderPipeline->opaque = specialize(false);
++				if (renderPipeline->opaque)
++					renderPipeline->directOpaque = specialize(true);
+ 			}
+ 			wgpuRelease(pipelineLayout);
+@@ -3497,4 +3521,5 @@
+ 		m_numUniforms   = count;
+ 		jceFade = jceAlpha = UINT16_MAX;
++		jceOpaque = {};
+ 		m_numTextures   = 0;
+ 
+@@ -3660,4 +3685,5 @@
+ 						if (fragment && regCount == 1 && (~kUniformMask & type) == UniformType::Vec4)
+ 						{
++							jceOpaque.reflect(name, regIndex);
+ 							if (0 == bx::strCmp(name, "u_lodFade")) jceFade = regIndex;
+ 							if (0 == bx::strCmp(name, "u_emissiveFactor")) jceAlpha = regIndex;
+@@ -6208,8 +6234,14 @@
+ 					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.prime) );
+ 					emit();
+-					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.shade) );
++					auto shade = renderPipeline.shade;
++					if (renderPipeline.opaque && program.m_fsh->jceOpaque.matches(m_fsScratch, fsSize))
++					{
++						shade = renderPipeline.directOpaque && program.m_fsh->jceOpaque.directLighting(m_fsScratch, fsSize)
++							? renderPipeline.directOpaque : renderPipeline.opaque;
++					}
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, shade) );
+ 					emit();
+ 					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0) );
+-					boundRenderPipeline = renderPipeline.shade;
++					boundRenderPipeline = shade;
+ 				};
+ 

@@ -44,7 +44,11 @@ addToLibrary({
     JceWebGlQueryContext.kind = 0;
     JceWebGlQueryContext.api = JceWebGlQueryContext.shading = JceWebGlQueryContext.renderer = '';
   },
-  $jceWebGlObserveActualContext__deps: ['$GL', '$JceWebGlQueryContext', '$jceWebGlInvalidateContext'],
+  $jceWebGlCanvasInvalidated__deps: ['$JceWebGlQueryContext', '$jceWebGlInvalidateContext'],
+  $jceWebGlCanvasInvalidated: function(event) {
+    if (event.currentTarget === JceWebGlQueryContext.canvas) jceWebGlInvalidateContext();
+  },
+  $jceWebGlObserveActualContext__deps: ['$GL', '$JceWebGlQueryContext', '$jceWebGlInvalidateContext', '$jceWebGlCanvasInvalidated'],
   $jceWebGlObserveActualContext: function() {
     var cache = JceWebGlQueryContext;
     if (!GLctx || !GL.currentContext || GLctx.isContextLost()) {
@@ -67,8 +71,7 @@ addToLibrary({
       var canvas = GLctx.canvas;
       if (canvas && typeof canvas.addEventListener === 'function') {
         cache.canvas = canvas;
-        cache.lost = function() {if (cache.canvas === canvas) jceWebGlInvalidateContext();};
-        cache.restored = function() {if (cache.canvas === canvas) jceWebGlInvalidateContext();};
+        cache.lost = cache.restored = jceWebGlCanvasInvalidated;
         canvas.addEventListener('webglcontextlost', cache.lost);
         canvas.addEventListener('webglcontextrestored', cache.restored);
       }

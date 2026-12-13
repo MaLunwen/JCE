@@ -1,5 +1,30 @@
 # engine/src/os/platform — Platform / OS Wrappers (L2)
 
+Independent `JceProcessLease` ownership lives in `jce_process_lease.c` and its
+private native adapter. It never borrows the legacy application singleton or
+activation mapping. The caller supplies a fully qualified UTF-8 leaf under
+trusted stable parents. No truncate, unlink, inferred name, parent creation or
+hostile ancestor-containment promise exists. Only ACQUIRED permits use;
+UNAVAILABLE can still return a cleanup-only owner. Windows close failure keeps
+OPEN for retry. POSIX close uncertainty retains UNCERTAIN and permanently revokes
+the fd: never retry a possibly reused descriptor. Same-owner calls are serialized
+by the caller; independent owners contend through real OS file ownership.
+
+`jce_host_get_app_data_folder` wraps SDL_GetPrefPath with explicit portable name
+components, complete normalized output and paired SDL_free. Selected Unix SDL
+requires empty/relative effective XDG/HOME refusal before it can create folders.
+Environment configuration remains frozen during lookup. Project identity, Store
+write admission, borrower draining and per-project directory creation belong to
+their higher-layer caller, not this adapter. No Core/Resource dependency upward.
+
+The rationale follows [close(2)](https://man7.org/linux/man-pages/man2/close.2.html),
+[CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+and [SDL_GetPrefPath](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath).
+Do not infer POSIX 2024 close semantics for older/Linux implementations. Focused
+controls under `tests/os/platform/process_lease` separate actual Windows child
+contention from counted POSIX fault ports; neither certifies XP, other native
+systems, remote filesystems, GPU or an application's complete shutdown.
+
 `jce_gl_entry_native_internal.h` owns the private GL function-pointer ABI used
 by Renderer capability queries. It derives the type from official SDL OpenGL
 scalar/calling-convention declarations; Win32 stdcall must not be replaced by
@@ -65,8 +90,8 @@ Existing caller-selected feature levels are preserved.
 
 | Header | TU | Role |
 |--------|----|------|
-| `jce_window.h` | `jce_window.c` (+ `jce_window_internal.h`, `jce_window_modal_loop.c`) | Window create/destroy, native handle, viewport letterbox, `jce_window_set_title()` (thin SDL_SetWindowTitle wrapper) |
-| `jce_window_event.h` | (in `jce_window.c`) | Window event dispatch. **P3-B.3**: `jce_engine_event` (L6) also inspects window events here to emit `jce_lifecycle_emit(FOCUS_GAINED/LOST/PAUSE/RESUME)` — see SDL event-to-lifecycle mapping table below. |
+| `jce_window.h` | `jce_window.c` (+ `jce_window_internal.h`, `jce_window_modal_loop.c`) | Window create/destroy, native handle, viewport letterbox, system reduced-motion preference (Web and Windows), `jce_window_set_title()` (thin SDL_SetWindowTitle wrapper) |
+| `jce_window_event.h` | `jce_window_event.c` | Window event dispatch in Application; callback-scoped drop payload adaptation in this Platform TU. **P3-B.3**: `jce_engine_event` (L6) also inspects window events here to emit `jce_lifecycle_emit(FOCUS_GAINED/LOST/PAUSE/RESUME)` — see SDL event-to-lifecycle mapping table below. |
 | `jce_input.h` / `jce_input_actions.h` / `jce_input_record.h` | `jce_input.c` / `jce_input_actions.c` / `jce_input_record.c` | Keyboard/mouse, action mapping, record-and-replay |
 | `jce_keys.h` | (header) | Key constants — values match SDL_SCANCODE_* (no conversion overhead) |
 | `jce_gamepad.h` | (in `jce_input.c`) | Gamepad enumeration + state |
@@ -336,6 +361,13 @@ Ranked source LUID and preference index are distinct from the classic adapter
 index and its predicted first-match identity. This port does not inspect CCD
 or change the display routing, link imports, or public SDK ABI.
 
+The private GL observer matches the current context's GL_RENDERER against one
+complete, bounded classic DXGI enumeration. Match the full UTF-8 descriptor
+with only an optional /PCIe/SSE2 or /PCI/SSE2 suffix. Duplicate names,
+software matches, invalid PCI keys, incomplete enumeration and unsupported
+platforms leave both identifiers zero. The result identifies a model only.
+It never selects a GPU or proves display routing or process ownership.
+
 Private Web sample-query interop stays in jce_webgl_query_internal.c/.h and
 jce_webgl_interop.c/.js. A linker wrap reaches the actual Emscripten proc-address
 entry; the CPU pointer probe proves that seam separately from physical WebGL.
@@ -474,3 +506,12 @@ Symbol initialization, ordinary symbol fallback and sampler lifetime stay with
 the Core owner. There is no public ABI, global lookup cache or linker shim.
 Typed-port controls and real x86/x64 calling-convention controls are separate
 from exact-guest import admission and complete Editor/GPU qualification.
+
+The private browser launch adapter in jce_web_launch_internal.h reads the
+first decoded backend query value and probes the WebGPU API. Keep the URL,
+game parameters and fragment intact. The renderer owns fallback policy.
+
+Apple surface ownership lives in jce_window_apple.inc.h. Recreate the SDL
+surface only when the next candidate changes the required window family.
+Release the old GL context before its window. jce_apple_gl_bridge.h and
+jce_apple_vulkan_libraries.h are shared private provider contracts.

@@ -50,9 +50,11 @@ bool jce_editor_kpi_game_capture_finished(
 /* Process-global QA controller used by the editor host and Game View panel.
  * It owns only schedule state; rendering/readback stays in scene/.
  * The explicit size "natural" retains ordinary viewport admission and extent.
- * It photographs one Play session; Stop closes new requests but retains an
- * accepted readback until its terminal result. Default/numeric sizes retain
- * the deterministic capture policy, including restart on a later Play. */
+ * All sizes photograph only the first Play session in this configuration;
+ * Stop closes new requests but retains an accepted readback until its actual
+ * terminal result. Default/numeric sizes keep deterministic extent/focus, but
+ * a later Play never rearms or overwrites the configured image paths. Shutdown
+ * reports an unresolved readback separately and never invents success. */
 bool jce_editor_kpi_game_capture_global_configure(
     const char *shots_spec, const char *size_spec,
     char *error, size_t error_size);

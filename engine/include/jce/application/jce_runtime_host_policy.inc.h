@@ -7,6 +7,8 @@
 #include <jce/application/jce_runtime.h>
 #include <string.h>
 
+typedef bool (*JceRuntimeHostVisibility)(const void *window);
+
 typedef struct JceRuntimeHostPolicy {
     JceRuntime *runtime; /* borrowed; close policy before runtime destruction */
     JceLifecycleHandle listener;
@@ -15,6 +17,9 @@ typedef struct JceRuntimeHostPolicy {
     bool initialized, native_window, run_in_background, manual_pause;
     bool blocked, discard_resume_step, temporary_fps, audio_pause_owned;
     bool prior_background, published_background, background_owned;
+    JceRuntimeHostVisibility window_visible;
+    const void *window;
+    bool non_focusable; /* creation flag, not the current focus state */
 } JceRuntimeHostPolicy;
 
 static inline void jce_runtime_host_policy_tick(JceRuntimeHostPolicy *state,
@@ -25,9 +30,14 @@ static inline void jce_runtime_host_policy_tick(JceRuntimeHostPolicy *state,
     int target;
     if (!state || !state->initialized) return;
     state->manual_pause = manual_pause;
-    focused = !state->native_window || jce_lifecycle_is_focused();
+    focused = !state->native_window || (!state->non_focusable && jce_lifecycle_is_focused());
     paused = state->native_window && jce_lifecycle_is_paused();
-    blocked = manual_pause || paused || (!focused && !state->run_in_background);
+    /* A non-activating host cannot receive focus. Only a positive
+     * visibility observation substitutes for it, never a hidden window. */
+    const bool visible = !focused && state->window_visible &&
+        state->window_visible(state->window);
+    blocked = manual_pause || paused || (!focused && !state->run_in_background &&
+                                          !(state->non_focusable && visible));
     /* Background PlayerLoop hooks share the same effective pause permission;
      * foreground auxiliary hooks retain their documented dispatch frequency. */
     const bool background = state->run_in_background && !manual_pause && !paused;
@@ -44,7 +54,9 @@ static inline void jce_runtime_host_policy_tick(JceRuntimeHostPolicy *state,
         else jce_runtime_resume_audio(state->runtime);
         if (!state->initialized || state->transition != transition) return;
     }
-    temporary = manual_pause || paused || !focused;
+    /* Keep pacing the live scene normally when it is unfocused but visible.
+     * Hosts without reliable visibility retain their background pacing. */
+    temporary = blocked || (!focused && !visible);
     if (temporary) {
         if (!state->temporary_fps ||
             jce_engine_get_target_fps() != state->last_temporary_fps)
@@ -67,9 +79,10 @@ static void JCE_CALL jce_runtime_host_policy_event(JceLifecycleEvent event, void
         event == JCE_LIFECYCLE_PAUSE || event == JCE_LIFECYCLE_RESUME)
         jce_runtime_host_policy_tick(state, state->manual_pause);
 }
-static inline bool jce_runtime_host_policy_begin(JceRuntimeHostPolicy *state,
+static inline bool jce_runtime_host_policy_begin_observed(JceRuntimeHostPolicy *state,
     JceRuntime *runtime, bool run_in_background, bool native_window,
-    int paused_fps, int background_fps)
+    int paused_fps, int background_fps,
+    JceRuntimeHostVisibility window_visible, const void *window, bool non_focusable)
 {
     if (!state) return false;
     if (state->initialized) return true;
@@ -77,6 +90,9 @@ static inline bool jce_runtime_host_policy_begin(JceRuntimeHostPolicy *state,
     state->runtime = runtime;
     state->run_in_background = run_in_background;
     state->native_window = native_window;
+    state->non_focusable = non_focusable;
+    state->window_visible = window_visible;
+    state->window = window;
     state->running_fps = jce_engine_get_target_fps();
     state->paused_fps = paused_fps < 0 ? 0 : paused_fps;
     state->background_fps = background_fps < 0 ? 0 : background_fps;
@@ -90,11 +106,27 @@ static inline bool jce_runtime_host_policy_begin(JceRuntimeHostPolicy *state,
     jce_runtime_host_policy_tick(state, false);
     return true;
 }
+static inline bool jce_runtime_host_policy_begin_windowed(JceRuntimeHostPolicy *state,
+    JceRuntime *runtime, bool run_in_background, bool native_window,
+    int paused_fps, int background_fps, JceRuntimeHostVisibility window_visible, const void *window)
+{
+    return jce_runtime_host_policy_begin_observed(state, runtime, run_in_background,
+        native_window, paused_fps, background_fps, window_visible, window, false);
+}
+static inline bool jce_runtime_host_policy_begin(JceRuntimeHostPolicy *state,
+    JceRuntime *runtime, bool run_in_background, bool native_window,
+    int paused_fps, int background_fps)
+{
+    return jce_runtime_host_policy_begin_windowed(state, runtime, run_in_background,
+        native_window, paused_fps, background_fps, NULL, NULL);
+}
+
 static inline bool jce_runtime_host_policy_focus_step_allowed(const JceRuntimeHostPolicy *state)
 {
     return state && state->initialized && (!state->native_window ||
         (!jce_lifecycle_is_paused() &&
-         (jce_lifecycle_is_focused() || state->run_in_background)));
+         ((!state->non_focusable && jce_lifecycle_is_focused()) || state->run_in_background ||
+          (state->non_focusable && state->window_visible && state->window_visible(state->window)))));
 }
 static inline bool jce_runtime_host_policy_step(JceRuntimeHostPolicy *state,
                                                bool manual_pause, float *dt)
@@ -112,8 +144,10 @@ static inline bool jce_runtime_host_policy_step(JceRuntimeHostPolicy *state,
 static inline bool jce_runtime_host_policy_draw(const JceRuntimeHostPolicy *state,
                                                bool explicit_capture)
 {
+    /* The engine owns drawable visibility. A visible window still needs its
+     * scene drawn when a different window or control has keyboard focus. */
     return state && state->initialized && (!state->native_window || explicit_capture ||
-        (jce_lifecycle_is_focused() && !jce_lifecycle_is_paused()));
+        !jce_lifecycle_is_paused());
 }
 static inline void jce_runtime_host_policy_end(JceRuntimeHostPolicy *state)
 {

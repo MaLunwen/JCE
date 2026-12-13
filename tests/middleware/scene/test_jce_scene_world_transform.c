@@ -248,6 +248,27 @@ static void test_reparent_preserves_world_matrix(void)
     jce_scene_destroy(s);
 }
 
+static void test_reparent_under_reflected_parent_preserves_world(void)
+{
+    JceScene *scene = jce_scene_create();
+    JceEntity child = jce_scene_create_entity(scene, "child");
+    JceEntity parent = jce_scene_create_entity(scene, "mirror");
+    JceTransform mirror = mk_trs(jce_v3(-4, 1, 2), jce_v3(2, -2, 2));
+    JceTransform object = mk_trs(jce_v3(1, 3, -2), jce_v3(1, 1.5f, 0.75f));
+    mirror.rotation = jce_q_from_euler(0.3f, -0.4f, 0.2f);
+    object.rotation = jce_q_from_euler(-0.7f, 1.0f, 0.1f);
+    jce_scene_set_transform(scene, parent, &mirror);
+    jce_scene_set_transform(scene, child, &object);
+    const jce_mat4 before = jce_scene_get_world_matrix(scene, child);
+    TEST_ASSERT_TRUE(jce_scene_reparent(scene, child, parent, true));
+    jce_mat4 after = jce_scene_get_world_matrix(scene, child);
+    assert_matrix_close(&before, &after);
+    TEST_ASSERT_TRUE(jce_scene_reparent(scene, child, JCE_ENTITY_INVALID, true));
+    after = jce_scene_get_world_matrix(scene, child);
+    assert_matrix_close(&before, &after);
+    jce_scene_destroy(scene);
+}
+
 static void test_reparent_preserves_transform_across_table_move(void)
 {
     JceScene *s = jce_scene_create();
@@ -471,6 +492,7 @@ int main(void)
     RUN_TEST(test_pivot_component_serializes_round_trip);
     RUN_TEST(test_set_pivot_world_position_preserves_model_matrix);
     RUN_TEST(test_reparent_preserves_world_matrix);
+    RUN_TEST(test_reparent_under_reflected_parent_preserves_world);
     RUN_TEST(test_reparent_preserves_transform_across_table_move);
     RUN_TEST(test_reparent_preserves_pivoted_model_matrix);
     RUN_TEST(test_unparent_preserves_world_matrix);

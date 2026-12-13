@@ -34,12 +34,14 @@ bool rt_viewport_initialize(JceRuntime *rt, struct JcePlatformServices *services
     const JceRuntimeCreateOptions *options, size_t options_size)
 {
     JceRuntimeCreateOptions initial = {0};
-    if ((!options && options_size) || (options_size && options_size < sizeof initial)) {
+    const size_t viewport_bytes = offsetof(JceRuntimeCreateOptions, viewport_height)
+        + sizeof initial.viewport_height;
+    if ((!options && options_size) || (options_size && options_size < viewport_bytes)) {
         LOG_ERROR(LOG_TAG, "runtime creation rejected reason=invalid_viewport_options_size bytes=%zu minimum=%zu",
-            options_size, sizeof initial);
+            options_size, viewport_bytes);
         return false;
     }
-    if (options && options_size) memcpy(&initial, options, sizeof initial);
+    if (options && options_size) memcpy(&initial, options, viewport_bytes);
     if (!viewport_dimensions_valid(initial.viewport_width, initial.viewport_height)) {
         LOG_ERROR(LOG_TAG, "runtime creation rejected reason=invalid_initial_viewport width=%g height=%g",
             (double)initial.viewport_width, (double)initial.viewport_height);

@@ -17,22 +17,43 @@ def git(root, *args):
     return p.stdout
 
 
+def paths(root, *args):
+    return {name for name in git(root, *args).decode("utf-8", "surrogateescape").split("\0") if name}
+
+
+def valid_wrapper(contents):
+    return (len(contents.splitlines()) <= 15 and b"exec(compile(" in contents
+            and b'"tools/' in contents)
+
+
 def violations(root):
     contract = json.loads((root / "contracts/source-layout.json").read_text(encoding="utf-8"))
-    paths = [p for p in git(root, "ls-files", "-z").decode("utf-8").split("\0") if p]
-    if not paths:
+    tracked = paths(root, "ls-files", "--cached", "-z")
+    if not tracked:
         raise RuntimeError("refusing an empty inventory")
     forbidden = contract["scratch_roots"] + contract["private_implementation_roots"] + contract["protected_original_copies"]
     failures = []
-    for p in paths:
+    for p in sorted(tracked):
         if any(p.startswith(s) if s.endswith("/") else p == s for s in forbidden):
             failures.append("local/private/upstream content tracked: " + p)
         if p.startswith("contracts/") and re.search(r"(?:plan|verification|audit|migration|limits)-20\d\d-", Path(p).name):
             failures.append("dated delivery record belongs under local docs/: " + p)
-        if p.startswith("scripts/") and p.endswith(".py"):
-            text = (root / p).read_text(encoding="utf-8")
-            if len(text.splitlines()) > 15 or 'exec(compile(' not in text or '"tools/' not in text:
-                failures.append("manual Python entrypoint contains backend logic: " + p)
+    # The staged wrapper is what would ship. Inspect it even when the worktree
+    # version was deleted or fixed after staging. New/modified live wrappers
+    # get the same gate before staging. Other untracked files remain private.
+    manual = contract["manual_entrypoints"]
+    unmerged = paths(root, "diff", "--name-only", "--diff-filter=U", "-z", "--", manual)
+    for p in sorted(p for p in tracked if p.startswith(manual) and p.endswith(".py")):
+        if p in unmerged:
+            failures.append("unmerged manual entrypoint: " + p)
+        elif not valid_wrapper(git(root, "show", ":" + p)):
+            failures.append("staged manual Python entrypoint contains backend logic: " + p)
+    live = paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", manual)
+    deleted = paths(root, "ls-files", "--deleted", "-z", "--", manual)
+    for p in sorted(p for p in live - deleted - unmerged if p.endswith(".py")):
+        source = root / p
+        if source.is_symlink() or not valid_wrapper(source.read_bytes()):
+            failures.append("worktree manual Python entrypoint contains backend logic: " + p)
     return failures
 
 
@@ -65,8 +86,20 @@ def self_check():
             git(root, "add", path)
             assert violations(root), path
             git(root, "rm", "--cached", "--", path)
+            q.unlink()
         assert not violations(root)
-    print("source-layout self-check: PASS (4 public roots, 5 negative controls)")
+        wrapper = root / "scripts/probe.py"
+        wrapper.write_bytes(b"backend()\n")
+        assert violations(root), "untracked backend"
+        git(root, "add", "--", "scripts/probe.py")
+        wrapper.write_bytes(b'exec(compile("tools/probe.py"))\n')
+        assert any("staged" in item for item in violations(root)), "bad staged, good worktree"
+        git(root, "add", "--", "scripts/probe.py")
+        wrapper.write_bytes(b"backend()\n")
+        assert any("worktree" in item for item in violations(root)), "good staged, bad worktree"
+        wrapper.unlink()
+        assert not violations(root), "staged wrapper deleted in the worktree"
+    print("source-layout self-check: PASS (4 public roots, 5 negative controls); staged/worktree controls: PASS")
 
 
 def main():

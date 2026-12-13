@@ -22,6 +22,7 @@
 #include "renderer/jce_render_encoder.h"
 #include "jce_pbr_custom_trace_internal.h"
 #include "jce_model_toon_hair_internal.h"
+#include "jce_pbr_receive_override.h"
 #include "jce_pbr_depth_internal.h"
 #include "jce_renderer_lifecycle_internal.h"
 #include "jce_pbr_cull_override.h"
@@ -72,6 +73,7 @@ static struct {
  * valid" is a second thing that can be left stale. */
 static float s_uv_override[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 bool jce_pbr_force_two_sided = false;
+bool jce_pbr_force_receive_shadows_off = false;
 
 static bgfx_uniform_handle_t s_albedo;
 static bgfx_uniform_handle_t s_metal_rough;
@@ -353,8 +355,8 @@ uint32_t jce_pbr_material_stencil(const JcePbrMaterial *mat)
 uint64_t jce_pbr_material_render_state(const JcePbrMaterial *mat)
 {
     /* Base: colour write + MSAA, always.  OPAQUE / MASK keep the default
-     * depth test + write + back-face cull.  BLEND enables standard
-     * src-alpha / inv-src-alpha blending and disables depth write so
+     * depth test + write + back-face cull. BLEND selects an equation
+     * and disables depth write so
      * overlapping transparent surfaces composite correctly (they are
      * already sorted back-to-front by the caller). */
     uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
@@ -382,11 +384,20 @@ uint64_t jce_pbr_material_render_state(const JcePbrMaterial *mat)
             state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR,
                                            BGFX_STATE_BLEND_ZERO);
             break;
+        case JCE_BLEND_PREMULTIPLIED_ALPHA:
+            /* RGB already includes coverage. Source alpha remains coverage. */
+            state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                           BGFX_STATE_BLEND_INV_SRC_ALPHA);
+            break;
         case JCE_BLEND_NONE:
         case JCE_BLEND_ALPHA:
         default:
-            state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA,
-                                           BGFX_STATE_BLEND_INV_SRC_ALPHA);
+            /* The source RGB is straight color. Alpha already represents
+             * coverage and must contribute once, so an opaque destination
+             * remains opaque after compositing. */
+            state |= BGFX_STATE_BLEND_FUNC_SEPARATE(
+                BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+                BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
             break;
         }
         /* No BGFX_STATE_WRITE_Z: transparent surfaces must not occlude
@@ -500,7 +511,7 @@ void jce_pbr_material_bind_texture_overrides(
         effective_normal_scale,
         (mat->double_sided || jce_pbr_force_two_sided) ? 1.0f : 0.0f,
         s_view_mode,
-        mat->receive_shadows_off ? 1.0f : 0.0f
+        jce_pbr_receive_shadows_off(mat->receive_shadows_off) ? 1.0f : 0.0f
     };
     jce_enc_set_uniform(s_mu.normal_scale, normal_scale, 1);
 
@@ -653,6 +664,45 @@ static void resolve_sibling_path(const JceFileSystem *fs,
         safe_copy(io, io_sz, joined);
 }
 
+/* Resolve project-rooted `shaders/` material graph bytecode when the editor
+ * reads an absolute/host .mat.json.  Shipped/isolated VFS paths remain owned
+ * by the VFS, and other relative paths retain sibling semantics.  The project
+ * asset namespace is the nearest `materials/` sibling root, not the editor's
+ * process cwd and not a parent outside that root. */
+static bool custom_project_shader_path(const JceFileSystem *fs,
+                                       const char *mat_path, const char *rel,
+                                       char *out, size_t out_size)
+{
+    const char *segment;
+    size_t prefix_len, rel_len;
+    char target[512];
+    if (fs || !mat_path || !rel || strncmp(rel, "shaders/", 8) != 0 ||
+        strstr(rel, "..") || !out || !out_size) return false;
+    rel_len = strlen(rel);
+    for (segment = mat_path; *segment; ++segment) {
+        const char *name = "materials";
+        const char *p = segment;
+        size_t n;
+        if (segment != mat_path && segment[-1] != '/' && segment[-1] != '\\')
+            continue;
+        for (n = 0; n < 9; ++n) {
+            char c = p[n];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != name[n]) break;
+        }
+        if (n != 9 || (p[9] != '/' && p[9] != '\\')) continue;
+        prefix_len = (size_t)(segment - mat_path);
+        if (prefix_len + rel_len + 1 > sizeof(target) ||
+            prefix_len + rel_len + 1 > out_size) return false;
+        memcpy(target, mat_path, prefix_len);
+        memcpy(target + prefix_len, rel, rel_len + 1);
+        if (!jce_fs_host_exists_file(target)) return false;
+        safe_copy(out, out_size, target);
+        return true;
+    }
+    return false;
+}
+
 /* Process-wide cache of graph-generated programs keyed by material path.
  *
  * jce_pbr_material_load_json has many callers (scene loader, thumbnails,
@@ -697,13 +747,17 @@ static void custom_blob_path(const JceFileSystem *fs, const char *mat_path,
         char resolved[512];
         safe_copy(resolved, sizeof(resolved), cand);
         resolve_sibling_path(fs, mat_path, resolved, sizeof(resolved));
-        if (material_path_exists(fs, resolved)) {
+        if (material_path_exists(fs, resolved) ||
+            custom_project_shader_path(fs, mat_path, cand,
+                                       resolved, sizeof(resolved))) {
             safe_copy(out, out_sz, resolved);
             return;
         }
     }
     safe_copy(out, out_sz, rel);
     resolve_sibling_path(fs, mat_path, out, out_sz);
+    if (!material_path_exists(fs, out))
+        (void)custom_project_shader_path(fs, mat_path, rel, out, out_sz);
 }
 
 /* The explicit shaders/ namespace can reference shared engine stages. Project
@@ -888,6 +942,7 @@ void jce_pbr_material_shutdown(void)
     s_view_mode = 0.0f;
     memset(s_uv_override, 0, sizeof(s_uv_override));
     jce_pbr_force_two_sided = false;
+    jce_pbr_force_receive_shadows_off = false;
 }
 
 /* ================================================================== */
@@ -1131,8 +1186,10 @@ static bool pbr_material_load_json_depth(const JceFileSystem *fs,
     out->uv_tiling[1]     = (float)json_number(props, "uvTilingY",  (double)out->uv_tiling[1]);
     out->uv_offset[0]     = (float)json_number(props, "uvOffsetX",  (double)out->uv_offset[0]);
     out->uv_offset[1]     = (float)json_number(props, "uvOffsetY",  (double)out->uv_offset[1]);
-    out->blend_mode       = (JceBlendMode)(int)json_number(props, "blendMode",
-                                                           (double)out->blend_mode);
+    const double blend_mode = json_number(props, "blendMode", (double)out->blend_mode);
+    if (blend_mode >= JCE_BLEND_NONE && blend_mode <= JCE_BLEND_PREMULTIPLIED_ALPHA &&
+        blend_mode == (int)blend_mode)
+        out->blend_mode = (JceBlendMode)(int)blend_mode;
     out->stencil_func       = (uint8_t)json_number(props, "stencilFunc",      (double)out->stencil_func);
     out->stencil_ref        = (uint8_t)json_number(props, "stencilRef",       (double)out->stencil_ref);
     out->stencil_read_mask  = (uint8_t)json_number(props, "stencilReadMask",  (double)out->stencil_read_mask);

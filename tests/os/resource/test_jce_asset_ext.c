@@ -34,7 +34,7 @@ static void test_texture_extensions(void)
 {
     static const char *const tex[] = {
         "a.png", "a.jpg", "a.jpeg", "a.bmp", "a.tga",
-        "a.dds", "a.ktx", "a.ktx2", "a.hdr", "a.webp", "a.psd", "a.gif",
+        "a.dds", "a.ktx", "a.ktx2", "a.hdr", "a.webp", "a.psd", "a.gif", "a.HEIC", "a.heif",
     };
     for (size_t i = 0; i < sizeof(tex) / sizeof(tex[0]); ++i) {
         TEST_ASSERT_EQUAL_INT_MESSAGE(JCEASSET_TYPE_TEXTURE,
@@ -57,7 +57,7 @@ static void test_model_extensions(void)
 static void test_audio_font_shader_extensions(void)
 {
     static const char *const snd[] = {
-        "s.wav", "s.ogg", "s.opus", "s.flac", "s.mp3", "s.m4a", "s.aac",
+        "s.wav", "s.ogg", "s.opus", "s.flac", "s.mp3", "s.m4a", "s.aac", "s.MID", "s.midi",
     };
     for (size_t i = 0; i < sizeof(snd) / sizeof(snd[0]); ++i)
         TEST_ASSERT_EQUAL_INT_MESSAGE(JCEASSET_TYPE_SOUND,
@@ -113,6 +113,8 @@ static void test_cooker_capability_is_separate(void)
      * exactly as it did before REF-008. */
     TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_RAW, jce_cook_detect_type("a.webp"));
     TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_RAW, jce_cook_detect_type("m.dae"));
+    TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_TEXTURE, jce_cook_detect_type("image.HEIF"));
+    TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_SOUND, jce_cook_detect_type("score.MID"));
     /* Formats the cooker DOES handle are unchanged. */
     TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_TEXTURE, jce_cook_detect_type("a.png"));
     TEST_ASSERT_EQUAL_INT(JCEASSET_TYPE_MODEL,   jce_cook_detect_type("m.glb"));

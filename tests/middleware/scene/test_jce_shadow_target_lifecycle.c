@@ -2,6 +2,7 @@
  * Backend adapters use first-party uint16 IDs; no third-party test types. */
 #include "unity.h"
 #include "middleware/scene/jce_sr_shadow_targets.h"
+#include "middleware/scene/jce_sr_shadow_frame.h"
 #include "middleware/scene/jce_sr_internal.h"
 #include "renderer/jce_offscreen_retirement_internal.h"
 #include <jce/middleware/scene/jce_scene.h>
@@ -18,6 +19,7 @@
 #include <jce/renderer/jce_scene_renderer.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 #define HANDLE_CAP 32
 static bool textures[HANDLE_CAP], frame_buffers[HANDLE_CAP];
@@ -261,6 +263,301 @@ static JceGpuStats configure_targets(uint8_t cascades, uint16_t size)
     jce_scene_renderer_render(scene_renderer, scene, camera, 3, 0.0f, &cfg);
     return actual_stats();
 }
+static JceFixedDirectionalShadowDesc fixed_shadow_desc(void)
+{
+    return (JceFixedDirectionalShadowDesc){
+        .eye = { .x = 14, .y = 44, .z = -34 },
+        .half_extent = 31.0f,
+        .near_plane = 5.0f,
+        .far_plane = 130.0f,
+        .normal_bias = 0.06f,
+        .depth_bias = -0.0005f,
+        .filter_radius = 1.0f,
+        .map_size = 2048
+    };
+}
+
+/* The fixed projection is orthographic, so the clip-space w is one. */
+static jce_vec3 shadow_clip(const jce_mat4 *vp, jce_vec3 point)
+{
+    float clip[3];
+    for (int i = 0; i < 3; ++i)
+        clip[i] = vp->raw[0][i] * point.x + vp->raw[1][i] * point.y
+                + vp->raw[2][i] * point.z + vp->raw[3][i];
+    return jce_v3(clip[0], clip[1], clip[2]);
+}
+
+static void test_fixed_shadow_projection_uses_authored_eye_bounds_and_clip_range(void)
+{
+    (void)create_noop();
+    JceFixedDirectionalShadowDesc desc = fixed_shadow_desc();
+    desc.eye = jce_v3(3.0f, 1.0f, 10.0f);
+    desc.target = jce_v3(3.0f, 1.0f, 0.0f);
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &desc));
+
+    /* The fixed projection does not recenter with view or light direction.
+     * Bounds are written from world coordinates so an origin-centered legacy
+     * VP, a doubled extent, or the wrong backend depth convention fails. */
+    const jce_vec3 to_light = jce_v3(0, 0, 1);
+    const jce_vec3 alternate = jce_v3(1, 1, 0);
+    const bool original_depth = scene_renderer->homogeneous_depth;
+    for (unsigned i = 0; i < 2; ++i) {
+        scene_renderer->homogeneous_depth = i != 0;
+        const jce_mat4 vp = sr_directional_shadow_vp(scene_renderer, &to_light);
+        const jce_mat4 other = sr_directional_shadow_vp(scene_renderer, &alternate);
+        TEST_ASSERT_EQUAL_MEMORY(vp.raw, other.raw, sizeof vp.raw);
+
+        const jce_vec3 near_edge = shadow_clip(&vp, jce_v3(34.0f, -30.0f, 5.0f));
+        const jce_vec3 far_edge = shadow_clip(&vp, jce_v3(-28.0f, 32.0f, -120.0f));
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.0f, near_edge.x);
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, -1.0f, near_edge.y);
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, i ? -1.0f : 0.0f, near_edge.z);
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, -1.0f, far_edge.x);
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.0f, far_edge.y);
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.0f, far_edge.z);
+    }
+    scene_renderer->homogeneous_depth = original_depth;
+
+    const jce_mat4 fixed = sr_directional_shadow_vp(scene_renderer, &to_light);
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, NULL));
+    const jce_mat4 fallback = sr_directional_shadow_vp(scene_renderer, &to_light);
+    const jce_vec3 edge = shadow_clip(&fallback, jce_v3(50.0f, -50.0f, 0.0f));
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.0f, edge.x);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, -1.0f, edge.y);
+    TEST_ASSERT_TRUE(memcmp(fixed.raw, fallback.raw, sizeof fixed.raw) != 0);
+}
+
+static void test_fixed_shadow_descriptor_is_owned_validated_and_mirrors_world_eye(void)
+{
+    (void)create_noop();
+    JceFixedDirectionalShadowDesc desc = fixed_shadow_desc();
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &desc));
+    const jce_vec3 to_light = jce_v3(0, 0, 1);
+    const jce_mat4 first = sr_directional_shadow_vp(scene_renderer, &to_light);
+
+    JceFixedDirectionalShadowDesc invalid = desc;
+    invalid.eye = invalid.target;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &invalid));
+    invalid = desc;
+    invalid.depth_bias = NAN;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &invalid));
+    invalid = desc;
+    invalid.far_plane = invalid.near_plane;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &invalid));
+    invalid = desc;
+    invalid.filter_radius = 0.0f;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &invalid));
+    invalid = desc;
+    invalid.map_size = 0;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &invalid));
+    desc.eye = jce_v3(desc.eye.z, desc.eye.y, desc.eye.x);
+    const jce_mat4 kept = sr_directional_shadow_vp(scene_renderer, &to_light);
+    TEST_ASSERT_EQUAL_MEMORY(first.raw, kept.raw, sizeof first.raw);
+
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &desc));
+    const jce_mat4 mirrored = sr_directional_shadow_vp(scene_renderer, &to_light);
+    const jce_vec3 first_clip = shadow_clip(&first, jce_v3(3, 2, 11));
+    const jce_vec3 mirrored_clip = shadow_clip(&mirrored, jce_v3(11, 2, 3));
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, -first_clip.x, mirrored_clip.x);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, first_clip.y, mirrored_clip.y);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, first_clip.z, mirrored_clip.z);
+}
+
+static void test_fixed_shadow_target_size_does_not_change_local_atlas(void)
+{
+    (void)create_noop();
+    (void)configure_targets(4, 1024);
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 1024u));
+    const uint16_t local_atlas = scene_renderer->local_atlas_tex.idx;
+    const JceFixedDirectionalShadowDesc desc = fixed_shadow_desc();
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &desc));
+    TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, scene_renderer->shadow_tex.idx);
+    TEST_ASSERT_TRUE(sr_ensure_shadow_map(scene_renderer));
+    TEST_ASSERT_EQUAL_UINT16(2048, scene_renderer->shadow_single_map_size);
+    TEST_ASSERT_EQUAL_UINT16(1024, scene_renderer->shadow_map_size);
+    TEST_ASSERT_EQUAL_UINT16(local_atlas, scene_renderer->local_atlas_tex.idx);
+
+    const uint16_t first_map = scene_renderer->shadow_tex.idx;
+    TEST_ASSERT_TRUE(sr_ensure_shadow_map(scene_renderer));
+    TEST_ASSERT_EQUAL_UINT16(first_map, scene_renderer->shadow_tex.idx);
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, NULL));
+    TEST_ASSERT_TRUE(sr_ensure_shadow_map(scene_renderer));
+    TEST_ASSERT_EQUAL_UINT16(1024, scene_renderer->shadow_single_map_size);
+    TEST_ASSERT_EQUAL_UINT16(local_atlas, scene_renderer->local_atlas_tex.idx);
+}
+
+static void test_point_cube_filter_footprint_at_face_seams(void)
+{
+    const uint16_t sizes[] = {64, 256, 512, 682, 1024};
+    const float borders[] = {0.5f, 1.0f};
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        const float size = (float)sizes[i];
+        TEST_ASSERT_EQUAL_FLOAT(JCE_POINT_CUBE_FOV, sr_point_cube_face_fov(sizes[i], 0.0f));
+        for (unsigned j = 0; j < sizeof(borders) / sizeof(borders[0]); ++j) {
+            const float fov = sr_point_cube_face_fov(sizes[i], borders[j]);
+            const float edge_ndc = 1.0f / tanf(fov * 0.5f);
+            /* The outermost geometric ray has slope one on either face.
+             * Its filter reaches that tile's edge on both axes of a corner. */
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, borders[j], size * (1.0f - edge_ndc) * 0.5f);
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, size - borders[j], size * (1.0f + edge_ndc) * 0.5f);
+        }
+    }
+    TEST_ASSERT_EQUAL_FLOAT(JCE_POINT_CUBE_FOV, sr_point_cube_face_fov(1u, 1.0f));
+}
+
+/* A caster just across an ordinary cube edge must survive clipping in both
+ * faces when PCF is enabled. Exercise all twelve edges with the same light
+ * matrices submitted for depth rendering, on both clip-depth conventions. */
+static void test_point_cube_neighbor_caster_coverage(void)
+{
+    const jce_vec3 faces[] = {
+        {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+    };
+    const jce_vec3 light = {3.0f, -2.0f, 5.0f};
+    for (unsigned a = 0; a < 6; ++a) {
+        for (unsigned b = 0; b < 6; ++b) {
+            if (a / 2 == b / 2) continue;
+            const jce_vec3 ray = jce_v3_add(faces[a], jce_v3_scale(faces[b], 1.0008f));
+            const jce_vec3 p = jce_v3_add(light, jce_v3_scale(ray, 4.0f));
+            for (int gl = 0; gl <= 1; ++gl) {
+                for (unsigned side = 0; side < 2; ++side) {
+                    const jce_vec3 direction = side ? faces[b] : faces[a];
+                    const jce_mat4 guarded = jce_local_shadow_vp(light, direction,
+                        sr_point_cube_face_fov(512, 0.5f), 0.1f, 20.0f, gl != 0);
+                    const jce_vec4 point = {p.x, p.y, p.z, 1.0f};
+                    const jce_vec4 clip = jce_m4_mul_v4(&guarded, point);
+                    TEST_ASSERT_TRUE(clip.w > 0.0f && fabsf(clip.x) < clip.w &&
+                                     fabsf(clip.y) < clip.w && clip.z <= clip.w);
+                    if (!side) {
+                        const jce_mat4 hard = jce_local_shadow_vp(light, direction,
+                            JCE_POINT_CUBE_FOV, 0.1f, 20.0f, gl != 0);
+                        const jce_vec4 old = jce_m4_mul_v4(&hard, point);
+                        TEST_ASSERT_TRUE(fmaxf(fabsf(old.x), fabsf(old.y)) > old.w);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void test_staggered_shadow_tiles_match_receiver_and_preserve_full_layout(void)
+{
+    const uint16_t sizes[] = {1024, 2048, 4096};
+    const uint32_t slots[] = {0, 1, 2, 4, 5, 6, 7, 8, 9};
+    for (unsigned k = 0; k < sizeof(sizes) / sizeof(sizes[0]); ++k) {
+        uint16_t xs[9], ys[9], size;
+        for (unsigned i = 0; i < 9; ++i) {
+            TEST_ASSERT_TRUE(sr_local_shadow_tile_rect(slots[i], sizes[k], 4, true,
+                                                       &xs[i], &ys[i], &size));
+            /* The shader computes col=mod(slot,pitch), row=floor(slot/pitch).
+             * GL flips from the far edge of the atlas, including unused texels. */
+            const float pitch = SR_LOCAL_STAGGERED_RECEIVER_PITCH;
+            const float reciprocal = nextafterf(1.0f / pitch, 0.0f);
+            const float row = floorf((float)slots[i] * reciprocal);
+            TEST_ASSERT_FLOAT_WITHIN(0.025f, (float)xs[i], (slots[i] - row * pitch) * size);
+            TEST_ASSERT_EQUAL_FLOAT((float)ys[i], row * size);
+            TEST_ASSERT_TRUE(xs[i] + size <= sizes[k] && ys[i] + size <= sizes[k]);
+            for (unsigned j = 0; j < i; ++j)
+                TEST_ASSERT_TRUE(xs[i] + size <= xs[j] || xs[j] + size <= xs[i] ||
+                                 ys[i] + size <= ys[j] || ys[j] + size <= ys[i]);
+        }
+        TEST_ASSERT_TRUE(size > sizes[k] / 4);
+        if (sizes[k] == 2048) TEST_ASSERT_EQUAL_UINT16(584, size);
+        TEST_ASSERT_FALSE(sr_local_shadow_tile_rect(3, sizes[k], 4, true, NULL, NULL, NULL));
+        TEST_ASSERT_FALSE(sr_local_shadow_tile_rect(10, sizes[k], 4, true, NULL, NULL, NULL));
+        for (unsigned slot = 0; slot < 16; ++slot) {
+            uint16_t x, y;
+            TEST_ASSERT_TRUE(sr_local_shadow_tile_rect(slot, sizes[k], 4, false, &x, &y, &size));
+            TEST_ASSERT_EQUAL_UINT16((slot % 4) * size, x);
+            TEST_ASSERT_EQUAL_UINT16((slot / 4) * size, y);
+        }
+    }
+}
+
+static void test_local_atlas_quality_respects_raster_and_texture_budget(void)
+{
+    TEST_ASSERT_EQUAL_UINT16(2048, sr_local_atlas_quality_size(1024, 2048, 720, 405));
+    TEST_ASSERT_EQUAL_UINT16(2048, sr_local_atlas_quality_size(1024, 4096, 1000, 800));
+    TEST_ASSERT_EQUAL_UINT16(1024, sr_local_atlas_quality_size(1024, 4096, 1000, 801));
+    TEST_ASSERT_EQUAL_UINT16(1024, sr_local_atlas_quality_size(1024, 1024, 720, 405));
+    TEST_ASSERT_EQUAL_UINT16(1024, sr_local_atlas_quality_size(1024, 4096, 0, 405));
+    TEST_ASSERT_EQUAL_UINT16(1024, sr_local_atlas_quality_size(1024, 4096, 65536, 65536));
+    TEST_ASSERT_EQUAL_UINT16(512, sr_local_atlas_quality_size(512, 4096, 720, 405));
+    TEST_ASSERT_EQUAL_UINT16(4096, sr_local_atlas_quality_size(4096, 4096, 720, 405));
+}
+
+static void test_local_shadow_revisions_validate_copy_and_invalidate(void)
+{
+    (void)create_noop();
+    JceLocalShadowRevision rows[2] = {{27, 10}, {38, 11}};
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, scene, rows, 2));
+    /* A newly published model must refresh held maps even with default bounds collection. */
+    scene_renderer->model_bounds_enabled = false;
+    scene_renderer->local_history_valid = 0x3f0;
+    sr_model_bounds_note(scene_renderer, "test/caster.glb", NULL);
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+    scene_renderer->local_history_visited = 0x3f0;
+    uint32_t frame = jce_renderer_get_frame_index(scene_renderer->renderer);
+    sr_local_shadow_finish_pass(scene_renderer, frame);
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+    /* A second view in the publication frame is still provisional. */
+    sr_local_shadow_finish_pass(scene_renderer, frame);
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+    sr_local_shadow_finish_pass(scene_renderer, frame + 1u);
+    TEST_ASSERT_EQUAL_UINT16(0x3f0, scene_renderer->local_history_valid);
+    rows[0].revision = 30;
+    TEST_ASSERT_EQUAL_UINT32(10, scene_renderer->local_revisions[0].revision);
+    rows[1].entity = rows[0].entity;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, scene, rows, 2));
+    TEST_ASSERT_EQUAL_UINT32(10, scene_renderer->local_revisions[0].revision);
+    rows[1].entity = 38;
+    rows[1].revision = 0;
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, scene, rows, 2));
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, NULL, rows, 1));
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, scene, NULL, 1));
+    TEST_ASSERT_FALSE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, scene, rows,
+        JCE_LOCAL_SHADOW_REVISION_LIMIT + 1));
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 512));
+    scene_renderer->local_history_valid = 15;
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 512));
+    TEST_ASSERT_EQUAL_UINT16(15, scene_renderer->local_history_valid);
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 1024));
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+    scene_renderer->local_history_valid = 15;
+    JceScene *other = jce_scene_create();
+    TEST_ASSERT_NOT_NULL(other);
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, other, rows, 1));
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+    jce_scene_destroy(other);
+    scene_renderer->local_history_valid = 7;
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_local_shadow_revisions(scene_renderer, NULL, NULL, 0));
+    TEST_ASSERT_EQUAL_UINT32(0, scene_renderer->local_revision_count);
+    TEST_ASSERT_EQUAL_UINT16(0, scene_renderer->local_history_valid);
+}
+
+static void test_noop_resize_local_atlas_preserves_fixed_directional_target(void)
+{
+    (void)create_noop();
+    (void)configure_targets(4, 1024);
+    const JceFixedDirectionalShadowDesc desc = fixed_shadow_desc();
+    TEST_ASSERT_TRUE(jce_scene_renderer_set_fixed_directional_shadow(scene_renderer, &desc));
+    TEST_ASSERT_TRUE(sr_ensure_shadow_map(scene_renderer));
+    const uint16_t moon = scene_renderer->shadow_tex.idx;
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 1024));
+    const uint16_t baseline = scene_renderer->local_atlas_tex.idx;
+    TEST_ASSERT_EQUAL_UINT16(1024, scene_renderer->local_atlas_size);
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 2048));
+    TEST_ASSERT_NOT_EQUAL(baseline, scene_renderer->local_atlas_tex.idx);
+    TEST_ASSERT_EQUAL_UINT16(2048, scene_renderer->local_atlas_size);
+    const uint16_t promoted = scene_renderer->local_atlas_tex.idx;
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 2048));
+    TEST_ASSERT_EQUAL_UINT16(promoted, scene_renderer->local_atlas_tex.idx);
+    TEST_ASSERT_TRUE(sr_ensure_local_atlas(scene_renderer, 1024));
+    TEST_ASSERT_EQUAL_UINT16(1024, scene_renderer->local_atlas_size);
+    TEST_ASSERT_EQUAL_UINT16(moon, scene_renderer->shadow_tex.idx);
+    TEST_ASSERT_EQUAL_UINT16(2048, scene_renderer->shadow_single_map_size);
+}
+
 /* No shaders are loaded on this Noop fixture. Demand the actual target owner
  * directly after public configuration; do not pretend this proves drawing. */
 static JceGpuStats render_targets(uint8_t cascades, uint16_t size)
@@ -528,33 +825,33 @@ static void test_noop_prepass_targets_resize_velocity_and_destroy_restore_baseli
 {
     JceGpuStats before = create_noop();
     JceGpuStats owned = actual_stats();
-    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, false, true);
     JceGpuStats first = actual_stats();
     TEST_ASSERT_TRUE(scene_renderer->ssao_valid);
     TEST_ASSERT_EQUAL_UINT16(owned.num_textures + 3, first.num_textures);
     TEST_ASSERT_EQUAL_UINT16(owned.num_frame_buffers + 1, first.num_frame_buffers);
     TEST_ASSERT_GREATER_THAN_INT64(owned.rt_memory_used, first.rt_memory_used);
     const uint16_t first_fbo = scene_renderer->ssao_depth_fbo.idx;
-    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, false, true);
     JceGpuStats same = actual_stats();
     TEST_ASSERT_EQUAL_UINT16(first_fbo, scene_renderer->ssao_depth_fbo.idx);
     TEST_ASSERT_EQUAL_UINT16(first.num_textures, same.num_textures);
     TEST_ASSERT_EQUAL_INT64(first.rt_memory_used, same.rt_memory_used);
-    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, true);
+    sr_ensure_ssao_target(scene_renderer, 0, 16, 8, true, true);
     JceGpuStats velocity = actual_stats();
     TEST_ASSERT_TRUE(scene_renderer->ssao_valid);
     TEST_ASSERT_TRUE(scene_renderer->ssao_has_velocity);
     TEST_ASSERT_EQUAL_UINT16(owned.num_textures + 4, velocity.num_textures);
     TEST_ASSERT_EQUAL_UINT16(owned.num_frame_buffers + 1, velocity.num_frame_buffers);
     TEST_ASSERT_GREATER_THAN_INT64(first.rt_memory_used, velocity.rt_memory_used);
-    sr_ensure_ssao_target(scene_renderer, 0, 8, 4, true);
+    sr_ensure_ssao_target(scene_renderer, 0, 8, 4, true, true);
     JceGpuStats resized = actual_stats();
     TEST_ASSERT_TRUE(scene_renderer->ssao_valid);
     TEST_ASSERT_EQUAL_UINT16(owned.num_textures + 4, resized.num_textures);
     TEST_ASSERT_EQUAL_UINT16(owned.num_frame_buffers + 1, resized.num_frame_buffers);
     TEST_ASSERT_EQUAL_INT64((velocity.rt_memory_used - owned.rt_memory_used) / 4,
                            resized.rt_memory_used - owned.rt_memory_used);
-    sr_ensure_ssao_target(scene_renderer, 0, 8, 4, false);
+    sr_ensure_ssao_target(scene_renderer, 0, 8, 4, false, true);
     JceGpuStats no_velocity = actual_stats();
     TEST_ASSERT_TRUE(scene_renderer->ssao_valid);
     TEST_ASSERT_FALSE(scene_renderer->ssao_has_velocity);
@@ -571,21 +868,21 @@ static void test_noop_prepass_views_reuse_reject_and_reset_aliases(void)
 {
     JceGpuStats before = create_noop();
     JceGpuStats owned = actual_stats();
-    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false, true);
     const uint16_t scene_fbo = scene_renderer->ssao_depth_fbo.idx;
     const uint64_t scene_generation = scene_renderer->ssao_target_generation;
-    sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true);
+    sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true, true);
     const uint16_t game_fbo = scene_renderer->ssao_depth_fbo.idx;
     JceGpuStats two = actual_stats();
     TEST_ASSERT_NOT_EQUAL(scene_fbo, game_fbo);
     TEST_ASSERT_EQUAL_UINT16(owned.num_textures + 7, two.num_textures);
     TEST_ASSERT_EQUAL_UINT16(owned.num_frame_buffers + 2, two.num_frame_buffers);
     for (unsigned i = 0; i < 8; ++i) {
-        sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false);
+        sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false, true);
         TEST_ASSERT_EQUAL_UINT16(scene_fbo, scene_renderer->ssao_depth_fbo.idx);
         TEST_ASSERT_EQUAL_UINT64(scene_generation, scene_renderer->ssao_target_generation);
         TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, scene_renderer->ssao_velocity_tex.idx);
-        sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true);
+        sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true, true);
         TEST_ASSERT_EQUAL_UINT16(game_fbo, scene_renderer->ssao_depth_fbo.idx);
     }
     JceGpuStats stable = actual_stats();
@@ -593,30 +890,30 @@ static void test_noop_prepass_views_reuse_reject_and_reset_aliases(void)
     TEST_ASSERT_EQUAL_UINT16(two.num_frame_buffers, stable.num_frame_buffers);
     TEST_ASSERT_EQUAL_UINT64(2, scene_renderer->prepass_targets.creates);
     /* Reject an unrepresentable viewport instead of submitting into old size. */
-    sr_ensure_ssao_target(scene_renderer, 4, UINT32_MAX, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, UINT32_MAX, 8, false, true);
     TEST_ASSERT_FALSE(scene_renderer->ssao_valid);
     TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, scene_renderer->ssao_depth_fbo.idx);
     TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, scene_renderer->ssao_depth_tex.idx);
     TEST_ASSERT_FALSE(scene_renderer->depth_prepass_frame);
     TEST_ASSERT_EQUAL_UINT32(1u, scene_renderer->prepass_target_reported_reasons);
     TEST_ASSERT_EQUAL_UINT16(two.num_textures, actual_stats().num_textures);
-    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false, true);
     TEST_ASSERT_EQUAL_UINT16(scene_fbo, scene_renderer->ssao_depth_fbo.idx);
     /* Valid uint16 extents beyond the actual backend limit reject before create. */
     const uint32_t hardware_limit = bgfx_get_caps()->limits.maxTextureSize;
     TEST_ASSERT_TRUE(hardware_limit < UINT16_MAX);
-    sr_ensure_ssao_target(scene_renderer, 4, hardware_limit + 1u, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, hardware_limit + 1u, 8, false, true);
     TEST_ASSERT_FALSE(scene_renderer->ssao_valid);
     TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, scene_renderer->ssao_depth_fbo.idx);
     TEST_ASSERT_EQUAL_UINT32(5u, scene_renderer->prepass_target_reported_reasons);
     TEST_ASSERT_EQUAL_UINT16(two.num_textures, actual_stats().num_textures);
-    sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true);
+    sr_ensure_ssao_target(scene_renderer, 120, 8, 4, true, true);
     TEST_ASSERT_EQUAL_UINT16(game_fbo, scene_renderer->ssao_depth_fbo.idx);
     /* Another successful view cannot rearm a persistent failure's WARN. */
     TEST_ASSERT_EQUAL_UINT32(5u, scene_renderer->prepass_target_reported_reasons);
-    sr_ensure_ssao_target(scene_renderer, 4, hardware_limit + 1u, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, hardware_limit + 1u, 8, false, true);
     TEST_ASSERT_EQUAL_UINT32(5u, scene_renderer->prepass_target_reported_reasons);
-    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false, true);
     TEST_ASSERT_EQUAL_UINT16(scene_fbo, scene_renderer->ssao_depth_fbo.idx);
     jce_scene_renderer_reset_entity_caches(scene_renderer);
     JceGpuStats reset = actual_stats();
@@ -629,7 +926,7 @@ static void test_noop_prepass_views_reuse_reject_and_reset_aliases(void)
     TEST_ASSERT_FALSE(scene_renderer->ssao_valid);
     TEST_ASSERT_EQUAL_UINT32(0, scene_renderer->prepass_target_reported_reasons);
     jce_scene_renderer_reset_entity_caches(scene_renderer);
-    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false);
+    sr_ensure_ssao_target(scene_renderer, 4, 16, 8, false, true);
     TEST_ASSERT_GREATER_THAN_UINT64(scene_generation,
                                    scene_renderer->ssao_target_generation);
     jce_scene_renderer_destroy(scene_renderer); scene_renderer = NULL;
@@ -747,6 +1044,15 @@ int main(void)
     RUN_TEST(test_partial_pair_is_retired_before_replacement);
     RUN_TEST(test_destroy_is_idempotent_including_handle_zero);
     RUN_TEST(test_texture_failure_can_retry_without_spurious_destroy);
+    RUN_TEST(test_fixed_shadow_projection_uses_authored_eye_bounds_and_clip_range);
+    RUN_TEST(test_fixed_shadow_descriptor_is_owned_validated_and_mirrors_world_eye);
+    RUN_TEST(test_fixed_shadow_target_size_does_not_change_local_atlas);
+    RUN_TEST(test_point_cube_filter_footprint_at_face_seams);
+    RUN_TEST(test_point_cube_neighbor_caster_coverage);
+    RUN_TEST(test_staggered_shadow_tiles_match_receiver_and_preserve_full_layout);
+    RUN_TEST(test_local_atlas_quality_respects_raster_and_texture_budget);
+    RUN_TEST(test_local_shadow_revisions_validate_copy_and_invalidate);
+    RUN_TEST(test_noop_resize_local_atlas_preserves_fixed_directional_target);
     RUN_TEST(test_dynamic_cold_requests_require_every_need_predicate);
     RUN_TEST(test_dynamic_failure_retries_and_idle_preserves_existing_pair);
     RUN_TEST(test_noop_disabled_render_resolves_policy_without_allocating);

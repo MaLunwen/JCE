@@ -9,6 +9,7 @@
  */
 
 #include "jce_scene_components_internal.h"
+#include "jce_scene_internal.h"
 #include "jce_scene_line_colors_internal.h"
 
 void parse_dir_light(JceScene *s, JceEntity e, const cJSON *c)
@@ -523,7 +524,7 @@ void parse_occlusion_portal(JceScene *s, JceEntity e, const cJSON *props)
     jce_scene_set_occlusion_portal(s, e, &op);
 }
 
-static void ser_mesh_renderer(const JceMeshRenderer *mr, cJSON *arr)
+static void ser_mesh_renderer(const JceMeshRenderer *mr, bool shadow_only, cJSON *arr)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "type", "MeshRenderer");
@@ -590,6 +591,7 @@ static void ser_mesh_renderer(const JceMeshRenderer *mr, cJSON *arr)
      * comp_get -> comp_set silently re-show a hidden mesh, because the value
      * it was asked to preserve was not in what it was given. */
     cJSON_AddBoolToObject(o, "visible", mr->visible);
+    if (shadow_only) cJSON_AddBoolToObject(o, "shadowOnly", true);
     cJSON_AddBoolToObject(o, "castsShadow",    !mr->shadow_cast_off);
     cJSON_AddBoolToObject(o, "receivesShadow", !mr->shadow_receive_off);
     if (mr->albedo_tex[0])   cJSON_AddStringToObject(o, "albedoTex",   mr->albedo_tex);
@@ -1005,7 +1007,7 @@ static void ser_sprite_renderer(const JceSpriteRendererComponent *c, cJSON *arr)
 void serw_mesh_renderer(JceScene *s, JceEntity e, cJSON *arr)
 {
     JceMeshRenderer *mr = jce_scene_get_mesh_renderer(s, e);
-    if (mr) ser_mesh_renderer(mr, arr);
+    if (mr) ser_mesh_renderer(mr, jce_scene_mesh_renderer_shadow_only(s, e), arr);
 }
 
 /* Unified Light format for all light types (dir > point > spot). */

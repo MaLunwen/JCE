@@ -80,8 +80,8 @@ bgfx `Caps::gpu` 可选范围时，保留原回退并记录明确原因。每个
 backend-expected LUID/index 预测；预测不等于实际 selected GPU，仍须单独验证
 Native caps 与进程身份绑定的 GPU LUID 观测。
 
-当前 Windows PE 策略仍导出 `NvOptimusEnablement=1` 和
-`AmdPowerXpressRequestHighPerformance=1`。请分别核对启动日志中的首选渲染设备、显示输出设备和实际设备。Copy-engine 流量需单独采样。公开 `integrated` / `discrete`
+Windows bgfx 包移除进程级高性能 PE 提示。请分别核对启动日志中的首选渲染设备、
+显示输出设备和实际设备。Copy-engine 流量需单独采样。公开 `integrated` / `discrete`
 目前分别是 Intel / NVIDIA vendor 别名，按硬件拓扑选择类别仍是待修缺口。
 核对实际 selected caps 和目标 PE，不能把别名当作实际显卡类别。
 

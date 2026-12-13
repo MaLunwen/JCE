@@ -20,6 +20,7 @@
 | `jce_av1_decode.h` | `jce_av1_decode.c` | AV1 decode (dav1d) — royalty-free default |
 | `jce_vp8_decode.h` / `jce_vp9_decode.h` | `jce_vp8_decode.c` / `jce_vp9_decode.c` | VP8/VP9 decode |
 | `jce_h264_decode.h` / `jce_h265_decode.h` | `jce_h264_decode.c` / `jce_h265_decode.c` | H.264/H.265 — **gated** behind `JCE_ENABLE_PATENTED_CODECS=1` |
+| (private) `resource/codec_ports/heic/jce_heic.h` | `jce_heic.c` | HEVC still-image primary item/grid import for renderer and cookers |
 | (internal) `jce_aac_decode.h` | `jce_aac_decode.c` | AAC-LC access-unit decode (fdk-aac) — **gated**. Sole fdk-aac wrapper; also consumed by `middleware/audio/jce_m4a_decode.c` |
 | `jce_yuv_convert.h` | `jce_yuv_convert.c` / `jce_yuv_convert_avx2.c` | YUV→RGB. AVX2 TU compiled only on x86 with `/arch:AVX2` or `-mavx2` (CMake gates it). |
 | `jce_video_color.h` | AV1/VP8/VP9 adapter TUs | Private decoder-owned matrix/range queries; no upstream types cross this boundary |
@@ -36,6 +37,31 @@
    cache. JCE compatibility/build adapters live in `os/platform/codec_ports/`
    and `engine/cmake/codec_ports/`. `jce_mp4_parser.c` extends original minimp4
    through its own box walker; codec records borrow the parser-owned bounded moov buffer.
+
+## HEIC still images
+
+The image dispatcher checks the bounded `ftyp` brand before SDL_image. A
+patented-codecs build links `jce_hevc_image`, sharing the pinned AOSP/Ittiam
+libhevc decoder and JCE YUV conversion with video. A disabled or dist build
+has the brand check and an explicit import error. Source import and cooking
+use the same image dispatcher. Cooked texture loading needs no HEVC codec.
+
+The reader selects `pitm`, follows file or `idat` extents, handles a coded
+`hvc1` primary or a one-level row-major `grid`, clips the right and bottom
+edges, and applies integral clean apertures, quarter turns and mirrors in
+association order. Tiles decode on one thread, with their dimensions checked
+against the SPS. The implementation supports opaque 8-bit 4:2:0 base images.
+Embedded ICC profiles, EXIF-only orientation, auxiliary depth/gain maps and
+HDR color transforms are outside the import path. An auxiliary alpha plane
+on the primary, external data references, Main10, unknown essential properties,
+nested grids or other derived image types are unsupported. Coded items have a
+4096-pixel edge limit. Display output is limited to 16,383 pixels per edge
+and 64 Mi pixels total (RGBA8 pitch and memory budget).
+
+The CPU image integration test requires decoded pixels when the codec is
+enabled and rejection when disabled. The original fixtures cover clean
+aperture cropping and a four-tile grid with fragmented extents, edge clipping,
+rotation and mirroring. No platform image service participates in these tests.
 
 ## Pixel conversion witnesses
 
@@ -113,6 +139,11 @@ separate normalized CTTS/TRUN presentation stamps (signed version 1 included);
 use the codec output stamp after B-frame reordering. Never relabel a seek's
 picture with the target clock. Drain OpenH264 EOS/FlushFrame and libhevc FLUSH
 before EOF. libhevc RESET also resets core count: restore the configured count.
+
+Playback readiness compares the displayed picture with the later video/PCM
+deadline. A current-generation queue head in the future validates a variable
+frame-duration hold. An empty queue without EOF retains the nominal-interval
+underrun threshold. At EOF the final picture can cover the audio tail.
 
 Seek generations retain the old displayed picture until target preroll is
 ready. Skip preview preparation for discarded reference frames. The owner uses

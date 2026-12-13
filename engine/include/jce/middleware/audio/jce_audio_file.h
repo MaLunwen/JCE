@@ -28,5 +28,37 @@ JCE_API bool jce_audio_file_eof(const JceAudioFile *file);
 JCE_API bool jce_audio_file_waveform(JceAudioFile *file, uint8_t *peaks,
                                     size_t capacity, float *progress);
 
+/* Piano-roll queries are owner-thread operations. The file builds its index
+ * once, on demand, from the playback decoder's immutable MIDI timeline. */
+typedef enum {
+    JCE_MIDI_ROLL_NOT_MIDI,
+    JCE_MIDI_ROLL_READY,
+    JCE_MIDI_ROLL_UNAVAILABLE
+} JceMidiRollStatus;
+
+typedef struct {
+    uint32_t note_count, sample_rate;
+    uint16_t track_count, channel_mask;
+    uint8_t min_key, max_key; /* 0, 0 for an empty score */
+} JceMidiRollInfo;
+
+typedef struct {
+    uint32_t start_frame, end_frame;
+    uint8_t key, velocity, channel, track, program;
+} JceMidiRollNote;
+
+/* Channel and source track are zero-based. Channel 9 is General MIDI drums.
+ * The span is the written key hold, excluding pedal and synthesis tails.
+ * Repeated notes on a channel/key release in first-in, first-out order.
+ * Empty MIDI scores return READY with note_count zero. */
+JCE_API JceMidiRollStatus jce_audio_file_midi_roll(JceAudioFile *file,
+                                                   JceMidiRollInfo *out);
+/* Copy notes intersecting [from_seconds, to_seconds), in stable onset order.
+ * Simultaneous on/off is a point event at onset. truncated reports further
+ * matches beyond capacity. Time uses the same origin as jce_audio_file_time. */
+JCE_API size_t jce_audio_file_midi_notes(JceAudioFile *file, double from_seconds,
+                                         double to_seconds, JceMidiRollNote *out,
+                                         size_t capacity, bool *truncated);
+
 JCE_EXTERN_C_END
 #endif

@@ -2,6 +2,64 @@
 #include "jce_sr_internal.h"
 #include "jce_scene_internal.h"
 
+static const char *sr_mesh_renderer_model_path_for(JceScene *scene, JceEntity e,
+                                            const JceMeshRenderer *mr)
+{
+    if (!mr || !mr->visible || !mr->mesh_path[0]) return NULL;
+    if (!jce_scene_component_enabled(scene, e, JCE_COMP_FLAG_MESH_RENDERER)) return NULL;
+    return sr_is_gltf_model_path(mr->mesh_path) ? mr->mesh_path : NULL;
+}
+
+const char *sr_mesh_renderer_model_path(JceScene *scene, JceEntity e)
+{
+    return sr_mesh_renderer_model_path_for(scene, e,
+                                            jce_scene_get_mesh_renderer(scene, e));
+}
+
+static const char *sr_skeleton_bounds_path(JceScene *scene, JceEntity e)
+{
+    const JceSkeletalAnimatorComponent *sa = jce_scene_get_skeletal_animator(scene, e);
+    return sa && sa->skeleton_path[0] ? sa->skeleton_path : NULL;
+}
+
+const char *sr_model_bounds_path(JceScene *scene, JceEntity e)
+{
+    const char *path = sr_skeleton_bounds_path(scene, e);
+    return path ? path : sr_mesh_renderer_model_path(scene, e);
+}
+
+bool sr_shadow_caster_aabb(JceSceneRenderer *sr, JceScene *scene,
+                           JceEntity e, const jce_mat4 *world,
+                           jce_vec3 *out_mn, jce_vec3 *out_mx)
+{
+    /* The ecull miss already checked Transform and composed its world matrix. */
+    if (!world) {
+        sr_model_bounds_track(sr, e, NULL);
+        return false;
+    }
+
+    const JceMeshRenderer *mr = NULL;
+    const char *path = sr_skeleton_bounds_path(scene, e);
+    if (!path) {
+        mr = jce_scene_get_mesh_renderer(scene, e);
+        path = sr_mesh_renderer_model_path_for(scene, e, mr);
+    }
+    sr_model_bounds_track(sr, e, path);
+
+    float mn[3], mx[3];
+    if (path) {
+        SrModelCache *mc = sr_get_model(sr, path, (uint32_t)e);
+        if (!mc || !mc->model || !jce_model_get_aabb(mc->model, mn, mx)) return false;
+    } else {
+        JceMesh *mesh = mr ? sr_resolve_mesh(sr, mr) : NULL;
+        if (!mesh) return false;
+        jce_mesh_get_aabb(mesh, mn, mx);
+    }
+    sr_transform_aabb(world, jce_v3(mn[0], mn[1], mn[2]),
+                       jce_v3(mx[0], mx[1], mx[2]), out_mn, out_mx);
+    return true;
+}
+
 static bool model_subscriber_alive(void *user, uint64_t entity)
 {
     return jce_scene_entity_alive(user, entity);
@@ -69,6 +127,7 @@ void sr_model_bounds_note(JceSceneRenderer *sr, const char *path, JceModel *read
      * mode batches a conservative refresh at the next existing drain boundary;
      * dependency tracking and selective row repair remain opt-in. */
     sr->model_bounds_geometry_dirty = true;
+    sr_local_shadow_resource_published(sr);
     if (!sr->model_bounds_enabled) return;
     SrModelDeps *deps = &sr->model_bounds_deps;
     if (sr->model_bounds_revision == UINT64_MAX) {

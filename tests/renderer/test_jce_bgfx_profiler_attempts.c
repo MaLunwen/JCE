@@ -13,6 +13,7 @@ bool jce_render_readback_format_supported(JceRenderFormat format)
 #include <stdarg.h>
 
 uint32_t jce_rcb_host_frame_index(void) { return 0; }
+void jce_renderer_caps_record_device(const char *payload) { (void)payload; }
 void jce_renderer_caps_api_capture_trace(const char *line) { (void)line; }
 #include "renderer/jce_renderer_bgfx_callback.c"
 #include "renderer/jce_renderer_display_adapter_internal.h"
@@ -39,6 +40,8 @@ static struct {
     bgfx_init_t forwarded_init;
     bgfx_caps_t caps;
     bool override_backend;
+    bool test_gl_rungs;
+    unsigned gl_attempts;
     bool missing_caps;
     bool software_device;
     JceRendererLaunchDiagnostics snapshot;
@@ -87,7 +90,7 @@ static bool fixture_init(const bgfx_init_t *init)
         port.active->vtbl->profiler_begin_literal(port.active, "fixture.init", 0, "fixture", 1);
         port.active->vtbl->profiler_end(port.active);
     }
-    bool ok = port.init_ok;
+    bool ok = port.init_ok && (!port.test_gl_rungs || port.inits > 1);
     if (port.retry_adapter) {
         TEST_ASSERT_TRUE(port.inits <= 2);
         TEST_ASSERT_EQUAL_UINT(port.inits - 1, port.releases);
@@ -112,6 +115,14 @@ static void *fixture_allocate(void) { ++port.allocations; return NULL; }
 static JceRendererBackend fixture_backend(bgfx_renderer_type_t type)
 { return type == BGFX_RENDERER_TYPE_OPENGLES ? JCE_BACKEND_OPENGLES : JCE_BACKEND_NOOP; }
 static JceRendererApiInfo fixture_api(void) { JceRendererApiInfo api = {0}; return api; }
+static int fixture_gl_acquire(bgfx_init_t *init, int maximum)
+{
+    (void)init;
+    if (!port.test_gl_rungs) return 0;
+    ++port.gl_attempts;
+    TEST_ASSERT_EQUAL_INT(port.gl_attempts == 1 ? 46 : 45, maximum);
+    return port.gl_attempts == 1 ? 46 : 43;
+}
 static void fixture_release(void) { ++port.releases; }
 static void fixture_reset(void) { ++port.resets; }
 
@@ -167,7 +178,8 @@ static bool fixture_vsync_get(const JceRenderer *r)
 #define jce_window_observe_display_adapter fixture_display_adapter
 #define jce_window_observe_performance_adapter fixture_performance_adapter
 #define apply_transient_limits(...) ((void)0)
-#define gl_ladder_acquire(...) ((void)0)
+#define bgfx_get_renderer_type() (port.caps.rendererType)
+#define gl_ladder_acquire fixture_gl_acquire
 #define gl_ladder_release fixture_release
 #define jce_renderer_caps_api_admit_web_context() (port.web_ok)
 #define jce_renderer_caps_api_accept_active_backend() (port.api_ok)
@@ -185,7 +197,6 @@ static bool fixture_vsync_get(const JceRenderer *r)
 #if defined(JCE_TEST_BGFX_XP_ATTEMPT)
 #define JCE_WINXP_LEGACY 1
 #define JCE_BGFX_XP_D3D11 1
-#define bgfx_get_renderer_type() (port.caps.rendererType)
 #define bgfx_get_caps() (port.missing_caps ? NULL : &port.caps)
 static const bgfx_internal_data_t fixture_internal_data = { .context = &port };
 static bool fixture_device_is_software(void *device)
@@ -201,13 +212,13 @@ static bool fixture_device_is_software(void *device)
 #undef jce_window_legacy_d3d11_is_software
 #undef bgfx_get_internal_data
 #undef bgfx_get_caps
-#undef bgfx_get_renderer_type
 #undef JCE_BGFX_XP_D3D11
 #undef JCE_WINXP_LEGACY
 #endif
 #undef jce_renderer_create_headless_impl
 #undef jce_renderer_create_impl
 #undef jce_renderer_create_fallback_impl
+#undef bgfx_get_renderer_type
 #undef bgfx_init_ctor
 #undef bgfx_init
 #undef bgfx_shutdown
@@ -447,17 +458,32 @@ static void xp_d3d11_requires_an_observed_sm5_device(void)
     finish_attempt();
 }
 
-static void xp_unrequested_noop_does_not_stop_jce_fallback(void)
+#endif
+
+static void unrequested_noop_does_not_stop_jce_fallback(void)
 {
     port.override_backend = true;
     port.caps.rendererType = BGFX_RENDERER_TYPE_NOOP;
     TEST_ASSERT_FALSE(attempt(BGFX_RENDERER_TYPE_DIRECT3D11));
     TEST_ASSERT_EQUAL_UINT(1, port.shutdowns);
     TEST_ASSERT_EQUAL_UINT(1, port.resets);
+    TEST_ASSERT_FALSE(port.forwarded_init.fallback);
     TEST_ASSERT_TRUE(attempt(BGFX_RENDERER_TYPE_NOOP));
     finish_attempt();
 }
-#endif
+
+static void desktop_gl_retries_the_next_context_after_failed_initialization(void)
+{
+    port.test_gl_rungs = true;
+    TEST_ASSERT_TRUE(attempt(BGFX_RENDERER_TYPE_OPENGL));
+    TEST_ASSERT_EQUAL_UINT(2, port.gl_attempts);
+    TEST_ASSERT_EQUAL_UINT(2, port.inits);
+    TEST_ASSERT_EQUAL_UINT(1, port.releases);
+    TEST_ASSERT_EQUAL_UINT(1, port.resets);
+    TEST_ASSERT_EQUAL_UINT(0, port.shutdowns);
+    finish_attempt();
+}
+
 static void launch_defaults_preserve_all_forwarded_bytes_and_silence(void)
 {
     TEST_ASSERT_NOT_NULL(snapshot_window_request());
@@ -644,8 +670,9 @@ int main(void)
     UNITY_BEGIN();
 #if defined(JCE_TEST_BGFX_XP_ATTEMPT)
     RUN_TEST(xp_d3d11_requires_an_observed_sm5_device);
-    RUN_TEST(xp_unrequested_noop_does_not_stop_jce_fallback);
 #endif
+    RUN_TEST(unrequested_noop_does_not_stop_jce_fallback);
+    RUN_TEST(desktop_gl_retries_the_next_context_after_failed_initialization);
     RUN_TEST(window_init_false_finalizes_without_shutdown);
     RUN_TEST(window_api_refusal_finalizes_after_shutdown);
     RUN_TEST(zero_callback_init_false_is_still_failed);

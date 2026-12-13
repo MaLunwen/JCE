@@ -45,6 +45,11 @@ static uint16_t attachments[HANDLES][2];
 static unsigned texture_calls, destroy_calls, fail_texture_call;
 static bool fail_fbo, fail_query, trace_suppressed;
 static unsigned rect_calls, fbo_calls, framebuffer_create_calls;
+static unsigned packed_clear_calls, palette_calls, mrt_clear_calls;
+static uint16_t last_clear_flags;
+static uint32_t last_packed_clear;
+static uint8_t last_clear_index;
+static float palette[16][4];
 static struct {
     uint16_t width, height;
     bgfx_texture_format_t format;
@@ -222,7 +227,37 @@ static void binding_port(bgfx_view_id_t view, bgfx_frame_buffer_handle_t fbo)
 static void name_port(bgfx_view_id_t view, const char *name, int32_t length)
 { (void)view; TEST_ASSERT_NOT_NULL(name); TEST_ASSERT_EQUAL_INT32(INT32_MAX, length); }
 static void clear_port(bgfx_view_id_t view, uint16_t flags, uint32_t rgba, float depth, uint8_t stencil)
-{ (void)view; (void)flags; (void)rgba; (void)depth; (void)stencil; }
+{
+    (void)view;
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, depth);
+    TEST_ASSERT_EQUAL_UINT8(0, stencil);
+    ++packed_clear_calls;
+    last_clear_flags = flags;
+    last_packed_clear = rgba;
+}
+static void palette_port(uint8_t index, const float rgba[4])
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT8(3, index);
+    TEST_ASSERT_LESS_THAN_UINT8(16, index);
+    memcpy(palette[index], rgba, sizeof palette[index]);
+    last_clear_index = index;
+    ++palette_calls;
+}
+static void clear_mrt_port(bgfx_view_id_t view, uint16_t flags, float depth, uint8_t stencil,
+                           uint8_t a0, uint8_t a1, uint8_t a2, uint8_t a3,
+                           uint8_t a4, uint8_t a5, uint8_t a6, uint8_t a7)
+{
+    (void)view;
+    const uint8_t unused[] = { a1, a2, a3, a4, a5, a6, a7 };
+    for (unsigned i = 0; i < sizeof unused; ++i)
+        TEST_ASSERT_EQUAL_UINT8(UINT8_MAX, unused[i]);
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, depth);
+    TEST_ASSERT_EQUAL_UINT8(0, stencil);
+    TEST_ASSERT_EQUAL_UINT8(last_clear_index, a0);
+    TEST_ASSERT_EQUAL_UINT(palette_calls, mrt_clear_calls + 1);
+    ++mrt_clear_calls;
+    last_clear_flags = flags;
+}
 static void transform_port(bgfx_view_id_t view, const void *v, const void *p)
 { (void)view; TEST_ASSERT_NOT_NULL(v); TEST_ASSERT_NOT_NULL(p); }
 static void mode_port(bgfx_view_id_t view, bgfx_view_mode_t mode)
@@ -243,6 +278,8 @@ static void draw_port(const JceRenderer *r, uint16_t view, float x, float y,
 #define bgfx_set_view_frame_buffer binding_port
 #define bgfx_set_view_name name_port
 #define bgfx_set_view_clear clear_port
+#define bgfx_set_palette_color palette_port
+#define bgfx_set_view_clear_mrt clear_mrt_port
 #define bgfx_set_view_transform transform_port
 #define bgfx_set_view_mode mode_port
 #define bgfx_touch touch_port
@@ -264,7 +301,9 @@ void setUp(void)
     texture_calls = destroy_calls = fail_texture_call = rect_calls = fbo_calls = record_count = 0;
     message_count = exhausted_count = max_message_size = 0;
     fail_fbo = fail_query = trace_suppressed = false; target = NULL;
-    framebuffer_create_calls = 0;
+    framebuffer_create_calls = packed_clear_calls = palette_calls = mrt_clear_calls = 0;
+    last_clear_flags = last_packed_clear = last_clear_index = 0;
+    memset(palette, 0, sizeof palette);
 }
 void tearDown(void)
 {
@@ -274,6 +313,7 @@ void tearDown(void)
     jce_offscreen_target_destroy(target); target = NULL;
     TEST_ASSERT_EQUAL_STRING("", pending_message);
     TEST_ASSERT_NULL(renderer.offscreen_targets);
+    jce_offscreen_retirement_shutdown(&renderer);
     for (unsigned i = 0; i < HANDLES; ++i) {
         TEST_ASSERT_EQUAL_UINT(0, texture_refs[i]); TEST_ASSERT_FALSE(framebuffers[i]);
     }
@@ -757,9 +797,106 @@ static void test_suppressed_trace_keeps_main_overlay_calls_and_emits_no_packet(v
     TEST_ASSERT_EQUAL_UINT64(0, jce_trace_task_current_id()); no_trace_events();
 }
 
+static bool prepare_linear(JceOffscreenTarget *bridge, uint32_t width,
+                           const float rgba[4], bool keep_color, bool keep_depth)
+{
+    return jce_offscreen_target_prepare_keep_linear(
+        bridge, width, 48, identity, identity, 0x120A04FFu, rgba,
+        keep_color, keep_depth, "RuntimeScene");
+}
+static void test_linear_hdr_clear_preserves_color_and_camera_keeps(void)
+{
+    const float biome[] = {0.000874f, 0.001267f, 0.001806f, 1.0f};
+    const float bright[] = {1.7f, 0.000013f, 0.06f, 0.8f};
+    start(NULL);
+
+    TEST_ASSERT_TRUE(prepare_linear(target, 64, biome, true, true));
+    TEST_ASSERT_EQUAL_UINT(1, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT16(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
+                             last_clear_flags);
+    const uint8_t index = last_clear_index;
+    TEST_ASSERT_EQUAL_MEMORY(biome, palette[index], sizeof biome);
+
+    TEST_ASSERT_TRUE(prepare_linear(target, 64, bright, true, false));
+    TEST_ASSERT_EQUAL_UINT(1, palette_calls);
+    TEST_ASSERT_EQUAL_UINT16(BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, last_clear_flags);
+    TEST_ASSERT_EQUAL_MEMORY(biome, palette[index], sizeof biome);
+
+    TEST_ASSERT_TRUE(prepare_linear(target, 64, bright, false, true));
+    TEST_ASSERT_EQUAL_UINT(2, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT16(BGFX_CLEAR_COLOR, last_clear_flags);
+    TEST_ASSERT_EQUAL_UINT8(index, last_clear_index);
+    TEST_ASSERT_EQUAL_MEMORY(bright, palette[index], sizeof bright);
+
+    TEST_ASSERT_TRUE(prepare_linear(target, 80, biome, true, true));
+    TEST_ASSERT_EQUAL_UINT(3, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT16(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
+                             last_clear_flags);
+    TEST_ASSERT_EQUAL_UINT8(index, last_clear_index);
+    TEST_ASSERT_EQUAL_MEMORY(biome, palette[index], sizeof biome);
+    TEST_ASSERT_TRUE(prepare(80, 48));
+    TEST_ASSERT_EQUAL_UINT(2, packed_clear_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, last_packed_clear);
+}
+static void test_linear_clear_fallback_on_invalid_and_rgba8(void)
+{
+    const float invalid[] = {0.001f, 0.07f, NAN, 1.0f};
+    const float biome[] = {0.000874f, 0.001267f, 0.001806f, 1.0f};
+    start(NULL);
+    TEST_ASSERT_TRUE(prepare_linear(target, 64, invalid, false, false));
+    TEST_ASSERT_EQUAL_UINT(0, palette_calls);
+    TEST_ASSERT_EQUAL_UINT32(0x120A04FFu, last_packed_clear);
+    jce_offscreen_target_destroy(target);
+
+    caps.formats[BGFX_TEXTURE_FORMAT_RGBA16F] = 0;
+    target = jce_offscreen_target_create(&renderer, 30);
+    TEST_ASSERT_NOT_NULL(target);
+    TEST_ASSERT_TRUE(prepare_linear(target, 64, biome, true, true));
+    TEST_ASSERT_FALSE(jce_offscreen_target_is_hdr(target));
+    TEST_ASSERT_EQUAL_UINT(0, palette_calls);
+    TEST_ASSERT_EQUAL_UINT(2, packed_clear_calls);
+    TEST_ASSERT_EQUAL_UINT32(0x120A04FFu, last_packed_clear);
+    TEST_ASSERT_EQUAL_UINT16(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
+                             last_clear_flags);
+}
+static void test_linear_clear_palette_keeps_views_independent_until_submission(void)
+{
+    float rgba[] = {0.0f, 0.07f, 0.2f, 1.0f};
+    JceOffscreenTarget *bridges[14];
+    start(NULL);
+    for (unsigned i = 0; i < 14; ++i) {
+        bridges[i] = jce_offscreen_target_create(&renderer, (uint16_t)(60 + i));
+        TEST_ASSERT_NOT_NULL(bridges[i]);
+        rgba[0] = (float)(i + 1) / 1000.0f;
+        TEST_ASSERT_TRUE(prepare_linear(bridges[i], 64, rgba, false, false));
+    }
+    TEST_ASSERT_EQUAL_UINT(13, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT(1, packed_clear_calls);
+    TEST_ASSERT_EQUAL_UINT32(0x120A04FFu, last_packed_clear);
+    for (unsigned i = 0; i < 13; ++i) {
+        const float expected = (float)(i + 1) / 1000.0f;
+        TEST_ASSERT_EQUAL_MEMORY(&expected, &palette[i + 3][0], sizeof expected);
+    }
+
+    jce_offscreen_target_destroy(bridges[0]);
+    TEST_ASSERT_TRUE(prepare_linear(bridges[13], 64, rgba, false, false));
+    TEST_ASSERT_EQUAL_UINT(13, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT(2, packed_clear_calls);
+    ++s_device.offscreen_submission_index;
+    TEST_ASSERT_TRUE(prepare_linear(bridges[13], 64, rgba, false, false));
+    TEST_ASSERT_EQUAL_UINT(14, mrt_clear_calls);
+    TEST_ASSERT_EQUAL_UINT8(3, last_clear_index);
+    TEST_ASSERT_EQUAL_MEMORY(rgba, palette[3], sizeof rgba);
+    for (unsigned i = 1; i < 14; ++i)
+        jce_offscreen_target_destroy(bridges[i]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_linear_hdr_clear_preserves_color_and_camera_keeps);
+    RUN_TEST(test_linear_clear_fallback_on_invalid_and_rgba8);
+    RUN_TEST(test_linear_clear_palette_keeps_views_independent_until_submission);
     RUN_TEST(test_default_off_and_session_read_once_without_steady_environment_reads);
     RUN_TEST(test_admission_refusal_and_existing_flag_policy);
     RUN_TEST(test_trace_off_clamped_allocation_and_actual_forwarded_tuple_are_distinct);

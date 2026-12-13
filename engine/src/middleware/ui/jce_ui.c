@@ -29,7 +29,8 @@ struct JceUIContext {
 
 /* ── Create / Destroy ──────────────────────────────────────────────── */
 
-JceUIContext *jce_ui_create(const JceUIContextDesc *desc, jce_allocator_t alloc)
+static JceUIContext *ui_create_context(const JceUIContextDesc *desc,
+    const JceFileSystem *fs, uint32_t policy, const char *host_root, jce_allocator_t alloc)
 {
     if (!desc) return NULL;
 
@@ -42,8 +43,11 @@ JceUIContext *jce_ui_create(const JceUIContextDesc *desc, jce_allocator_t alloc)
     ctx->height    = desc->height;
     ctx->dpi_scale = 1.0f;
 
-    ctx->backend = jce_rml_create(desc->width, desc->height,
-                                  desc->renderer, desc->pak);
+    ctx->backend = host_root ? jce_rml_create_with_host_root(desc->width,
+        desc->height, desc->renderer, desc->pak, host_root) :
+        fs ? jce_rml_create_with_fs(desc->width, desc->height,
+        desc->renderer, desc->pak, fs, policy) :
+        jce_rml_create(desc->width, desc->height, desc->renderer, desc->pak);
     if (!ctx->backend) {
         LOG_ERROR(LOG_TAG, "failed to create RmlUi backend");
         alloc.free(ctx, alloc.ctx);
@@ -52,6 +56,29 @@ JceUIContext *jce_ui_create(const JceUIContextDesc *desc, jce_allocator_t alloc)
 
     LOG_SUCCESS(LOG_TAG, "UI context created (%ux%u)", desc->width, desc->height);
     return ctx;
+}
+
+JceUIContext *jce_ui_create(const JceUIContextDesc *desc, jce_allocator_t alloc)
+{
+    return ui_create_context(desc, NULL, JCE_UI_CONTENT_VFS_COMPAT, NULL, alloc);
+}
+
+JceUIContext *jce_ui_create_with_fs(const JceUIContextDesc *desc,
+    const JceFileSystem *fs, uint32_t content_policy, jce_allocator_t alloc)
+{
+    if (!fs || !alloc.alloc || !alloc.free ||
+        (content_policy != JCE_UI_CONTENT_VFS_COMPAT &&
+         content_policy != JCE_UI_CONTENT_PAK_ONLY)) return NULL;
+    return ui_create_context(desc, fs, content_policy, NULL, alloc);
+}
+
+JceUIContext *jce_ui_create_with_host_root(const JceUIContextDesc *desc,
+    const char *absolute_asset_root, jce_allocator_t alloc)
+{
+    if (!absolute_asset_root || !absolute_asset_root[0] ||
+        !alloc.alloc || !alloc.free) return NULL;
+    return ui_create_context(desc, NULL, JCE_UI_CONTENT_VFS_COMPAT,
+                             absolute_asset_root, alloc);
 }
 
 void jce_ui_destroy(JceUIContext *ctx)
@@ -84,6 +111,15 @@ JceUIDocHandle jce_ui_doc_load(JceUIContext *ctx, const char *name,
     if (idx == UINT32_MAX) return JCE_UI_DOC_INVALID;
 
     return (JceUIDocHandle){ idx };
+}
+
+JceUIDocHandle jce_ui_doc_load_with_url(JceUIContext *ctx, const char *name,
+    const char *markup, uint32_t markup_len, const char *source_url)
+{
+    if (!ctx || !name || !source_url) return JCE_UI_DOC_INVALID;
+    const uint32_t idx = jce_rml_doc_load_with_url(ctx->backend, name, markup,
+                                                markup_len, source_url);
+    return (JceUIDocHandle){idx};
 }
 
 JceUIDocHandle jce_ui_doc_load_file(JceUIContext *ctx, const char *path)

@@ -18,6 +18,11 @@
 #include "jce_editor_play_module.h"
 #include "jce_editor_play_viewport.h"
 #include "jce_editor_play_input_owner.h"
+#include "jce_editor_gameplay_input.h"
+#include "jce_editor_game_input_bridge.h"
+#include "jce_editor_play_store_host.h"
+#include "jce_editor_toast.h"
+#include "jce_editor_i18n.h"
 #include <jce/application/jce_runtime_host_policy.inc.h>
 #include "jce_editor_effective_render_settings.h"
 #include "jce_editor_project.h"
@@ -44,17 +49,22 @@ extern "C" {
 #include "core/jce_project_settings.h"
 #include "core/jce_editor_config.h"   /* jce_editor_dotjce_path (~/.jce) */
 #include "scene/jce_editor_game_render.h"  /* hand Play runtime to UI dispatch */
+#include "core/jce_editor_native_preview.h" /* optional project pre-Runtime hooks */
+#include "core/jce_editor_game_play_quality.h" /* shared Play quality */
 
 #include <string>
+#include <cstring>
 #include <cstdlib>   /* getenv/atof for streaming bench toggles (M2) */
 #include <limits>
 
 /* ── Play mode: runtime-driven ───────────────────────────────────── */
 
 #include <jce/application/jce_runtime_stats_host.h>
+#include <jce/application/jce_host_store.h>
 #include <jce/application/jce_engine.h>
 #include <jce/renderer/jce_lighting_system.h>
 #include <jce/renderer/jce_particles.h>
+#include <jce/renderer/jce_camera.h>
 
 /* Open-project root — owned by dialog_project.cpp (explicit-root pattern,
  * see jce_project_settings.cpp). */
@@ -66,15 +76,111 @@ static bool                  s_play_snapshot_valid = false;
 /* Runtime/stats and temporary presentation changes share one Play owner. */
 struct EditorPlayHost {
     JceRuntimeStatsHost runtime_stats;
+    JceHostStore *store = nullptr;
+    bool store_ready = false, stop_pending = false, stop_detached = false;
+    bool stop_advancing = false, constructing = false, stop_requested = false;
+    bool store_status_reported = false;
+    JceHostStoreStatus store_status = JCE_HOST_STORE_OK;
     JceEditorPlayPresentationState presentation;
     JceEditorPlayModule module;
     JceRuntimeHostPolicy policy;
     JceEditorPlayViewport viewport;
-    int requested_paused_fps = 30, requested_background_fps = 15;
+    int requested_paused_fps = 0, requested_background_fps = 0;
     float render_dt = 0.0f;
+    JceEditorGameplayReplayState replay_input;
 };
 static EditorPlayHost s_play_host = {};
+/* A project script transport may need to be installed BEFORE runtime_create,
+ * because runtime_create synchronously invokes Script.on_start(). Register
+ * these optional callbacks at editor startup; activate only for the selected
+ * module AND the matching current project. This is project-agnostic: no game
+ * names, source paths or DLL loading policy in the editor host. */
+struct JceEditorPreRuntimeHook {
+    const char *target;
+    const char *project_id;
+    bool (*begin)(void);
+    void (*end)(void);
+};
+static JceEditorPreRuntimeHook s_pre_runtime_hooks[16] = {};
+static unsigned s_pre_runtime_hook_count = 0;
+static int s_pre_runtime_active = -1;
+
+extern "C" bool jce_editor_native_preview_register_bundle_pre_runtime(
+    const char *target, const char *project_id, bool (*begin)(void), void (*end)(void))
+{
+    if (!target || !target[0] || !begin || !end ||
+        s_pre_runtime_active >= 0 || s_pre_runtime_hook_count >= 16) return false;
+    if (project_id) {
+        const size_t size = std::strlen(project_id);
+        if (jce_project_identity_compare(project_id, size, project_id, size) !=
+            JCE_PROJECT_IDENTITY_VALID) return false;
+    }
+    for (unsigned i = 0; i < s_pre_runtime_hook_count; ++i) {
+        const auto &hook = s_pre_runtime_hooks[i];
+        if (std::strcmp(hook.target, target) == 0 ||
+            (project_id && hook.project_id && std::strcmp(hook.project_id, project_id) == 0))
+            return false;
+    }
+    s_pre_runtime_hooks[s_pre_runtime_hook_count++] = {target, project_id, begin, end};
+    return true;
+}
+
+extern "C" bool jce_editor_native_preview_register_pre_runtime(
+    const char *target, bool (*begin)(void), void (*end)(void))
+{
+    return jce_editor_native_preview_register_bundle_pre_runtime(target, nullptr, begin, end);
+}
+
+extern "C" JcePakArchive *jce_editor_native_preview_bundle_pak(void)
+{
+    return s_pre_runtime_active >= 0 ? jce_state_standalone_bundle_pak() : nullptr;
+}
+
+extern "C" bool jce_editor_native_preview_pre_runtime_active(const char *target)
+{
+    return target && s_pre_runtime_active >= 0 &&
+        std::strcmp(s_pre_runtime_hooks[s_pre_runtime_active].target, target) == 0;
+}
+
+static int play_native_find_hook(const char *target, const char *bundle_id)
+{
+    const char *key = bundle_id ? bundle_id : target;
+    if (!key) return -1;
+    for (unsigned i = 0; i < s_pre_runtime_hook_count; ++i) {
+        const auto &hook = s_pre_runtime_hooks[i];
+        const char *registered = bundle_id ? hook.project_id : hook.target;
+        if (registered && std::strcmp(registered, key) == 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+static bool play_native_before_runtime_create(int hook_index)
+{
+    if (s_pre_runtime_active >= 0) return false; /* no nested Play leases */
+    if (hook_index < 0) return true;
+    const auto &hook = s_pre_runtime_hooks[hook_index];
+    /* The active lease is visible while begin runs, allowing the module
+     * to verify admission in its later init(). Failure always retires. */
+    s_pre_runtime_active = hook_index;
+    if (!hook.begin()) {
+        s_pre_runtime_active = -1;
+        hook.end();
+        LOG_ERROR("editor.play", "project pre-Runtime hook refused: %s", hook.target);
+        return false;
+    }
+    LOG_INFO("editor.play", "project pre-Runtime hook ready BEFORE script on_start: %s", hook.target);
+    return true;
+}
+
+static void play_native_after_runtime(void)
+{
+    if (s_pre_runtime_active < 0) return;
+    const int active = s_pre_runtime_active;
+    s_pre_runtime_active = -1; /* clear first: idempotent, reentry-safe */
+    s_pre_runtime_hooks[active].end();
+}
 static JceAudio   *s_play_audio   = NULL;   /* owned alongside the runtime */
+static bool play_close_store(uint32_t timeout_ms);
 static bool        s_play_resync_clock = false;
 static float       s_play_resync_dt = 1.0f / 60.0f;
 
@@ -414,6 +520,23 @@ static void play_streaming_end(void)
     jce_state_detach_streamer_hlod();
 }
 
+/* Copy one explicit content authority; the Runtime constructor freezes it. */
+static JceProjectIdentityStatus play_read_identity(char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    JceProjectIdentityStatus status = JCE_PROJECT_IDENTITY_ABSENT;
+    if (jce_state_bundle_project_identity(&status, out, capacity)) return status;
+    /* An isolated content owner without an admitted Bundle manager is not
+     * permission to borrow an unrelated authoring project's identity. */
+    if (jce_fs_get_active() && jce_fs_get_active_policy() == JCE_FS_ACTIVE_ISOLATED)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    const JceProject *project = jce_editor_project_get();
+    return project ? jce_project_read_identity(project, out, capacity)
+                   : JCE_PROJECT_IDENTITY_ABSENT;
+}
+
 /* Apply the same authored composition the packager and viewport resolve,
  * including custom source/cooked roots and isolated Bundle Preview. */
 static JceEditorCadenceRates play_apply_presentation_settings(void)
@@ -429,11 +552,14 @@ static JceEditorCadenceRates play_apply_presentation_settings(void)
         project ? project->source_assets : nullptr,
         project ? project->cooked_assets : nullptr,
         jce_editor_scene_content_root());
+    /* A single Play-session quality snapshot, shared by presentation and the
+     * Game View scene config. Never feed stale values on an unresolved root. */
+    jce_editor_game_render_set_play_quality(resolved ? &settings : nullptr);
     JceEditorConfig config;
     (void)jce_editor_config_load(&config);
     const auto rates = jce_editor_cadence_rates(config);
     s_play_host.requested_paused_fps = rates.idle;
-    s_play_host.requested_background_fps = rates.play_background;
+    s_play_host.requested_background_fps = rates.background;
     jce_editor_play_presentation_begin(s_play_host.presentation,
         jce_editor_get_renderer(), settings, rates.play, resolved);
     return rates;
@@ -478,7 +604,13 @@ const JceGameModule *jce_editor_play_get_module(void)
 }
 void jce_editor_play_set_module(const JceGameModule *module)
 {
+    /* A frozen cleanup owner cannot admit a replacement module session. */
+    if (s_play_host.stop_pending || s_play_host.constructing || s_play_host.stop_advancing) return;
     if (s_play_host.module.selected == module) return;
+    if (s_pre_runtime_active >= 0) {
+        LOG_WARN("editor.play", "%s", "project pre-Runtime module switch requires Stop and Play");
+        return;
+    }
     jce_editor_play_module_end(s_play_host.module);
     s_play_host.module.selected = module;
     if (s.play_state != JCE_PLAY_STOPPED &&
@@ -492,8 +624,8 @@ static void play_begin_ready(void)
 {
     JceEditorCpuScope play_scope("editor.play.begin");
     play_scope.result(JCE_TRACE_TASK_CANCELLED);
-    if (s.play_state != JCE_PLAY_STOPPED) return;
-    if (s_play_snapshot_valid) {
+    if (s.play_state != JCE_PLAY_STOPPED || s_play_host.constructing || s_play_host.stop_advancing) return;
+    if (s_play_snapshot_valid || s_play_host.stop_pending || s_play_host.store) {
         LOG_ERROR(LOG_TAG, "play refused while failed stop snapshot awaits retry");
         return;
     }
@@ -624,6 +756,35 @@ static void play_begin_ready(void)
         snprintf(s_saves_dir, sizeof(s_saves_dir), "%s/saves", proj_root);
         rd.saves_dir = s_saves_dir;
     }
+    /* Share the admitted identity with Runtime. Package Play selects linked
+     * code only by the active Bundle declaration, even with an open project. */
+    char project_identity[JCE_PROJECT_IDENTITY_CAPACITY] = {0};
+    const JceProjectIdentityStatus identity_status =
+        play_read_identity(project_identity, sizeof project_identity);
+    const bool isolated = jce_fs_get_active() &&
+        jce_fs_get_active_policy() == JCE_FS_ACTIVE_ISOLATED;
+    const JceProject *host_project = jce_editor_project_get();
+    const char *module_name = !isolated && host_project ? host_project->name : nullptr;
+    const char *target = module_name && host_project->target_name && host_project->target_name[0]
+        ? host_project->target_name : module_name;
+    const char *bundle_identity = isolated && identity_status == JCE_PROJECT_IDENTITY_VALID &&
+        jce_state_standalone_bundle_pak() ? project_identity : nullptr;
+    int native_hook = play_native_find_hook(target, bundle_identity);
+    if (isolated && native_hook >= 0) module_name = s_pre_runtime_hooks[native_hook].target;
+    const JceGameModule *linked = module_name ? jce_game_module_find(module_name) : nullptr;
+#if defined(JCE_EDITOR_LINK_CINDERWATCH)
+    if (module_name && std::strcmp(module_name, "Cinderwatch") == 0 && !linked) {
+        LOG_ERROR(LOG_TAG, "%s", "PROJECT_HOST_UNAVAILABLE: native Cinderwatch module missing");
+        return;
+    }
+#endif
+    if (linked) s_play_host.module.selected = linked;
+    else if (s_play_host.module.selected &&
+             s_play_host.module.selected != jce_game_module_default())
+        s_play_host.module.selected = nullptr;
+    if (!linked || native_hook < 0 || std::strcmp(module_name, s_pre_runtime_hooks[native_hook].target) != 0)
+        native_hook = -1;
+
     /* Capture succeeds before this point. Failed runtime construction below
      * restores presentation before attempting authored-scene rollback. */
     const auto cadence_rates = play_apply_presentation_settings();
@@ -640,15 +801,33 @@ static void play_begin_ready(void)
             JceEditorOperationScope operation("ed_play_create");
             operation.result(JCE_TRACE_TASK_FAILED);
             if (!jce_editor_game_render_begin_play_camera()) return false;
-            s_play_host.runtime_stats.runtime = jce_runtime_create_with_options(
+            if (!play_native_before_runtime_create(native_hook)) return false;
+            s_play_host.store_ready = false;
+            if (identity_status == JCE_PROJECT_IDENTITY_VALID && jce_engine_has_app_prepare_exit()) {
+                JceHostStoreConfig config;
+                jce_host_store_config_init(&config);
+                config.project_id = project_identity;
+                config.project_id_size = JCE_PROJECT_IDENTITY_HEX_BYTES;
+                const JceHostStoreStatus opened = jce_host_store_open_owned(&config, &s_play_host.store);
+                s_play_host.store_ready = opened == JCE_HOST_STORE_OK;
+                if (!s_play_host.store_ready)
+                    LOG_WARN(LOG_TAG, "Play persistence unavailable status=%d; session-only runtime", (int)opened);
+            }
+            s_play_host.constructing = true;
+            s_play_host.runtime_stats.runtime = jce_runtime_create_with_store(
                 &rd, configured && capable ? s_play_host.runtime_stats.stats : NULL,
-                &create_options, sizeof create_options);
+                &create_options, sizeof create_options, identity_status,
+                project_identity, identity_status == JCE_PROJECT_IDENTITY_VALID
+                    ? JCE_PROJECT_IDENTITY_HEX_BYTES : 0u,
+                s_play_host.store_ready ? s_play_host.store : nullptr);
+            s_play_host.constructing = false;
             if (s_play_host.runtime_stats.runtime) operation.result(JCE_TRACE_TASK_SUCCEEDED);
             return s_play_host.runtime_stats.runtime != NULL;
         },
         [] {
             JceEditorOperationScope operation("ed_play_teardown");
             LOG_ERROR(LOG_TAG, "failed to create play runtime");
+            play_native_after_runtime();
             jce_editor_game_render_end_play_camera();
             jce_editor_play_presentation_restore(s_play_host.presentation);
             if (!jce_runtime_stats_host_close(&s_play_host.runtime_stats))
@@ -657,9 +836,15 @@ static void play_begin_ready(void)
                 jce_audio_destroy(s_play_audio);
                 s_play_audio = NULL;
             }
+            if (!play_close_store(25)) {
+                s_play_host.stop_pending = true;
+                s_play_host.stop_detached = true;
+                s.play_state = JCE_PLAY_PAUSED;
+            }
         },
         [] {
             JceEditorOperationScope operation("ed_play_restore");
+            if (s_play_host.stop_pending) return false; /* Retain snapshot until Store retires. */
             const bool restored = history_restore_snapshot(
                 s_play_snapshot, "play-create-rollback");
             if (!restored) {
@@ -669,9 +854,12 @@ static void play_begin_ready(void)
             return restored;
         },
         [] { s_play_snapshot = EditorHistorySnapshot(); });
-    if (!created) return;
-    jce_runtime_set_platform_services(s_play_host.runtime_stats.runtime,
-        configured && capable ? s_play_host.runtime_stats.stats : NULL);
+    if (!created) { s_play_host.stop_requested = false; return; }
+    if (s_play_host.stop_requested) {
+        s_play_host.stop_requested = false;
+        jce_state_stop();
+        return;
+    }
 
     /* Runtime construction performs synchronous scene/script/resource setup.
      * That wall-clock delay is not simulation time: consume one authored fixed
@@ -753,7 +941,7 @@ static void play_begin_ready(void)
             s_play_host.runtime_stats.runtime, ps ? ps->player.run_in_background : false,
             s_play_host.module.services && s_play_host.module.services->window,
             jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.idle),
-            jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.play_background)) ||
+            jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.background)) ||
         !jce_editor_play_module_begin(s_play_host.module, s_play_host.module.services, s.scene)) {
         LOG_ERROR(LOG_TAG, "%s", "Play host/module initialization failed; rolling back session");
         jce_state_stop();
@@ -767,7 +955,9 @@ static void play_begin_ready(void)
 void jce_state_play(void)
 {
     JceEditorCpuScope play_scope("editor.play.request");
-    if (s.play_state != JCE_PLAY_STOPPED || s_play_host.viewport.pending) {
+    if (s.play_state != JCE_PLAY_STOPPED || s_play_host.viewport.pending ||
+        s_play_host.constructing || s_play_host.stop_advancing ||
+        s_play_host.stop_pending || s_play_host.store || s_play_snapshot_valid) {
         play_scope.result(JCE_TRACE_TASK_CANCELLED); return;
     }
     jce_editor_play_viewport_request(s_play_host.viewport);
@@ -788,6 +978,7 @@ void jce_editor_play_publish_viewport(uint32_t width, uint32_t height)
 
 void jce_state_pause(void)
 {
+    if (s_play_host.stop_pending || s_play_host.stop_requested) return;
     if (s.play_state == JCE_PLAY_PLAYING) {
         s.play_state = JCE_PLAY_PAUSED;
         s_play_host.render_dt = 0.0f;
@@ -802,94 +993,136 @@ void jce_state_pause(void)
     }
 }
 
-void jce_state_stop(void)
+static bool play_close_store(uint32_t timeout_ms)
 {
-    JceEditorCpuScope play_scope("editor.play.stop");
-    s_play_host.viewport.pending = false;
-    if (s.play_state == JCE_PLAY_STOPPED) {
-        jce_editor_game_render_end_play_camera();
-        if (s_play_snapshot_valid) {
-            JceEditorOperationScope operation("ed_play_restore");
-            if (jce_editor_play_restore(s_play_snapshot_valid,
-                    [] { return history_restore_snapshot(s_play_snapshot, "play-stop-retry"); },
-                    [] { s_play_snapshot = EditorHistorySnapshot(); })) {
-                LOG_INFO(LOG_TAG, "play stop scene restoration retry completed");
-            } else {
-                operation.result(JCE_TRACE_TASK_FAILED);
-                play_scope.result(JCE_TRACE_TASK_FAILED);
-                LOG_ERROR(LOG_TAG, "play stop scene restoration retry failed; snapshot retained");
-            }
-        }
-        return;
+    JceEditorCpuScope retirement_scope("editor.play.retire_store");
+    s_play_host.store_ready = false;
+    const JceHostStoreStatus status = jce_host_store_try_close(
+        &s_play_host.store, JCE_HOST_STORE_DRAIN, timeout_ms);
+    if (status == JCE_HOST_STORE_OK && !s_play_host.store) {
+        s_play_host.store_status_reported = false;
+        return true;
     }
-    {
+    retirement_scope.result(JCE_TRACE_TASK_FAILED);
+    if (!s_play_host.store_status_reported || s_play_host.store_status != status) {
+        s_play_host.store_status_reported = true;
+        s_play_host.store_status = status;
+        LOG_WARN(LOG_TAG, "Play Stop pending status=%d; store owner and restore point retained", (int)status);
+        if (status == JCE_HOST_STORE_CLEANUP_REQUIRED) {
+            jce_toast_error("%s", jce_editor_i18n_or("toast.playStoreCleanup",
+                "Play cleanup is unresolved. The save owner is retained; new Play and scene changes are blocked."));
+        } else {
+            jce_toast_warn("%s", jce_editor_i18n_or("toast.playStorePending",
+                "Stopping Play: waiting for save work to retire."));
+        }
+    }
+    return false;
+}
+
+static bool play_request_stop(void)
+{
+    s_play_host.viewport.pending = false;
+    if (s_play_host.constructing) {
+        s_play_host.stop_requested = true;
+        return false;
+    }
+    if (s_play_host.stop_pending) return true;
+    if (s.play_state == JCE_PLAY_STOPPED && !s_play_snapshot_valid &&
+        !s_play_host.runtime_stats.runtime && !s_play_host.store) return false;
+    s_play_host.stop_detached = s.play_state == JCE_PLAY_STOPPED &&
+        !s_play_host.runtime_stats.runtime && !s_play_host.store;
+    s_play_host.stop_pending = true;
+    s.play_state = JCE_PLAY_PAUSED; /* Runtime is frozen; do not claim Stop yet. */
+    return true;
+}
+
+bool jce_editor_play_cleanup_pending(void)
+{
+    return s_play_host.stop_pending;
+}
+
+bool jce_editor_play_advance_stop(uint32_t timeout_ms)
+{
+    if (!s_play_host.stop_pending) return true;
+    if (s_play_host.constructing || s_play_host.stop_advancing) return false;
+    struct AdvanceGuard {
+        bool &active;
+        explicit AdvanceGuard(bool &value) : active(value) { active = true; }
+        ~AdvanceGuard() { active = false; }
+    } guard(s_play_host.stop_advancing);
+    JceEditorCpuScope play_scope("editor.play.stop_finalize");
+    if (!s_play_host.stop_detached) {
+        s_play_host.stop_detached = true; /* Reentry cannot run teardown twice. */
         JceEditorOperationScope operation("ed_play_teardown");
-        /* Release keyboard/mouse ownership synchronously, BEFORE runtime
-         * teardown. The Game View panel may not draw this frame (clipped,
-         * hidden, other dock tab), so waiting for its Stop-edge is unsafe. */
         jce_editor_game_view_release_play_input();
-        /* Module exit still borrows the live runtime/renderer. Policy detaches
-         * its sole listener and restores running FPS before the presentation
-         * transaction restores the editor entry state. */
+        jce_editor_play_prepare_frame_input(); /* stop_pending cancels the prior replay borrow */
         jce_editor_play_module_end(s_play_host.module);
+        play_native_after_runtime();
         jce_runtime_host_policy_end(&s_play_host.policy);
         s_play_host.render_dt = 0.0f;
-
-        /* Clear the renderer's anim-event hook BEFORE destroying the runtime it
-         * forwards to — otherwise a stray render frame could route an event into a
-         * freed runtime pointer. */
-        jce_scene_renderer_set_anim_event_fn(jce_editor_get_scene_renderer(),
-                                             NULL, NULL);
-        jce_scene_renderer_set_anim_state_fn(jce_editor_get_scene_renderer(),
-                                             NULL, NULL);
-        jce_scene_renderer_set_ground_query_fn(jce_editor_get_scene_renderer(),
-                                               NULL, NULL);
-        /* Detach the runtime from the game renderer's UI dispatch BEFORE destroying
-         * it, so a stray render frame can't route a drained click into a freed
-         * runtime pointer (mirrors the renderer-hook clears above). */
+        jce_scene_renderer_set_anim_event_fn(jce_editor_get_scene_renderer(), NULL, NULL);
+        jce_scene_renderer_set_anim_state_fn(jce_editor_get_scene_renderer(), NULL, NULL);
+        jce_scene_renderer_set_ground_query_fn(jce_editor_get_scene_renderer(), NULL, NULL);
         jce_editor_game_render_set_play_runtime(NULL);
         jce_editor_game_render_end_play_camera();
-
-        /* Unload streamed chunks (destroys their entities from the live scene)
-         * BEFORE the runtime is destroyed and BEFORE the pre-play snapshot is
-         * restored below, so streamed content never lingers or bakes in. */
+        /* Stream despawn still borrows Runtime; on_destroy may save while the
+         * independent Store remains ready and bound. */
         play_streaming_end();
-
-        /* Restore the entry state, including a deliberately capped editor;
-         * this also stays restored if the scene snapshot needs a Stop retry. */
         jce_editor_play_presentation_restore(s_play_host.presentation);
         jce_lighting_set_pixel_light_count(0);
-        if (s_play_host.runtime_stats.runtime) { jce_runtime_destroy(s_play_host.runtime_stats.runtime); s_play_host.runtime_stats.runtime = NULL; }
+        if (s_play_host.runtime_stats.runtime) {
+            jce_runtime_destroy(s_play_host.runtime_stats.runtime);
+            s_play_host.runtime_stats.runtime = NULL;
+        }
         if (!jce_runtime_stats_host_close(&s_play_host.runtime_stats))
             LOG_WARN(LOG_TAG, "runtime stats flush failed");
-        if (s_play_audio)   { jce_audio_destroy(s_play_audio);     s_play_audio   = NULL; }
+        if (s_play_audio) { jce_audio_destroy(s_play_audio); s_play_audio = NULL; }
         s_active_contacts = 0;
         s_play_resync_clock = false;
     }
-
-    if (s_play_snapshot_valid) {
-        JceEditorOperationScope operation("ed_play_restore");
-        if (!jce_editor_play_restore(s_play_snapshot_valid,
-                [] { return history_restore_snapshot(s_play_snapshot, "play-stop-restore"); },
-                [] { s_play_snapshot = EditorHistorySnapshot(); })) {
-            // Runtime/input teardown above still completes; retain the snapshot
-            // for a subsequent Stop retry instead of claiming scene restoration.
-            operation.result(JCE_TRACE_TASK_FAILED);
-            play_scope.result(JCE_TRACE_TASK_FAILED);
-            LOG_ERROR(LOG_TAG, "play stop scene restoration failed; snapshot retained");
-        }
+    if (!play_close_store(timeout_ms)) {
+        play_scope.result(JCE_TRACE_TASK_FAILED);
+        return false;
     }
 
+    bool restored = true;
+    if (s_play_snapshot_valid) {
+        JceEditorOperationScope operation("ed_play_restore");
+        restored = jce_editor_play_restore(s_play_snapshot_valid,
+            [] { return history_restore_snapshot(s_play_snapshot, "play-stop-restore"); },
+            [] { s_play_snapshot = EditorHistorySnapshot(); });
+        if (!restored) {
+            operation.result(JCE_TRACE_TASK_FAILED);
+            play_scope.result(JCE_TRACE_TASK_FAILED);
+            LOG_ERROR(LOG_TAG, "Play runtime retired; authoring restore failed and its snapshot remains retained");
+        }
+    }
+    s_play_host.stop_pending = false;
+    s_play_host.stop_detached = false;
+    s_play_host.stop_requested = false;
     s.play_state = JCE_PLAY_STOPPED;
     jce_editor_scene_reset_anim_timer();
-    /* Back to editor preview: SM idle, manual clip selection previews again. */
     jce_scene_renderer_set_anim_sm_active(jce_editor_get_scene_renderer(), false);
-    /* Restore the scene-view streaming preview (no-op unless the World Streaming
-     * → Preview toggle is on) — play_streaming_begin tore it down so only ONE
-     * streamer spawns into the shared scene during Play.  Both use the same FS
-     * base (jce_editor_streaming_fs_base) so content matches across viewports. */
     jce_editor_scene_render_streaming_rebuild();
-    LOG_INFO(LOG_TAG, "play mode stopped");
+    if (restored) LOG_INFO(LOG_TAG, "play mode stopped");
+    return true; /* Store retirement is complete even if authoring restore failed. */
+}
+
+void jce_state_stop(void)
+{
+    JceEditorCpuScope play_scope("editor.play.stop");
+    if (s_play_host.stop_advancing) return;
+    if (play_request_stop() && !jce_editor_play_advance_stop(25))
+        play_scope.result(JCE_TRACE_TASK_FAILED);
+}
+
+bool jce_editor_play_prepare_exit(uint32_t timeout_ms)
+{
+    if (s_play_host.constructing || s_play_host.stop_advancing) return false;
+    if (!s_play_host.runtime_stats.runtime && !s_play_host.store && !s_play_host.stop_pending &&
+        !s_play_host.viewport.pending && s.play_state == JCE_PLAY_STOPPED) return true;
+    if (play_request_stop() && !jce_editor_play_advance_stop(timeout_ms)) return false;
+    return !s_play_host.runtime_stats.runtime && !s_play_host.store && !s_play_host.stop_pending;
 }
 
 JcePlayState jce_state_get_play_state(void) { return s.play_state; }
@@ -899,10 +1132,15 @@ JcePlayState jce_state_get_play_state(void) { return s.play_state; }
 void jce_editor_play_finish_shutdown(void)
 {
     JceEditorCpuScope shutdown_scope("editor.play.finish_shutdown");
-    // An already retired Play owner needs no further Stop transaction.
-    if (s.play_state != JCE_PLAY_STOPPED || s_play_host.viewport.pending ||
-        s_play_snapshot_valid)
+    if (s_play_host.runtime_stats.runtime || s_play_host.store || s_play_host.stop_pending) {
+        if (!jce_editor_play_prepare_exit(25)) {
+            shutdown_scope.result(JCE_TRACE_TASK_FAILED);
+            return; /* No terminal discard while Store cleanup remains owned. */
+        }
+    } else if (s.play_state != JCE_PLAY_STOPPED || s_play_host.viewport.pending ||
+               s_play_snapshot_valid) {
         jce_state_stop();
+    }
     if (s_play_snapshot_valid) {
         shutdown_scope.result(JCE_TRACE_TASK_FAILED);
         LOG_ERROR(LOG_TAG, "editor shutdown: authoring restoration failed; releasing final restore point without claiming restoration");
@@ -914,16 +1152,62 @@ void jce_editor_play_finish_shutdown(void)
 bool stop_play_before_scene_swap(void)
 {
     if (jce_state_get_play_state() != JCE_PLAY_STOPPED || s_play_host.viewport.pending ||
+        s_play_host.stop_pending || s_play_host.store ||
         s_play_snapshot_valid) {
         LOG_INFO(LOG_TAG, "auto-stopping play mode before scene swap "
                           "(new/open/load during Play)");
         jce_state_stop();
     }
     const bool retired = jce_state_get_play_state() == JCE_PLAY_STOPPED &&
+        !s_play_host.stop_pending && !s_play_host.store &&
         !s_play_host.viewport.pending && !s_play_snapshot_valid;
-    if (!retired)
+    if (!retired && !s_play_host.stop_pending)
         LOG_ERROR(LOG_TAG, "scene switch refused: Play authoring restore remains pending");
     return retired;
+}
+
+static bool play_replay_input_admitted(void)
+{
+    return jce_editor_gameplay_replay_admitted(
+        jce_input_snapshot_was_replayed(jce_editor_engine_input()),
+        jce_editor_game_input_bridge_shared()->viewport.visible,
+        s_play_host.runtime_stats.runtime && !s_play_host.stop_pending &&
+            s.play_state != JCE_PLAY_STOPPED);
+}
+
+static void play_cancel_replay_input(void)
+{
+    if (s_play_host.replay_input.active && s_play_host.runtime_stats.runtime) {
+        jce_runtime_set_input(s_play_host.runtime_stats.runtime, nullptr);
+        jce_runtime_set_actions(s_play_host.runtime_stats.runtime, nullptr);
+    }
+    s_play_host.replay_input.cancel();
+}
+
+void jce_editor_play_input_begin_frame(void)
+{
+    s_play_host.replay_input.begin_frame();
+    if (!play_replay_input_admitted()) play_cancel_replay_input();
+}
+
+void jce_editor_play_prepare_frame_input(void)
+{
+    if (!play_replay_input_admitted()) { play_cancel_replay_input(); return; }
+    JceRuntimeInput sample{};
+    if (!s_play_host.replay_input.sample_valid) {
+        const JceInput *input = jce_editor_engine_input();
+        auto keys = jce_editor_gameplay_keys(input,true);
+        jce_vec3 player{};
+        JceCamera *camera = jce_editor_game_render_get_camera();
+        const bool has_player = jce_runtime_get_player_position(s_play_host.runtime_stats.runtime,&player);
+        const jce_vec3 forward = camera && has_player ? jce_camera_get_forward(camera) : jce_v3(0,0,0);
+        const jce_vec3 right = camera && has_player ? jce_camera_get_right(camera) : jce_v3(0,0,0);
+        sample = jce_editor_gameplay_sample(keys,forward,right,input);
+    }
+    sample = s_play_host.replay_input.prepare(sample);
+    /* Whole sample precedes bridge pointer/touch/action writes. Never put this
+     * after their commit: set_input copies every RuntimeInput channel. */
+    jce_runtime_set_input(s_play_host.runtime_stats.runtime,&sample);
 }
 
 void jce_state_step(float dt)
@@ -932,15 +1216,17 @@ void jce_state_step(float dt)
         !jce_runtime_host_policy_focus_step_allowed(&s_play_host.policy)) return;
     if (s_play_host.runtime_stats.runtime) {
         const float step_dt = dt > 0 ? dt : 1.0f/60.0f;
-        if (jce_editor_game_render_prepare_document_input(s.scene,
-                jce_editor_engine_input(), jce_editor_engine_actions())) {
+        jce_editor_play_prepare_frame_input();
+        const bool document_blocked = jce_editor_game_render_prepare_document_input(s.scene,
+            jce_editor_engine_input(), jce_editor_engine_actions());
+        if (jce_editor_gameplay_masked(document_blocked,
+                jce_editor_game_render_document_owns_free_pointer(),play_replay_input_admitted())) {
             jce_runtime_set_input(s_play_host.runtime_stats.runtime, nullptr);
             jce_runtime_set_actions(s_play_host.runtime_stats.runtime, nullptr);
-        } else if (jce_editor_game_render_document_owns_free_pointer()) {
-            jce_runtime_set_input(s_play_host.runtime_stats.runtime, nullptr);
-            jce_runtime_set_actions(s_play_host.runtime_stats.runtime, nullptr);
+            s_play_host.replay_input.consume_edges();
         }
         jce_runtime_step(s_play_host.runtime_stats.runtime, step_dt);
+        s_play_host.replay_input.consume_edges();
         jce_editor_play_module_tick(s_play_host.module, s.scene, step_dt);
         if (s.play_state == JCE_PLAY_STOPPED || !s_play_host.runtime_stats.runtime) return;
         if (jce_runtime_quit_requested(s_play_host.runtime_stats.runtime)) { jce_state_stop(); return; }
@@ -990,16 +1276,17 @@ void jce_state_play_mode_tick(float dt)
             if (s_fdt) dt = s_fdtv;
         }
         s_play_host.render_dt = dt;
-        if (jce_editor_game_render_prepare_document_input(s.scene,
-                jce_editor_engine_input(), jce_editor_engine_actions())) {
-            jce_runtime_set_input(s_play_host.runtime_stats.runtime, nullptr);
-            jce_runtime_set_actions(s_play_host.runtime_stats.runtime, nullptr);
-        } else if (jce_editor_game_render_document_owns_free_pointer()) {
+        const bool document_blocked = jce_editor_game_render_prepare_document_input(s.scene,
+            jce_editor_engine_input(), jce_editor_engine_actions());
+        if (jce_editor_gameplay_masked(document_blocked,
+                jce_editor_game_render_document_owns_free_pointer(),play_replay_input_admitted())) {
             /* A released cursor owns the UI, including action-map mouse binds. */
             jce_runtime_set_input(s_play_host.runtime_stats.runtime, nullptr);
             jce_runtime_set_actions(s_play_host.runtime_stats.runtime, nullptr);
+            s_play_host.replay_input.consume_edges();
         }
         jce_runtime_step(s_play_host.runtime_stats.runtime, dt);
+        s_play_host.replay_input.consume_edges();
         if (jce_runtime_quit_requested(s_play_host.runtime_stats.runtime)) { jce_state_stop(); return; }
         jce_editor_play_module_tick(s_play_host.module, s.scene, dt);
         if (s.play_state != JCE_PLAY_PLAYING) return;

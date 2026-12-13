@@ -453,18 +453,8 @@ static void light_env_repack(JceLightEnv *env)
      * [i*2+0] = pos.xyz, radius
      * [i*2+1] = color.xyz, intensity */
     memset(env->packed_point, 0, sizeof(env->packed_point));
-    for (uint32_t i = 0; i < env->num_point; i++) {
-        const JcePointLightDesc *pl = &env->point_lights[i];
-        float *data = env->packed_point + i * 8;
-        data[0] = pl->position.x;
-        data[1] = pl->position.y;
-        data[2] = pl->position.z;
-        data[3] = pl->radius;
-        data[4] = pl->color.x;
-        data[5] = pl->color.y;
-        data[6] = pl->color.z;
-        data[7] = pl->intensity;
-    }
+    for (uint32_t i = 0; i < env->num_point; i++)
+        jce_light_pack_point(env->packed_point + i * 8, &env->point_lights[i]);
 
     /* Spot lights: 4 vec4s per light.
      * [i*4+0] = pos.xyz, radius
@@ -772,9 +762,9 @@ static void light_env_ensure_pack(JceLightEnv *mut, const JceRenderer *r)
  * arrays is identical either way, which is exactly why this is one function:
  * a masked draw that missed a cookie param would light differently for a
  * reason that has nothing to do with layers. */
-static void light_env_upload(JceLightEnv *mut,
-                             const float *dir, const float *pt,
-                             const float *sp,  const float *ar)
+static void light_env_upload(JceLightEnv *mut, const JceRenderer *r,
+    const float *dir, const float *pt, const float *sp, const float *ar,
+    uint32_t layer_index)
 {
     const JceLightEnv *env = mut;
     /* Upload on EVERY apply — this is not cacheable: bgfx draw items record
@@ -799,7 +789,20 @@ static void light_env_upload(JceLightEnv *mut,
     /* u_areaParams uploads UNCONDITIONALLY -- the shader reads .x to decide
      * whether to enter the loop at all, so a scene with no area lights must
      * still be told zero rather than inherit another material run's count. */
-    jce_enc_set_uniform(s_lu.area_params, mut->packed_area_params, 1);
+    const int budget = jce_lighting_get_pixel_light_count();
+    const int remaining = budget - (int)(env->num_point + env->num_spot);
+    const uint32_t overflow_max = budget <= 0 ? JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW
+        : remaining > 0 ? (uint32_t)remaining : 0u;
+    const uint32_t overflow = jce_renderer_bind_fixed_point_light_overflow(r,
+        layer_index, overflow_max);
+    if (overflow) {
+        float params[4];
+        memcpy(params, mut->packed_area_params, sizeof(params));
+        params[2] = (float)overflow;
+        jce_enc_set_uniform(s_lu.area_params, params, 1);
+    } else {
+        jce_enc_set_uniform(s_lu.area_params, mut->packed_area_params, 1);
+    }
     if (env->num_area > 0)
         jce_enc_set_uniform(s_lu.area_lights, ar,
                          (uint16_t)(env->num_area * 4));
@@ -837,8 +840,8 @@ void jce_light_env_apply(const JceLightEnv *env, const JceRenderer *r)
     JceLightEnv *mut = (JceLightEnv *)env;
 
     light_env_ensure_pack(mut, r);
-    light_env_upload(mut, mut->packed_dir, mut->packed_point,
-                     mut->packed_spot, mut->packed_area);
+    light_env_upload(mut, r, mut->packed_dir, mut->packed_point,
+                     mut->packed_spot, mut->packed_area, UINT32_MAX);
 }
 
 /* Does any light here restrict itself to layers?
@@ -891,11 +894,11 @@ void jce_light_env_apply_for_layer(const JceLightEnv *env, const JceRenderer *r,
     JceLightEnv *mut = light_env_prepare_layer(env, r, layer_index);
     if (!mut) return;
     if (mut->any_layer_mask)
-        light_env_upload(mut, mut->masked_dir, mut->masked_point,
-            mut->masked_spot, mut->masked_area);
+        light_env_upload(mut, r, mut->masked_dir, mut->masked_point,
+            mut->masked_spot, mut->masked_area, layer_index);
     else
-        light_env_upload(mut, mut->packed_dir, mut->packed_point,
-            mut->packed_spot, mut->packed_area);
+        light_env_upload(mut, r, mut->packed_dir, mut->packed_point,
+            mut->packed_spot, mut->packed_area, layer_index);
 }
 
 void jce_light_env_apply_directional_for_layer(const JceLightEnv *env,

@@ -196,6 +196,7 @@ TEST_CASE("Play Stop settles pending owner work before dependent views close") {
 #include <jce/os/platform/jce_host_dialog.h>
 
 static struct {
+    bool cadence_diagnostics_enabled = false;
     bool startup_config_valid = true;
     bool cpu_services_ready = true;
     JceEditorCadence cadence;
@@ -280,6 +281,10 @@ extern "C" void jce_editor_shutdown(void)
     exit_ports.editor = false;
     exit_ports.order += 'U';
 }
+struct JceEditorGameInputBridge;
+static JceEditorGameInputBridge *jce_editor_game_input_bridge_shared() { return nullptr; }
+static struct { void end(JceEditorGameInputBridge *) {} } g_game_events;
+static void jce_editor_peer_stop() {}
 #include JCE_TEST_EDITOR_EXIT_BODY
 
 static void reset_actual_exit(JcePlayState state, bool recording)

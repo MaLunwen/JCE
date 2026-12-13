@@ -1,0 +1,18 @@
+/* Generated for an Emscripten application. The module owns this data for
+ * its entire lifetime, including renderer and scene restarts. */
+#include <stddef.h>
+#define JCE_QUOTE_PATH(path) #path
+__asm__(".section .rodata.assets_pak_data,\"\",@\n"
+        ".p2align 4\n.globl assets_pak_data\n.type assets_pak_data,@object\n"
+        "assets_pak_data:\n.incbin " JCE_QUOTE_PATH("@JCE_WEB_ARCHIVE_PATH@") "\n"
+        ".Lpak_end:\n.size assets_pak_data,.Lpak_end-assets_pak_data\n"
+        ".section .rodata.assets_pak_data_size,\"\",@\n"
+        ".p2align 2\n.globl assets_pak_data_size\n.type assets_pak_data_size,@object\n"
+        "assets_pak_data_size:\n.int32 .Lpak_end-assets_pak_data\n.size assets_pak_data_size,4\n");
+extern const unsigned char assets_pak_data[];
+extern const size_t assets_pak_data_size;
+const void *jce_web_linked_pak(size_t *size)
+{
+    *size = assets_pak_data_size;
+    return assets_pak_data;
+}

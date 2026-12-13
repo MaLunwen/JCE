@@ -28,12 +28,19 @@ typedef struct JceInput       JceInput;
 
 JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
                               JceRenderer *renderer, JcePakArchive *pak);
+typedef struct JceFileSystem JceFileSystem;
+JceRmlBackend *jce_rml_create_with_fs(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *fs, uint32_t policy);
+JceRmlBackend *jce_rml_create_with_host_root(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak, const char *absolute_asset_root);
 void           jce_rml_destroy(JceRmlBackend *b);
 
 /* ── Documents ────────────────────────────────────────────────────────── */
 
 uint32_t       jce_rml_doc_load(JceRmlBackend *b, const char *name,
                                 const char *markup, uint32_t len);
+uint32_t       jce_rml_doc_load_with_url(JceRmlBackend *b, const char *name,
+    const char *markup, uint32_t len, const char *source_url);
 uint32_t       jce_rml_doc_load_file(JceRmlBackend *b, const char *path);
 void           jce_rml_doc_show(JceRmlBackend *b, uint32_t doc_idx);
 void           jce_rml_doc_hide(JceRmlBackend *b, uint32_t doc_idx);

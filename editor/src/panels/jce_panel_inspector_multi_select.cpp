@@ -200,7 +200,7 @@ bool insp_draw_multi_select_view(JceScene *scene)
              * evenly between the extremes.  Operates on local position (matches
              * the bulk editors above); for unparented entities local == world. */
             ImGui::Separator();
-            ImGui::TextDisabled("%s", jce_editor_i18n_id("inspector.bulk.align",
+            ImGui::TextDisabled("%s", jce_editor_i18n_text("inspector.bulk.align",
                                                          "Align / Distribute"));
             {
                 auto getp = [](JceTransform *t, int a) -> float {

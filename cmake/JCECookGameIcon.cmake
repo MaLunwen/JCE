@@ -1,0 +1,22 @@
+# The native game icon is copied raw after the resource batches. Its previous
+# output is outside their catalogs. Retire it before cooking so an authored
+# resource with the old name can regenerate its own cooked bytes.
+if(EXISTS "${STATE}")
+    file(READ "${STATE}" _previous)
+    if(_previous STREQUAL ICON)
+        return()
+    endif()
+    get_filename_component(_basename "${_previous}" NAME)
+    if(NOT _basename STREQUAL _previous OR _previous MATCHES "^(|\\.|\\.\\.)$")
+        message(FATAL_ERROR "Invalid staged game icon record: ${STATE}")
+    endif()
+    set(_old "${COOK_DIR}/${_previous}")
+    if(IS_SYMLINK "${_old}" OR IS_DIRECTORY "${_old}")
+        message(FATAL_ERROR "Expected a regular staged game icon at ${_old}")
+    elseif(EXISTS "${_old}")
+        file(SHA256 "${_old}" _digest)
+        file(MAKE_DIRECTORY "${STATE}.retired")
+        file(RENAME "${_old}" "${STATE}.retired/${_digest}-${_previous}")
+    endif()
+endif()
+file(CONFIGURE OUTPUT "${STATE}" CONTENT "@ICON@" @ONLY)

@@ -37,7 +37,7 @@
  *
  * The C ABI in the middle is being exercised too, and by more than its own
  * suite: tests/scripting/c_abi covers ten entry points by hand, and this file
- * drives all 109 of them.
+ * drives all 117 of them.
  */
 
 #include "jce_script_cpp_differential.hpp"
@@ -1307,6 +1307,122 @@ static void mk_viewport_size(void *user, float out_wh[2])
     out_wh[1] = 1706.5f;
 }
 
+static bool mk_save_available(void *user)
+{
+    (void)user;
+    jce::diff::trace_add("save_available");
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return false;
+    return true;
+}
+
+static char * mk_save_read(void *user, const char * key)
+{
+    (void)user;
+    jce::diff::trace_add("save_read");
+    jce::diff::trace_str(key);
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return NULL;
+    if (jce::diff::g_mode == jce::diff::MOCK_LONG)
+        return jce::diff::dup_long_json();
+    return jce::diff::dup("{\"save_read\":108}");
+}
+
+static char * mk_save_write(void *user, const char * key, const char * text, bool create_new)
+{
+    (void)user;
+    jce::diff::trace_add("save_write");
+    jce::diff::trace_str(key);
+    jce::diff::trace_str(text);
+    jce::diff::trace_num(create_new ? 1 : 0);
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return NULL;
+    if (jce::diff::g_mode == jce::diff::MOCK_LONG)
+        return jce::diff::dup_long_json();
+    return jce::diff::dup("{\"save_write\":109}");
+}
+
+static char * mk_save_poll(void *user, const char * request)
+{
+    (void)user;
+    jce::diff::trace_add("save_poll");
+    jce::diff::trace_str(request);
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return NULL;
+    if (jce::diff::g_mode == jce::diff::MOCK_LONG)
+        return jce::diff::dup_long_json();
+    return jce::diff::dup("{\"save_poll\":110}");
+}
+
+static bool mk_save_cancel(void *user, const char * request)
+{
+    (void)user;
+    jce::diff::trace_add("save_cancel");
+    jce::diff::trace_str(request);
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return false;
+    return true;
+}
+
+static bool mk_save_release(void *user, const char * request)
+{
+    (void)user;
+    jce::diff::trace_add("save_release");
+    jce::diff::trace_str(request);
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return false;
+    return true;
+}
+
+static bool mk_set_local_trs(void *user, JceScriptEntity e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz)
+{
+    (void)user;
+    jce::diff::trace_add("set_local_trs");
+    jce::diff::trace_num(static_cast<double>(e));
+    jce::diff::trace_num(static_cast<double>(px));
+    jce::diff::trace_num(static_cast<double>(py));
+    jce::diff::trace_num(static_cast<double>(pz));
+    jce::diff::trace_num(static_cast<double>(rx));
+    jce::diff::trace_num(static_cast<double>(ry));
+    jce::diff::trace_num(static_cast<double>(rz));
+    jce::diff::trace_num(static_cast<double>(sx));
+    jce::diff::trace_num(static_cast<double>(sy));
+    jce::diff::trace_num(static_cast<double>(sz));
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return false;
+    return true;
+}
+
+static bool mk_set_local_affine(void *user, JceScriptEntity e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz)
+{
+    (void)user;
+    jce::diff::trace_add("set_local_affine");
+    jce::diff::trace_num(static_cast<double>(e));
+    jce::diff::trace_num(static_cast<double>(xx));
+    jce::diff::trace_num(static_cast<double>(xy));
+    jce::diff::trace_num(static_cast<double>(xz));
+    jce::diff::trace_num(static_cast<double>(yx));
+    jce::diff::trace_num(static_cast<double>(yy));
+    jce::diff::trace_num(static_cast<double>(yz));
+    jce::diff::trace_num(static_cast<double>(zx));
+    jce::diff::trace_num(static_cast<double>(zy));
+    jce::diff::trace_num(static_cast<double>(zz));
+    jce::diff::trace_num(static_cast<double>(px));
+    jce::diff::trace_num(static_cast<double>(py));
+    jce::diff::trace_num(static_cast<double>(pz));
+    jce::diff::trace_end();
+    if (!(jce::diff::g_mode != jce::diff::MOCK_FAIL))
+        return false;
+    return true;
+}
+
 /* the release member of the owned-string shape.  Traced, because
  * 'the string was released' is a fact about the CALL SEQUENCE and
  * nothing in the result can show it. */
@@ -1314,6 +1430,18 @@ static void mk_json_free(void *user, char *s)
 {
     (void)user;
     jce::diff::trace_add("json_free");
+    jce::diff::trace_str(s);
+    jce::diff::trace_end();
+    jce::diff::release(s);
+}
+
+/* the release member of the owned-string shape.  Traced, because
+ * 'the string was released' is a fact about the CALL SEQUENCE and
+ * nothing in the result can show it. */
+static void mk_save_text_free(void *user, char *s)
+{
+    (void)user;
+    jce::diff::trace_add("save_text_free");
     jce::diff::trace_str(s);
     jce::diff::trace_end();
     jce::diff::release(s);
@@ -1436,7 +1564,16 @@ void jce::diff::install_recording_host(JceScriptHost *h)
     h->stat_get = mk_stat_get;
     h->stat_flush = mk_stat_flush;
     h->viewport_size = mk_viewport_size;
+    h->save_available = mk_save_available;
+    h->save_read = mk_save_read;
+    h->save_write = mk_save_write;
+    h->save_poll = mk_save_poll;
+    h->save_cancel = mk_save_cancel;
+    h->save_release = mk_save_release;
+    h->set_local_trs = mk_set_local_trs;
+    h->set_local_affine = mk_set_local_affine;
     h->json_free = mk_json_free;
+    h->save_text_free = mk_save_text_free;
 }
 
 /* `log` and nothing else: the state a host built against an older
@@ -2873,6 +3010,102 @@ static void cpp_case_235(Api &api, jce::diff::Slots &s)
         jce::diff::record(s, api.get_viewport_size());
 }
 
+static void cpp_case_236(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_available());
+}
+
+static void cpp_case_237(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_available());
+}
+
+static void cpp_case_238(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_read("save_read_key"), "nil:nil");
+}
+
+static void cpp_case_239(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_read("save_read_key"), "nil:nil");
+}
+
+static void cpp_case_240(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_write("save_write_key", "save_write_text", true), "nil:nil");
+}
+
+static void cpp_case_241(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_write("save_write_key", "save_write_text", true), "nil:nil");
+}
+
+static void cpp_case_242(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_poll("save_poll_request"), "nil:nil");
+}
+
+static void cpp_case_243(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record_optional(s, api.save_poll("save_poll_request"), "nil:nil");
+}
+
+static void cpp_case_244(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_cancel("save_cancel_request"));
+}
+
+static void cpp_case_245(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_cancel("save_cancel_request"));
+}
+
+static void cpp_case_246(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_release("save_release_request"));
+}
+
+static void cpp_case_247(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.save_release("save_release_request"));
+}
+
+static void cpp_case_248(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.set_local_trs(static_cast<Entity>(41), 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f));
+}
+
+static void cpp_case_249(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.set_local_trs(static_cast<Entity>(41), 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f));
+}
+
+static void cpp_case_250(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.set_local_affine(static_cast<Entity>(41), 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f, 10.5f, 11.5f, 12.5f));
+}
+
+static void cpp_case_251(Api &api, jce::diff::Slots &s)
+{
+    (void)api; (void)s;
+        jce::diff::record(s, api.set_local_affine(static_cast<Entity>(41), 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f, 10.5f, 11.5f, 12.5f));
+}
+
 struct DiffCase {
     const char       *label;
     jce::diff::MockMode mode;
@@ -3117,6 +3350,22 @@ static const DiffCase g_cases[] = {
     { "stat_flush [host says no]", jce::diff::MOCK_FAIL, "jce.stat_flush()", cpp_case_233 },
     { "get_viewport_size", jce::diff::MOCK_OK, "jce.get_viewport_size()", cpp_case_234 },
     { "get_viewport_size [host says no]", jce::diff::MOCK_FAIL, "jce.get_viewport_size()", cpp_case_235 },
+    { "save_available", jce::diff::MOCK_OK, "jce.save_available()", cpp_case_236 },
+    { "save_available [host says no]", jce::diff::MOCK_FAIL, "jce.save_available()", cpp_case_237 },
+    { "save_read", jce::diff::MOCK_OK, "jce.save_read('save_read_key')", cpp_case_238 },
+    { "save_read [host says no]", jce::diff::MOCK_FAIL, "jce.save_read('save_read_key')", cpp_case_239 },
+    { "save_write", jce::diff::MOCK_OK, "jce.save_write('save_write_key', 'save_write_text', true)", cpp_case_240 },
+    { "save_write [host says no]", jce::diff::MOCK_FAIL, "jce.save_write('save_write_key', 'save_write_text', true)", cpp_case_241 },
+    { "save_poll", jce::diff::MOCK_OK, "jce.save_poll('save_poll_request')", cpp_case_242 },
+    { "save_poll [host says no]", jce::diff::MOCK_FAIL, "jce.save_poll('save_poll_request')", cpp_case_243 },
+    { "save_cancel", jce::diff::MOCK_OK, "jce.save_cancel('save_cancel_request')", cpp_case_244 },
+    { "save_cancel [host says no]", jce::diff::MOCK_FAIL, "jce.save_cancel('save_cancel_request')", cpp_case_245 },
+    { "save_release", jce::diff::MOCK_OK, "jce.save_release('save_release_request')", cpp_case_246 },
+    { "save_release [host says no]", jce::diff::MOCK_FAIL, "jce.save_release('save_release_request')", cpp_case_247 },
+    { "set_local_trs", jce::diff::MOCK_OK, "jce.set_local_trs(41, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5)", cpp_case_248 },
+    { "set_local_trs [host says no]", jce::diff::MOCK_FAIL, "jce.set_local_trs(41, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5)", cpp_case_249 },
+    { "set_local_affine", jce::diff::MOCK_OK, "jce.set_local_affine(41, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5)", cpp_case_250 },
+    { "set_local_affine [host says no]", jce::diff::MOCK_FAIL, "jce.set_local_affine(41, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5)", cpp_case_251 },
 };
 
 #define JCE_DIFF_CASES ((int)(sizeof g_cases / sizeof g_cases[0]))

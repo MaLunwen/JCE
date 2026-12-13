@@ -39,6 +39,7 @@
 
 #include "jce_script_js_internal.h"
 #include "jce_script_bindings_js.gen.h"
+#include "jce_script_affine_js.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -131,8 +132,9 @@ static JSValue *js_slot(JceJsScript *s, JceScriptInstance inst)
 static JceScriptInstance js_store(JceJsScript *s, JSValue v)
 {
     int i;
-    for (i = 0; i < s->inst_cap; ++i) {
+    for (i = s->inst_next; i < s->inst_cap; ++i) {
         if (JS_IsUndefined(s->inst[i])) {
+            s->inst_next = i + 1;
             s->inst[i] = v;
             ++s->inst_live;
             return (JceScriptInstance)(i + 1);
@@ -150,6 +152,7 @@ static JceScriptInstance js_store(JceJsScript *s, JSValue v)
         i = s->inst_cap;
         s->inst_cap = ncap;
     }
+    s->inst_next = i + 1;
     s->inst[i] = v;
     ++s->inst_live;
     return (JceScriptInstance)(i + 1);
@@ -159,26 +162,37 @@ static JceScriptInstance js_store(JceJsScript *s, JSValue v)
  *
  * An ABSENT handler is not an error and not a warning: a script that only
  * implements on_update is the common case, and Lua treats it the same way. */
-static void js_call_handler(JceJsScript *s, JceScriptInstance inst,
-                            const char *name, int argc, JSValue *argv)
+static const char *const handler_names[JS_HANDLER_COUNT] = {
+    "on_start", "on_update", "on_fixed_update",
+    "on_collision", "on_message", "on_anim_event"
+};
+
+static void js_free_handlers(JceJsScript *s)
 {
-    JSValue *self, fn, r;
-    int i;
+    for (int i = 0; i < JS_HANDLER_COUNT; ++i)
+        if (s->handlers[i] != JS_ATOM_NULL) JS_FreeAtom(s->ctx, s->handlers[i]);
+}
 
-    self = js_slot(s, inst);
-    if (!self) goto done;
-
-    fn = JS_GetPropertyStr(s->ctx, *self, name);
-    if (JS_IsException(fn)) { js_take_exception(s, name); goto done; }
-    if (!JS_IsFunction(s->ctx, fn)) { JS_FreeValue(s->ctx, fn); goto done; }
-
-    r = JS_Call(s->ctx, fn, *self, argc, argv);
-    JS_FreeValue(s->ctx, fn);
-    if (JS_IsException(r)) js_take_exception(s, name);
-    JS_FreeValue(s->ctx, r);
-
-done:
-    for (i = 0; i < argc; ++i) JS_FreeValue(s->ctx, argv[i]);
+static void js_call_handler(JceJsScript *s, JceScriptInstance inst,
+                            JceJsHandler handler, int argc, JSValue *argv)
+{
+    JSValue *slot = js_slot(s, inst);
+    if (slot) {
+        /* Cache only the key. A getter can replace a method or cause the host
+         * to grow the instance table, so keep the receiver alive by value. */
+        JSValue self = JS_DupValue(s->ctx, *slot);
+        JSValue fn = JS_GetProperty(s->ctx, self, s->handlers[handler]);
+        if (JS_IsException(fn)) {
+            js_take_exception(s, handler_names[handler]);
+        } else if (JS_IsFunction(s->ctx, fn)) {
+            JSValue result = JS_Call(s->ctx, fn, self, argc, argv);
+            if (JS_IsException(result)) js_take_exception(s, handler_names[handler]);
+            JS_FreeValue(s->ctx, result);
+        }
+        JS_FreeValue(s->ctx, fn);
+        JS_FreeValue(s->ctx, self);
+    }
+    for (int i = 0; i < argc; ++i) JS_FreeValue(s->ctx, argv[i]);
 }
 
 /* ── Lifecycle ───────────────────────────────────────────────────────── */
@@ -220,7 +234,13 @@ static JceScript *js_create_sized(const JceScriptHost *host, size_t host_size)
      * callbacks and can do NOTHING with them -- it cannot read a transform or
      * move an entity -- so a failure here is fatal to the VM rather than a
      * degraded mode nobody would notice until a script silently did nothing. */
-    if (!jce_script_js_install_bindings(s)) {
+    int count = 0;
+    for (; count < JS_HANDLER_COUNT; ++count) {
+        s->handlers[count] = JS_NewAtom(s->ctx, handler_names[count]);
+        if (s->handlers[count] == JS_ATOM_NULL) break;
+    }
+    if (count != JS_HANDLER_COUNT || !jce_script_js_install_bindings(s)) {
+        js_free_handlers(s);
         LOG_ERROR(LOG_TAG, "could not install the `jce` bindings");
         JS_FreeContext(s->ctx);
         JS_FreeRuntime(s->rt);
@@ -240,34 +260,34 @@ static void js_destroy(JceScript *sc)
     for (i = 0; i < s->inst_cap; ++i)
         if (!JS_IsUndefined(s->inst[i])) JS_FreeValue(s->ctx, s->inst[i]);
     jce_free(s->inst);
+    js_free_handlers(s);
     if (s->ctx) JS_FreeContext(s->ctx);
     if (s->rt)  JS_FreeRuntime(s->rt);
     jce_free(s);
 }
 
-static JceScriptInstance js_instantiate_source(JceScript *sc, const char *name,
-                                               const char *source,
-                                               JceScriptEntity owner)
+/* A function wrapper permits top-level return and creates a fresh object for
+ * each instance. Its trailing NUL is also required by the QuickJS parser. */
+static char *js_wrap_source(const char *source, size_t len)
 {
-    JceJsScript *s = (JceJsScript *)sc;
-    JSValue      fn, obj;
-    char        *wrapped;
-    size_t       n;
-    static const char PRE[] = "(function(){";
-    static const char POST[] = "\n})";
+    static const char pre[] = "(function(){";
+    static const char post[] = "\n})";
+    const size_t overhead = sizeof pre - 1u + sizeof post;
+    if (len > SIZE_MAX - overhead) return NULL;
+    char *wrapped = (char *)jce_malloc(len + overhead);
+    if (!wrapped) return NULL;
+    memcpy(wrapped, pre, sizeof pre - 1u);
+    memcpy(wrapped + sizeof pre - 1u, source, len);
+    memcpy(wrapped + sizeof pre - 1u + len, post, sizeof post);
+    return wrapped;
+}
 
-    if (!s || !s->ctx || !source) return 0u;
-
-    /* Wrapped in a function so a top-level `return M` is legal and each
-     * instantiation gets a FRESH object — the same property Lua's `return M`
-     * has.  ES modules would give one shared instance and an async loader. */
-    n = sizeof PRE - 1u + strlen(source) + sizeof POST;
-    wrapped = (char *)jce_malloc(n);
+/* Takes ownership of the wrapper. No host file buffer is needed during eval. */
+static JceScriptInstance js_instantiate_wrapped(JceJsScript *s, const char *name,
+                                                char *wrapped, JceScriptEntity owner)
+{
+    JSValue fn, obj;
     if (!wrapped) return 0u;
-    memcpy(wrapped, PRE, sizeof PRE - 1u);
-    memcpy(wrapped + sizeof PRE - 1u, source, strlen(source));
-    memcpy(wrapped + sizeof PRE - 1u + strlen(source), POST, sizeof POST);
-
     fn = JS_Eval(s->ctx, wrapped, strlen(wrapped),
                  name ? name : "<jcejs>", JS_EVAL_TYPE_GLOBAL);
     jce_free(wrapped);
@@ -299,14 +319,23 @@ static JceScriptInstance js_instantiate_source(JceScript *sc, const char *name,
     return js_store(s, obj);
 }
 
+static JceScriptInstance js_instantiate_source(JceScript *sc, const char *name,
+                                               const char *source,
+                                               JceScriptEntity owner)
+{
+    JceJsScript *s = (JceJsScript *)sc;
+    if (!s || !s->ctx || !source) return 0u;
+    return js_instantiate_wrapped(s, name, js_wrap_source(source, strlen(source)), owner);
+}
+
 static JceScriptInstance js_instantiate(JceScript *sc, const char *path,
                                         JceScriptEntity owner)
 {
     JceJsScript      *s = (JceJsScript *)sc;
     void             *buf;
     uint64_t          size = 0u;
-    char             *src;
-    JceScriptInstance inst;
+    const char       *nul;
+    char             *wrapped;
 
     if (!s || !s->ctx || !path) return 0u;
     /* Through the host's read_file, exactly as the lua and python backends
@@ -318,27 +347,23 @@ static JceScriptInstance js_instantiate(JceScript *sc, const char *path,
         return 0u;
     }
     buf = s->host.read_file(s->host.user, path, &size);
-    if (!buf || size == 0u) {
+    if (!buf || size == 0u || size > SIZE_MAX) {
         if (buf) jce_free(buf);
         LOG_ERROR(LOG_TAG, "cannot read script '%s'", path);
         return 0u;
     }
-    /* read_file need not NUL-terminate; JS_Eval takes a length but the wrap
-     * above uses strlen, so terminate here once. */
-    src = (char *)jce_malloc((size_t)size + 1u);
-    if (!src) { jce_free(buf); return 0u; }
-    memcpy(src, buf, (size_t)size);
-    src[(size_t)size] = '\0';
+    /* File sources historically stop at the first NUL. A host may return
+     * exactly size bytes without a terminator. */
+    nul = (const char *)memchr(buf, 0, (size_t)size);
+    wrapped = js_wrap_source((const char *)buf,
+                             nul ? (size_t)(nul - (const char *)buf) : (size_t)size);
     jce_free(buf);
-
-    inst = js_instantiate_source(sc, path, src, owner);
-    jce_free(src);
-    return inst;
+    return js_instantiate_wrapped(s, path, wrapped, owner);
 }
 
 static void js_call_start(JceScript *sc, JceScriptInstance inst)
 {
-    js_call_handler((JceJsScript *)sc, inst, "on_start", 0, NULL);
+    js_call_handler((JceJsScript *)sc, inst, JS_HANDLER_START, 0, NULL);
 }
 
 static void js_call_update(JceScript *sc, JceScriptInstance inst, float dt)
@@ -347,7 +372,7 @@ static void js_call_update(JceScript *sc, JceScriptInstance inst, float dt)
     JSValue a[1];
     if (!s || !s->ctx) return;
     a[0] = JS_NewFloat64(s->ctx, (double)dt);
-    js_call_handler(s, inst, "on_update", 1, a);
+    js_call_handler(s, inst, JS_HANDLER_UPDATE, 1, a);
 }
 
 /* The FIXED-step half of the lifecycle: same shape as js_call_update, a
@@ -359,7 +384,7 @@ static void js_call_fixed_update(JceScript *sc, JceScriptInstance inst,
     JSValue a[1];
     if (!s || !s->ctx) return;
     a[0] = JS_NewFloat64(s->ctx, (double)dt);
-    js_call_handler(s, inst, "on_fixed_update", 1, a);
+    js_call_handler(s, inst, JS_HANDLER_FIXED_UPDATE, 1, a);
 }
 
 static void js_release(JceScript *sc, JceScriptInstance inst)
@@ -369,6 +394,7 @@ static void js_release(JceScript *sc, JceScriptInstance inst)
     if (!slot) return;
     JS_FreeValue(s->ctx, *slot);
     *slot = JS_UNDEFINED;
+    if ((int)(inst - 1u) < s->inst_next) s->inst_next = (int)(inst - 1u);
     if (s->inst_live > 0) --s->inst_live;
 }
 
@@ -379,7 +405,7 @@ static void js_call_collision(JceScript *sc, JceScriptInstance inst,
     JSValue a[1];
     if (!s || !s->ctx) return;
     a[0] = JS_NewInt64(s->ctx, (int64_t)other);
-    js_call_handler(s, inst, "on_collision", 1, a);
+    js_call_handler(s, inst, JS_HANDLER_COLLISION, 1, a);
 }
 
 static void js_call_message(JceScript *sc, JceScriptInstance inst,
@@ -391,7 +417,7 @@ static void js_call_message(JceScript *sc, JceScriptInstance inst,
     a[0] = JS_NewString(s->ctx, msg ? msg : "");
     a[1] = JS_NewFloat64(s->ctx, num);
     a[2] = str ? JS_NewString(s->ctx, str) : JS_NULL;
-    js_call_handler(s, inst, "on_message", 3, a);
+    js_call_handler(s, inst, JS_HANDLER_MESSAGE, 3, a);
 }
 
 static void js_call_anim_event(JceScript *sc, JceScriptInstance inst,
@@ -406,7 +432,7 @@ static void js_call_anim_event(JceScript *sc, JceScriptInstance inst,
     a[2] = JS_NewFloat64(s->ctx, (double)f0);
     a[3] = JS_NewFloat64(s->ctx, (double)f1);
     a[4] = JS_NewInt32(s->ctx, i0);
-    js_call_handler(s, inst, "on_anim_event", 5, a);
+    js_call_handler(s, inst, JS_HANDLER_ANIM_EVENT, 5, a);
 }
 
 /* ── The three global dispatchers ────────────────────────────────────────
@@ -530,17 +556,9 @@ static JceScriptModule js_compile_module(JceScript *sc, const char *name,
     JceJsScript *s = (JceJsScript *)sc;
     JSValue      fn;
     char        *wrapped;
-    size_t       n;
-    static const char PRE[] = "(function(){";
-    static const char POST[] = "\n})";
-
     if (!s || !s->ctx || !source) return 0u;
-    n = sizeof PRE - 1u + len + sizeof POST;
-    wrapped = (char *)jce_malloc(n);
+    wrapped = js_wrap_source(source, len);
     if (!wrapped) return 0u;
-    memcpy(wrapped, PRE, sizeof PRE - 1u);
-    memcpy(wrapped + sizeof PRE - 1u, source, len);
-    memcpy(wrapped + sizeof PRE - 1u + len, POST, sizeof POST);
 
     fn = JS_Eval(s->ctx, wrapped, strlen(wrapped),
                  name ? name : "<jcejs>", JS_EVAL_TYPE_GLOBAL);
@@ -677,4 +695,29 @@ bool jce_script_vm_js_register(void)
         return false;
     s_done = true;
     return true;
+}
+
+static JceJsProjectFrameSink project_frame_sink;
+static void *project_frame_user;
+
+void JCE_CALL jce_script_vm_js_set_project_frame_sink(JceJsProjectFrameSink sink,
+                                                     void *user)
+{
+    project_frame_sink = sink;
+    project_frame_user = sink ? user : NULL;
+}
+
+bool jce_script_js_has_project_frame_sink(void)
+{
+    return project_frame_sink != NULL;
+}
+
+bool jce_script_js_submit_project_frame(uint32_t channel, double time_seconds,
+                                        const uint8_t *a, uint32_t a_size,
+                                        const uint8_t *b, uint32_t b_size,
+                                        const uint8_t *c, uint32_t c_size)
+{
+    return project_frame_sink &&
+        project_frame_sink(project_frame_user, channel, time_seconds,
+                           a, a_size, b, b_size, c, c_size);
 }

@@ -90,6 +90,7 @@ JceAppDesc stock_get_desc(void)
     desc.name = "JCE Application";
     desc.init = stock_init;
     desc.exit = stock_exit;
+    desc.prepare_exit = app_prepare_exit;
     desc.update = app_update;
     desc.draw = app_draw;
     desc.window_width = 1280;

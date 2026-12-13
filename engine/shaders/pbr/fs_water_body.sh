@@ -105,10 +105,11 @@ uniform vec4 u_csmPenumbra;
 
 uniform vec4 u_csmBiasScales;
 uniform vec4 u_shadowQuality;
-SAMPLER2D(s_csmShadow0,  9);
-SAMPLER2D(s_csmShadow1, 10);
-SAMPLER2D(s_csmShadow2, 11);
-SAMPLER2D(s_csmShadow3, 12);
+#include "shadow_sampler.sh"
+JCE_SHADOW_SAMPLER2D(s_csmShadow0,  9);
+JCE_SHADOW_SAMPLER2D(s_csmShadow1, 10);
+JCE_SHADOW_SAMPLER2D(s_csmShadow2, 11);
+JCE_SHADOW_SAMPLER2D(s_csmShadow3, 12);
 
 #include "csm_shadow.sh"
 #include "shadow_debug.sh"
@@ -875,9 +876,11 @@ void main()
         }
 
         vec3 T = exp(-u_water_absorb.xyz * path);
-        // On detailed oceans the deep column must also hide the opaque
-        // background. Otherwise a finite seabed ends in a straight seam.
-        if (u_water_params.w > 0.0 && u_water_absorb.w < 0.5)
+        // w is the inverse radial ocean radius, not a depth-enabled flag.
+        // z admits valid authored Gerstner footprints to backdrop attenuation.
+        if (u_water_absorb.w < 0.5 &&
+            (u_water_params.w > 0.0 ||
+             (u_water_mode.x == 0.0 && u_water_params.z > 0.5)))
             backgroundTransmission = T.y;
         // In the detailed ocean the sky lobe reflects at the interface.
         // Keep its weight in both sides of the depth mix so only the

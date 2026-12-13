@@ -141,7 +141,7 @@ static void draw_stats_tab(void)
      * objects + transforms the runtime bridged, how many CHANGED component
      * entries the acked-baseline delta has shipped, and the interest
      * radius.  Surfaces that the editor Net* components are live-wired. */
-    ImGui::Text("%s: %u obj | %u xform | %llu deltas | %.0fm interest",
+    ImGui::Text(jce_editor_i18n("panel.network_stats.replicationFmt"),
         jce_editor_i18n("panel.network_stats.replication"),
         (unsigned)jce_net_object_count(),
         (unsigned)jce_net_transform_registered_count(),

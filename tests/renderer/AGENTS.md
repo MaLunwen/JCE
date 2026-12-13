@@ -1,5 +1,47 @@
 # Renderer CPU fixtures
 
+test_jce_graphics_api_admission.c verifies device records across retries.
+GL tests must distinguish requested versions from actual profiles, verify
+shader requirements and account for all acquired contexts.
+
+The GL ladder port in test_jce_bgfx_profiler_attempts.c accepts the full
+bgfx_init_t so context selection can replace an unverified PCI request.
+Keep init-attempt cleanup and GL version retry coverage when changing it.
+
+`gltf_sampler_address_controls.cmake` compiles current complete material-loader
+functions/types and texture sampler/upload/free bodies with the actual model
+texture pool and original cgltf parser. Typed encoded-image decode, cooked-only
+refusal, registry and backend ports expose the selected flags and ownership;
+no image codec, complete model geometry, native GPU sampler or pixel result is
+claimed. Same-image sharing, different/mixed/mirror addresses, all five PBR
+slots with slot sRGB, defaults, material size/filter policy, cancellation and
+failures are independent ordinary assertions. The old_fixed_wrap control changes
+only the actual loader's pool-acquire mode wire and must compile then fail direct
+ordinary assertions; CTest WILL_FAIL is not itself the negative evidence. The
+focused gltf_sampler_address entry shares this recipe and existing pinned Unity,
+Core/SDL/bgfx/cgltf packages; it fetches nothing and builds no Engine/shaders.
+Explicit glTF min/mag filters remain outside this address-only correction.
+
+`water_normal_detail_controls.cmake` extracts the current shared water shader's
+actual scalar declarations/nested selectors and complete per-draw C uniform block
+at configure time, while anchoring both current fragment entries to the shared
+normal helper. Twenty-eight independent Unity cases distinguish authored
+Gerstner and actual FFT, scene-time versus frozen field-phase tuples, per-draw
+absence/disable/invalid resets, zero/full strength, reversed bands, stylized and
+requested-FFT analytic fallback, compatibility, height/submersion/ice gates and
+unchanged ocean static detail. Typed scene/field/backend ports qualify the actual
+binding block, not real ECS/FFT clock evolution. The old_outer_gate, old_fft_gate
+and old_fft_bind controls respectively omit the actual outer shader admission,
+restore the FFT-only explicit selector or omit authored Gerstner C admission;
+each must compile then fail ordinary assertions. CTest WILL_FAIL alone is not
+that direct evidence. These CPU ports do not execute noise/derivatives, certify
+shader compilation, native GPU use, shoreline coverage, pixels or performance.
+The focused `water_normal_detail/CMakeLists.txt` entry takes an explicit absolute
+JCE_ROOT and existing verified JCE_UNITY_SOURCE_DIR, then includes this same recipe
+and shared generated-fixture/metadata helpers. It fetches no dependencies and
+links only Unity and reads current public component/validation headers; no SDK,
+Engine build, renderer, SDL or graphics device is needed.
+
 Mesh creation lifecycle coverage now expects one immutable static index handle
 per indexed mesh. The triangle prefix and optional wire suffix have distinct
 counts; optional wire staging refusal preserves solid geometry, while required
@@ -55,10 +97,20 @@ slices, indirect arguments, tint folding and foliage material fallback.
 The `old_raw_model` control restores raw submits and must fail the deferred
 resolution assertions. These CPU controls do not create a graphics device.
 
+`model_receive_shadow/CMakeLists.txt` is a standalone entry for the existing
+model-colour, grass-colour/PBR and primitive-material memo fixtures only. It
+borrows an installed `JCE::Core` as fixture support and pins the existing Unity
+compilation inputs; explicit existing bgfx/SDL3 packages supply backend types.
+It fetches nothing and builds no Engine or shader targets. The grass fixture
+executes the real PBR binder's receive-off uniform; the model fixture retains a
+typed binder port, and the memo fixture checks the complete LOD/policy key space.
+These controls do not execute scene solo/run wiring or establish GPUScene
+fallback, native shadow contribution, GPU uniforms, pixels or performance.
+
 `test_jce_shader_link_owned` retains the complete actual shader loader/link TU,
 stock PAK and real bgfx Noop ownership. Its provenance cases forward actual
 create_shader calls, inspect their borrowed Memory before consumption and
-count the producer's SHA/clock calls. DIAG is configured through the actual
+count the producer's SHA/clock calls. Its mixed PAK/overlay case also compares both input buffer addresses at the real create call and checks the result after normal cleanup. DIAG is configured through the actual
 native environment and actual Noop renderer session; no test policy getter
 substitutes for the renderer owner. On Native Windows the fixture uses its own
 CRT _putenv_s and verifies the real getenv value; pinned SDL's Win32 setter
@@ -111,6 +163,11 @@ probe. The old_explicit_observation complete-owner control restores only the
 former explicit-request early return and must compile then fail ordinary Unity
 assertions. These counted CPU observations establish neither actual GPU/display
 LUID ownership, cross-adapter transfers nor a performance improvement.
+
+The Web API fixture includes the active backend query and refusal check.
+An unrequested provider switch must release the attempt exactly once before
+an explicit WebGL retry can pass its own context check. The requested-backend
+mutation substitutes the requested type for the actual provider observation.
 
 The Web API admission fixture retains the actual complete post-init tail,
 including its optional presentation-state and effective-reset publications.
@@ -415,14 +472,18 @@ counts calls, and an observation before accumulation records computed radiance.
 Only final shadow-sampling dependencies have typed counted ports. No attenuation,
 guard, slot-selection or BRDF formula is copied into the C++ fixture.
 
+The spot control consumes the actual prefix through radiance. It compares
+cookie-enabled and cookie-free modes at the cone and radius boundaries, with
+and without IES sampling. Its reach mask does not verify device derivatives.
+
 Finite, well-defined inputs cover empty/inside/exact-radius/outside, every mixed
 count through sixteen, all packed shadow groups, cube/legacy/missing slots,
 Receive Shadows, a nextafter just-inside radius with positive tiny attenuation,
 finite nonzero and negative colors and signed-zero color/intensity. Retained
 indices and per-light radiance must match the old full-work reference; skipped
 reference radiance must be zero and accumulated direct light must remain equal.
-The old control removes only the exact-zero guard, and the epsilon control only
-widens that guard. Both must compile then fail these ordinary unchanged work or
+The full-work control removes the squared-radius and exact-zero guards.
+The epsilon control widens only the final zero guard. Both must compile then fail these ordinary unchanged work or
 contribution assertions. CTest WILL_FAIL alone is not their execution receipt.
 These are CPU dependency controls, not shader/GPU/pixel/performance certification;
 NaN, infinity, invalid radius/material and undefined normalization are outside
@@ -539,3 +600,48 @@ weight negative preserves all nine reads and addressing, and must compile then
 fail ordinary continuity/moment assertions independently of CTest WILL_FAIL.
 These are CPU arithmetic/address controls, not compiled GPU shaders, actual
 atlas bindings, native motion/pixel acceptance or performance measurements.
+
+`cloud_shape_rejection_controls.cmake` compiles complete current cloud-noise and
+shadow owners plus a complete reference that only restores the old height/noise
+order and removes the exact empty-range gate. A transparent counted base-noise
+port forwards actual sampling by default; explicit [0,1] boundary returns test
+the envelope proof independently of a particular noise realization. Cases cover
+all height-band edges and adjacent floats, tiny/invalid/out-of-range coverage,
+clamped weather channels, sanitized parameter limits, real mixed noise, complete
+volume/atlas RG bytes, cancellation and full/sliced shadow buffers. Original
+weather/progress callback observations remain equal. The old_fullwork and
+wide_cutoff controls must compile and fail ordinary unchanged work/contribution
+assertions in direct execution, independently of CTest WILL_FAIL. No rendering
+policy or public ABI is changed; these are CPU controls, not GPU pixel or native
+application performance certificates.
+
+The shader owner fixture checks grouped stage order, partial failure across chunks, cache aliases with ordinary loads, and final resource counts using real PAK bytes and the Noop device.
+
+test_jce_webgpu_pacing.cpp runs the browser wait controller on the host.
+Validate real browser submission and recovery separately from this unit test.
+
+test_jce_webgpu_opaque.cpp exercises the host-side reflected lane guard
+and WGSL read substitution. It cannot establish GPU pipeline selection.
+Verify actual fragment hashes, fallback draws, pixel comparisons and frame
+intervals separately on the browser target.
+
+Cover the direct lighting tail independently. Active cascade splits, wrap,
+rim, wetness, snow or fog must retain the base opaque path. A missing optional field cannot
+disable the original specialization. Test interleaved changes and live lanes.
+
+test_jce_webgpu_opaque.cpp also covers WebGL scalar lane masks, handle
+reuse, missing or incompatible uniforms and canonical ESSL rewriting.
+Check actual linked program use and compare frames in a separate browser run.
+
+test_jce_webgl_bindings.cpp covers sampler resets, exact input matching,
+two-use admission and collision retirement. Check the staged WebGL 2
+provider separately with actual draws and matched near and far frames.
+The same target includes test_jce_webgl_depth.inl. Host ports exercise
+the staged jce_webgl_depth.inl code for program replacement, uniform
+reader positions, opaque state boundaries, sorted index ranges, cache
+misses and GL state restoration. Validate actual depth precision, equal
+depth overlaps and renderer output in the browser separately.
+
+test_jce_webgpu_shade_batch.cpp checks bounded replay, draw order, binding
+snapshots, cache retention and stencil reset. Use actual WebGPU replays to
+check GPU state, overlapping equal-depth geometry and colour equivalence.

@@ -453,7 +453,8 @@ TEST_CASE("actual Console caller keeps balanced dock admission and excludes only
 {
     for (JceEditorPanel owner:{JCE_PANEL_COUNT,JCE_PANEL_GAME_VIEW,JCE_PANEL_SCENE_VIEW})
         for (bool detached:{false,true}) {
-            CAPTURE(owner,detached);
+            CAPTURE(owner);
+            CAPTURE(detached);
             viewport_reset(owner); viewport.console_detached=detached;
             production_viewport_host();
             balanced_docks(owner==JCE_PANEL_COUNT?0:1);

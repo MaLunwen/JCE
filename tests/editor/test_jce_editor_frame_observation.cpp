@@ -28,7 +28,7 @@ static struct {
 } g;
 static struct Ports {
     bool enabled = true, extent = true, prepare = true, resources = true;
-    bool impostor = false, probe = false, scene = true, renderer = true, camera = true;
+    bool impostor = false, probe = false, scene = true, renderer = true, camera = true, loading = false;
     bool ui_available = true, postfx_available = false;
     uint32_t allocated_w = 640, allocated_h = 360;
     uint16_t color = 0;
@@ -47,6 +47,7 @@ static JceSceneRenderer *jce_editor_get_scene_renderer() {
 static JceScene *jce_state_get_scene() {
     return ports.scene ? reinterpret_cast<JceScene *>(uintptr_t(5)) : nullptr;
 }
+static bool jce_state_is_scene_loading() { return ports.loading; }
 static int jce_state_get_play_state() { return 1; }
 static JceCamera *game_display_camera_internal() { return ports.camera ? g.play_camera : nullptr; }
 static bool jce_impostor_bake_in_flight() { return ports.impostor; }
@@ -199,12 +200,14 @@ TEST_CASE_FIXTURE(Fixture, "actual early owner guards retain refusal and never c
         CHECK(snapshot().cpu_outcome == JCE_FRAME_VIEWPORT_CPU_SKIPPED);
         CHECK(snapshot().refusal_reason == 200u + reason);
     }
+    actual_begin(); ports.scene = true; ports.loading = true; actual_admission(1000, 700);
+    CHECK(snapshot().refusal_reason == 209);
     CHECK(ports.admitted == 0);
 }
-TEST_CASE_FIXTURE(Fixture, "natural focus or clip refusal records request without invoking render") {
-    actual_begin(); ImGui::io.AppFocusLost = true; actual_request(false);
-    CHECK(snapshot().refusal_reason == 103); CHECK(snapshot().requested_width == 1000);
-    actual_begin(); ImGui::io.AppFocusLost = false; actual_request(false);
+TEST_CASE_FIXTURE(Fixture, "natural layout and clip refusals record their actual policy") {
+    actual_begin(); actual_request(false, JceEditorViewportPolicyReason::InvalidLayout);
+    CHECK(snapshot().refusal_reason == 102); CHECK(snapshot().requested_width == 1000);
+    actual_begin(); actual_request(false, JceEditorViewportPolicyReason::Clipped);
     CHECK(snapshot().refusal_reason == 104); CHECK(ports.frame_calls == 0);
 }
 TEST_CASE_FIXTURE(Fixture, "owned PostFX image reports its exact extent including handle zero") {

@@ -19,6 +19,7 @@
 #include "core/jce_editor_script_backends.h"   /* project script modules */
 #include "core/jce_editor_scene_file_watch.h"
 #include "scene/jce_editor_scene_render.h"
+#include "scene/jce_editor_game_render.h"
 #include "scene/jce_editor_scene_asset_cache.h"
 #include "ui/jce_editor_panels.h"
 
@@ -825,8 +826,11 @@ static void repair_paths_cb(JceScene * /*sc*/, JceEntity e, void *ud)
 
     char resolved[512];
 
+    /* A relative asset can exist under the selected content root without
+     * existing under the process CWD. Use the regular exact-path resolver
+     * before its legacy fuzzy repair; basename alone can select another asset. */
     if (mr->mesh_path[0] != '\0' && !jce_fs_host_exists_file(mr->mesh_path)) {
-        if (jce_asset_path_index_lookup(mr->mesh_path, resolved, (int)sizeof(resolved))) {
+        if (jce_editor_scene_asset_cache_resolve_mesh_path(mr->mesh_path, resolved, (int)sizeof(resolved))) {
             mr->mesh_path = jce_scene_intern(s.scene, resolved);
             ctx->mesh_repaired++;
         }
@@ -836,7 +840,7 @@ static void repair_paths_cb(JceScene * /*sc*/, JceEntity e, void *ud)
 
     bool repaired_mat = false;
     if (!jce_fs_host_exists_file(mr->material_path)) {
-        if (jce_asset_path_index_lookup(mr->material_path, resolved, (int)sizeof(resolved))) {
+        if (jce_editor_scene_asset_cache_resolve_material_path(mr->material_path, resolved, (int)sizeof(resolved))) {
             mr->material_path = jce_scene_intern(s.scene, resolved);
             ctx->mat_repaired++;
             repaired_mat = true;
@@ -1628,6 +1632,10 @@ void close_active_bundle_mount()
     const bool had_bundle = g_bm.fs != nullptr || g_bm.cat != nullptr ||
                             g_bm.bf != nullptr;
 
+    /* Rml teardown may still read this fixed content source. This also retires
+     * an Edit preview without a Play runtime, before clearing active identity. */
+    jce_editor_game_render_release_document_context();
+
     /* Clear global asset-loader fallback first so any in-flight read
      * doesn't hit a torn-down fs. */
     if (jce_fs_get_active() == g_bm.fs) jce_fs_set_active(nullptr);
@@ -1701,6 +1709,33 @@ bool apply_scene_bytes(const char *display_path,
 }
 } /* namespace */
 
+bool jce_state_bundle_project_identity(JceProjectIdentityStatus *status,
+                                       char *out, size_t capacity)
+{
+    const bool mounted = g_bm.fs != nullptr || g_bm.bf != nullptr || g_bm.cat != nullptr;
+    if (out && capacity) out[0] = '\0';
+    if (!status) return mounted;
+    *status = JCE_PROJECT_IDENTITY_INVALID;
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY) return mounted;
+    if (!mounted) {
+        *status = JCE_PROJECT_IDENTITY_ABSENT;
+        return false;
+    }
+    if (g_bm.fs && g_bm.bf && !g_bm.cat)
+        *status = jce_bundle_file_project_identity(g_bm.bf, out, capacity);
+    else if (g_bm.fs && g_bm.cat && !g_bm.bf && !g_bm.active_bundle_id.empty())
+        *status = jce_bundle_catalog_project_identity(g_bm.cat,
+            g_bm.active_bundle_id.c_str(), out, capacity);
+    return true;
+}
+
+JcePakArchive *jce_state_standalone_bundle_pak(void)
+{
+    if (!g_bm.bf || g_bm.cat || !g_bm.fs || jce_fs_get_active() != g_bm.fs ||
+        jce_fs_get_active_policy() != JCE_FS_ACTIVE_ISOLATED) return nullptr;
+    return jce_bundle_file_pak(g_bm.bf);
+}
+
 bool jce_state_close_bundle_preview(void)
 {
     /* A project switch may have no following scene load. Retire borrowers here,
@@ -1734,53 +1769,55 @@ bool jce_state_load_scene_from_jbundle(const char *jbundle_path)
     if (!stop_play_before_scene_swap()) return false;
     if (!prepare_scene_project_switch(jbundle_path, true)) return false;
     close_active_bundle_mount();
-    g_bm.fs = jce_fs_create();
-    if (!g_bm.fs) return false;
+    /* Project adoption retires the active preview. Keep this Bundle private
+     * until that transition has completed so it cannot retire the incoming
+     * filesystem, its scene path or its prepared pipeline. */
+    std::unique_ptr<JceFileSystem, decltype(&jce_fs_destroy)> fs(
+        jce_fs_create(), jce_fs_destroy);
+    if (!fs) return false;
 
-    g_bm.bf = jce_bundle_file_open(g_bm.fs, jbundle_path, nullptr);
-    if (!g_bm.bf) {
+    std::unique_ptr<JceBundleFile, decltype(&jce_bundle_file_close)> bundle(
+        jce_bundle_file_open(fs.get(), jbundle_path, nullptr), jce_bundle_file_close);
+    if (!bundle) {
         LOG_WARN(LOG_TAG, "open bundle failed: %s", jbundle_path);
-        close_active_bundle_mount();
         return false;
     }
-    const char *scene_vpath = jce_bundle_file_scene_path(g_bm.bf);
-    if (!jce_editor_bundle_pipeline_prepare(&g_bm.pipeline, g_bm.fs)) {
-        close_active_bundle_mount();
-        return false;
-    }
+    JceEditorBundlePipeline pipeline{};
+    if (!jce_editor_bundle_pipeline_prepare(&pipeline, fs.get())) return false;
+    const char *scene_vpath = jce_bundle_file_scene_path(bundle.get());
     if (!scene_vpath || scene_vpath[0] == '\0') {
         LOG_WARN(LOG_TAG, "bundle has no scene path: %s", jbundle_path);
-        close_active_bundle_mount();
         return false;
     }
-    uint64_t  sz  = 0;
-    void     *raw = jce_fs_read_all(g_bm.fs, scene_vpath, &sz);
-    if (!raw) {
+
+    uint64_t size = 0;
+    std::unique_ptr<void, decltype(&jce_fs_buffer_free)> bytes(
+        jce_fs_read_all(fs.get(), scene_vpath, &size), jce_fs_buffer_free);
+    if (!bytes) {
         LOG_WARN(LOG_TAG, "cannot read scene '%s' from bundle %s",
                  scene_vpath, jbundle_path);
-        close_active_bundle_mount();
         return false;
     }
-    JceJson *document = jce_json_parse((const char *)raw, (size_t)sz);
-    const bool admitted = scene_document_admitted(document, jbundle_path);
-    jce_json_free(document);
-    if (!admitted || !follow_scene_project_root(jbundle_path, true)) {
-        jce_fs_buffer_free(raw);
-        close_active_bundle_mount();
-        return false;
-    }
+    std::unique_ptr<JceJson, decltype(&jce_json_free)> document(
+        jce_json_parse(static_cast<const char *>(bytes.get()), (size_t)size), jce_json_free);
+    if (!scene_document_admitted(document.get(), jbundle_path)) return false;
+    document.reset();
+    if (!follow_scene_project_root(jbundle_path, true)) return false;
+
     char display[1024];
     snprintf(display, sizeof(display), "bundle://%s!%s",
              jbundle_path, scene_vpath);
+    g_bm.pipeline = pipeline;
+    g_bm.fs = fs.release();
+    g_bm.bf = bundle.release();
     jce_fs_set_active_policy(g_bm.fs, JCE_FS_ACTIVE_ISOLATED);
     if (!jce_editor_bundle_pipeline_apply(&g_bm.pipeline)) {
-        jce_fs_buffer_free(raw);
         close_active_bundle_mount();
         return false;
     }
     jce_editor_scene_render_refresh_content_context();
-    bool ok = apply_scene_bytes(display, (const char *)raw, (size_t)sz);
-    jce_fs_buffer_free(raw);
+    const bool ok = apply_scene_bytes(display, static_cast<const char *>(bytes.get()),
+                                      (size_t)size);
     if (!ok) close_active_bundle_mount();
     return ok;
 }

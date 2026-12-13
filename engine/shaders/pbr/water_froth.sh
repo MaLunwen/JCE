@@ -56,12 +56,12 @@ float water_froth_patch_quantile(float probability)
     return 0.983354568;
 }
 
-float water_froth_band(vec2 uv, float footprint, float density, bool patch)
+float water_froth_band(vec2 uv, float footprint, float density, bool usePatch)
 {
     float visible = 1.0 - smoothstep(0.12, 0.60, footprint);
     if (visible <= 0.0) return density;
-    float signal = patch ? water_froth_patch_signal(uv) : water_froth_signal(uv);
-    float threshold = patch ? water_froth_patch_quantile(1.0-density) :
+    float signal = usePatch ? water_froth_patch_signal(uv) : water_froth_signal(uv);
+    float threshold = usePatch ? water_froth_patch_quantile(1.0-density) :
                               water_froth_quantile(1.0-density);
     float aa = 0.008 + min(footprint*0.35, 0.09);
     threshold = mix(1.0 + aa, threshold, smoothstep(0.0, 0.01, density));

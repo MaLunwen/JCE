@@ -161,6 +161,16 @@ static const JceInstanceUploadProvider provider = {
     provider_available, provider_transient, provider_create, provider_destroy,
     provider_alloc, provider_free, provider_update, provider_bind_dynamic, provider_bind_transient, NULL
 };
+/* Exercise failed queue growth while retaining earlier submissions. */
+#include "os/core/jce_memory.h"
+static size_t max_reallocation = SIZE_MAX;
+static void *limited_realloc(void *ptr, size_t size)
+{
+    return size > max_reallocation ? NULL : jce__realloc_tracked(ptr, size);
+}
+#undef JCE_REALLOC
+#define JCE_REALLOC(ptr, size) limited_realloc(ptr, size)
+
 #define jce_renderer_instance_upload_owner owner_for
 #define jce_renderer_instance_upload_epoch upload_epoch
 #define jce_shader_deferred_resolve resolved
@@ -181,7 +191,7 @@ static const JceInstanceUploadProvider provider = {
 #define jce_enc_set_index_buffer set_indices
 #define jce_enc_set_state set_state
 #define jce_enc_set_stencil set_stencil
-#define jce_enc_set_instance_data_from_dynamic_vertex_buffer(...) ((void)0)
+#define jce_enc_set_instance_data_from_dynamic_vertex_buffer(handle, start, count) (bound = (count))
 #define jce_rq_create controlled_rq_create
 #define jce_rq_set_material_binder controlled_rq_set_material_binder
 #define jce_rq_set_no_batch controlled_rq_set_no_batch
@@ -232,6 +242,7 @@ static void JCE_CALL parallel_for(JceThreadPool *pool, const char *name,
 }
 void setUp(void)
 {
+    max_reallocation = SIZE_MAX;
     available = allocated = 8;
     submitted = instances = bound = 0;
     captured_bytes = index_binds = material_count = next_handle = 0;
@@ -340,6 +351,71 @@ static void test_invalid_program_and_stride_do_not_claim_work(void)
     TEST_ASSERT_EQUAL_UINT32(0, controlled_rq_count(queue));
     controlled_rq_destroy(queue);
 }
+static void test_persistent_batch_cannot_join_a_plain_run(void)
+{
+    JceRenderQueue *queue = controlled_rq_create(1);
+    JceDrawCmd cmd = command();
+    JceInstanceBatch batch = {0};
+    batch.persist_vb = 1; batch.instance_count = 7; batch.stride_vec4 = 5;
+    controlled_rq_push(queue, &cmd);
+    controlled_rq_push_instanced(queue, &cmd, &batch);
+    controlled_rq_push(queue, &cmd);
+    JceRenderQueueStats stats;
+    controlled_rq_analyse(queue, &stats);
+    TEST_ASSERT_EQUAL_UINT32(3, stats.submits_out);
+    controlled_rq_flush(queue, NULL);
+    TEST_ASSERT_EQUAL_UINT32(3, submitted);
+    TEST_ASSERT_EQUAL_UINT32(9, instances);
+    controlled_rq_destroy(queue);
+}
+
+static void test_refused_staging_growth_preserves_previous_batch(void)
+{
+    JceRenderQueue *queue = controlled_rq_create(4);
+    JceDrawCmd cmd = command();
+    unsigned char value[128] = {41};
+    JceInstanceBatch batch = {0};
+    batch.data = value; batch.instance_count = 2; batch.stride_vec4 = 4;
+    controlled_rq_push_instanced(queue, &cmd, &batch);
+    /* Geometric growth would request 256 bytes. Exact growth can fit 192. */
+    max_reallocation = 192;
+    batch.instance_count = 1;
+    controlled_rq_push_instanced(queue, &cmd, &batch);
+    controlled_rq_push_instanced(queue, &cmd, &batch);
+    TEST_ASSERT_EQUAL_UINT32(2, controlled_rq_count(queue));
+    controlled_rq_flush(queue, NULL);
+    TEST_ASSERT_EQUAL_UINT32(3, instances);
+    TEST_ASSERT_EQUAL_UINT32(192, captured_bytes);
+    TEST_ASSERT_EQUAL_MEMORY(value, captured, 128);
+    TEST_ASSERT_EQUAL_MEMORY(value, captured + 128, 64);
+    controlled_rq_destroy(queue);
+}
+
+static void test_copied_batches_survive_growth_sort_and_reuse(void)
+{
+    JceRenderQueue *queue = controlled_rq_create(1);
+    controlled_rq_set_no_batch(queue, true);
+    JceDrawCmd cmd = command();
+    unsigned char value[80], expected[3 * 80];
+    JceInstanceBatch batch = {0};
+    batch.data = value; batch.instance_count = 1; batch.stride_vec4 = 5;
+    for (int frame = 0; frame < 2; ++frame) {
+        captured_bytes = 0;
+        for (int i = 0; i < 3; ++i) {
+            memset(value, frame * 3 + i + 1, sizeof value);
+            memcpy(expected + (2 - i) * sizeof value, value, sizeof value);
+            cmd.depth = (float)i;
+            controlled_rq_push_instanced(queue, &cmd, &batch);
+        }
+        memset(value, 0, sizeof value);
+        controlled_rq_sort(queue, JCE_SORT_BACK_TO_FRONT);
+        controlled_rq_flush(queue, NULL);
+        TEST_ASSERT_EQUAL_UINT32(sizeof expected, captured_bytes);
+        TEST_ASSERT_EQUAL_MEMORY(expected, captured, sizeof expected);
+    }
+    controlled_rq_destroy(queue);
+}
+
 static void test_transparent_sort_and_persistent_data_keep_order(void)
 {
     JceRenderQueue *queue = controlled_rq_create(4);
@@ -459,6 +535,9 @@ int main(void)
     RUN_TEST(test_optimistic_allocation_clamp_preserves_auto_remainder);
     RUN_TEST(test_dynamic_tint_bytes_state_and_nonindexed_retry);
     RUN_TEST(test_invalid_program_and_stride_do_not_claim_work);
+    RUN_TEST(test_persistent_batch_cannot_join_a_plain_run);
+    RUN_TEST(test_copied_batches_survive_growth_sort_and_reuse);
+    RUN_TEST(test_refused_staging_growth_preserves_previous_batch);
     RUN_TEST(test_transparent_sort_and_persistent_data_keep_order);
     RUN_TEST(test_matrix_remainders_preserve_bytes_and_reserve_pressure);
     RUN_TEST(test_unavailable_worker_encoder_defers_without_implicit_submit);

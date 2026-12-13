@@ -12,6 +12,7 @@
 
 #include "jce_panel_common.h"
 #include "ui/jce_editor_colors.h"
+#include "ui/jce_editor_short_label.h"
 #include "ui/jce_theme_palette.h"
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_project_state.h"
@@ -348,33 +349,44 @@ void jce_editor_panel_render_pipeline_content(void)
     /* ── Performance (settings S3/S4) ────────────────────────────────
      * Each engine perf path is a tri-state: Auto (the tier preset's built-in
      * default), On (force), Off (force).  Serialized into the .rp.json 'perf'
-     * object; a shipped game consumes the same field.  Human-readable feature
-     * descriptions live here (dev-facing panel; not localized). */
+     * object; a shipped game consumes the same field. */
     ImGui::PushStyleColor(ImGuiCol_Header, jce_theme::inspector_header_color());
     if (ImGui::CollapsingHeader(
             jce_editor_i18n("panel.render_pipeline.section.performance"))) {
-        static const char *kTri[] = { "Auto", "On", "Off" };
-        struct PerfRow { JceRpPerfFeature f; const char *label; const char *tip; };
+        static const char *const kStateKeys[] = {
+            "panel.preferences.gpu_adapter_auto", "panel.project_settings.field.on",
+            "panel.project_settings.field.off"
+        };
+        const char *states = jce_editor_i18n_combo(kStateKeys, IM_ARRAYSIZE(kStateKeys));
+        struct PerfRow { JceRpPerfFeature f; const char *label_key; const char *tip_key; };
         static const PerfRow kRows[] = {
-            { JCE_RP_PERF_PRIM_INSTANCE,   "Primitive instancing",
-              "Batch factor-only shape primitives into instanced draws." },
-            { JCE_RP_PERF_TEX_INSTANCE,    "Texture-array instancing",
-              "Batch same-mesh entities with per-instance albedo textures." },
-            { JCE_RP_PERF_DRAWCMD_CACHE,   "Draw-command cache",
-              "Persist built draw commands across frames for static entities." },
-            { JCE_RP_PERF_PARALLEL_GATHER, "Parallel color gather",
-              "Build materials on worker threads (mutually exclusive with the "
-              "instancing batchers; helps non-instanceable content)." },
-            { JCE_RP_PERF_PARALLEL_SUBMIT, "Parallel submit",
-              "Record draw calls across multiple bgfx encoders (multi-core)." },
-            { JCE_RP_PERF_HIZ_OCCLUSION,   "Hi-Z occlusion",
-              "GPU depth-pyramid occlusion cull (wins only in heavy occlusion)." },
-            { JCE_RP_PERF_GPU_SCENE,       "GPU-driven scene",
-              "Compute-shader frustum cull + indirect draw for instanced meshes." },
-            { JCE_RP_PERF_FOLIAGE_GPU_CULL,"Foliage GPU cull",
-              "Compute cull for the vegetation-scatter path (HIGH tier)." },
-            { JCE_RP_PERF_CROWD_INSTANCE,  "Crowd instancing",
-              "GPU skinning of animated crowds (color/shadow/velocity)." },
+            { JCE_RP_PERF_PRIM_INSTANCE,
+              "panel.render_pipeline.perf.prim_instance",
+              "panel.render_pipeline.perf.prim_instance.tip" },
+            { JCE_RP_PERF_TEX_INSTANCE,
+              "panel.render_pipeline.perf.tex_instance",
+              "panel.render_pipeline.perf.tex_instance.tip" },
+            { JCE_RP_PERF_DRAWCMD_CACHE,
+              "panel.render_pipeline.perf.drawcmd_cache",
+              "panel.render_pipeline.perf.drawcmd_cache.tip" },
+            { JCE_RP_PERF_PARALLEL_GATHER,
+              "panel.render_pipeline.perf.parallel_gather",
+              "panel.render_pipeline.perf.parallel_gather.tip" },
+            { JCE_RP_PERF_PARALLEL_SUBMIT,
+              "panel.render_pipeline.perf.parallel_submit",
+              "panel.render_pipeline.perf.parallel_submit.tip" },
+            { JCE_RP_PERF_HIZ_OCCLUSION,
+              "panel.render_pipeline.perf.hiz_occlusion",
+              "panel.render_pipeline.perf.hiz_occlusion.tip" },
+            { JCE_RP_PERF_GPU_SCENE,
+              "panel.render_pipeline.perf.gpu_scene",
+              "panel.render_pipeline.perf.gpu_scene.tip" },
+            { JCE_RP_PERF_FOLIAGE_GPU_CULL,
+              "panel.render_pipeline.perf.foliage_gpu_cull",
+              "panel.render_pipeline.perf.foliage_gpu_cull.tip" },
+            { JCE_RP_PERF_CROWD_INSTANCE,
+              "panel.render_pipeline.perf.crowd_instance",
+              "panel.render_pipeline.perf.crowd_instance.tip" },
         };
         for (const PerfRow &row : kRows) {
             int8_t v = s_rp.desc.perf[row.f];
@@ -383,15 +395,20 @@ void jce_editor_panel_render_pipeline_content(void)
             snprintf(id, sizeof(id), "##perf_%s",
                      jce_render_pipeline_perf_name(row.f));
             ImGui::SetNextItemWidth(90.0f);
-            if (ImGui::Combo(id, &idx, kTri, 3)) {
+            if (ImGui::Combo(id, &idx, states)) {
                 s_rp.desc.perf[row.f] =
                     (idx == 0) ? JCE_RP_AUTO : (int8_t)(idx == 1 ? 1 : 0);
                 changed = true;
             }
             ImGui::SameLine();
-            ImGui::TextUnformatted(row.label);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", row.tip);
+            char label[256];
+            ImGui::TextUnformatted(ed_arabic_short_label(
+                jce_editor_i18n(row.label_key), label, sizeof(label)));
+            if (ImGui::IsItemHovered()) {
+                char tip[1024];
+                ImGui::SetTooltip("%s", ed_arabic_short_label(
+                    jce_editor_i18n(row.tip_key), tip, sizeof(tip)));
+            }
         }
     }
     ImGui::PopStyleColor();

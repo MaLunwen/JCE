@@ -58,13 +58,15 @@ file(MAKE_DIRECTORY "${_out_dir}")
 # Handle the empty-input case (e.g. jce_engine_core when there are no
 # owned targets yet) gracefully so the build does not fail.
 if(NOT _all_libs)
+	file(REMOVE "${OUT_LIB}.empty")
 	message(STATUS "jce_sdk_merge_libs_unix: no inputs for ${OUT_LIB} — creating empty archive")
 	execute_process(
-		COMMAND "${AR_EXE}" -rcs "${OUT_LIB}"
+		COMMAND "${AR_EXE}" -rcs "${OUT_LIB}.empty"
 		RESULT_VARIABLE _rc)
 	if(NOT _rc EQUAL 0)
 		message(FATAL_ERROR "jce_sdk_merge_libs_unix: ar -rcs (empty) failed (rc=${_rc})")
 	endif()
+	file(RENAME "${OUT_LIB}.empty" "${OUT_LIB}")
 	return()
 endif()
 

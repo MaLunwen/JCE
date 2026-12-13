@@ -184,7 +184,7 @@ int jce_archive_writer_add_dictionary(JceArchiveWriter *w, uint32_t tag,
  * failure.  This is the single canonical compression stage, shared by the
  * normal add path and by jce_archive_compress_resource() (build cache, §11.1). */
 static int compress_keep(JceArchiveWriter *w, const void *data, size_t size,
-                         int dict_id, uint8_t **out_stored,
+                         int dict_id, bool retain_payload, uint8_t **out_stored,
                          uint32_t *out_stored_size, uint8_t *out_comp,
                          uint16_t *out_dict, uint32_t *out_crc) {
     *out_stored      = NULL;
@@ -212,6 +212,13 @@ static int compress_keep(JceArchiveWriter *w, const void *data, size_t size,
 
     if (!ZSTD_isError(cs) &&
         (uint64_t)cs * JARC_KEEP_DEN < (uint64_t)size * JARC_KEEP_NUM) {
+        /* Most of compressBound can be idle until archive finalization. Only
+         * shrink long-lived blocks with substantial slack. A failed shrink
+         * leaves the completed frame valid in its original allocation. */
+        if (retain_payload && cs <= bound / 2) {
+            uint8_t *compact = (uint8_t *)jce_realloc(tmp, cs);
+            if (compact) tmp = compact;
+        }
         *out_stored      = tmp;
         *out_stored_size = (uint32_t)cs;
         *out_comp        = want_comp;
@@ -280,7 +287,7 @@ static bool writer_add_impl(JceArchiveWriter *w, const char *path,
     uint32_t stored_size = (uint32_t)size;
     uint16_t entry_dict = JARC_DICT_ID_NONE;
     uint32_t crc = 0;
-    if (!compress_keep(w, data, size, dict_id,
+    if (!compress_keep(w, data, size, dict_id, !encrypt,
                        &stored, &stored_size, &comp, &entry_dict, &crc)) {
         jce_free(norm);
         return false;
@@ -384,7 +391,7 @@ int jce_archive_compress_resource(JceArchiveWriter *w, const void *data,
     uint8_t  comp = JARC_COMP_NONE;
     uint16_t dict = JARC_DICT_ID_NONE;
     uint32_t crc = 0;
-    if (!compress_keep(w, data, size, dict_id,
+    if (!compress_keep(w, data, size, dict_id, true,
                        &stored, &stored_size, &comp, &dict, &crc))
         return 0;
 

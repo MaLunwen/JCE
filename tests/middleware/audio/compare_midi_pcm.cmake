@@ -1,0 +1,18 @@
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef _id)
+set(_dir "${CMAKE_CURRENT_BINARY_DIR}/midi-policy-${_id}")
+file(MAKE_DIRECTORY "${_dir}")
+foreach(_probe IN ITEMS ENGINE REFERENCE)
+    execute_process(COMMAND "${${_probe}}" "${_dir}/${_probe}.pcm"
+        RESULT_VARIABLE _status)
+    if(NOT _status STREQUAL "0")
+        message(FATAL_ERROR "${_probe} MIDI render failed (${_status})")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${_dir}/ENGINE.pcm" "${_dir}/REFERENCE.pcm" RESULT_VARIABLE _different)
+if(NOT _different STREQUAL "0")
+    message(FATAL_ERROR "MIDI PCM differs across codec settings. Outputs: ${_dir}")
+endif()
+file(SHA256 "${_dir}/ENGINE.pcm" _digest)
+message(STATUS "MIDI PCM matched with opposite codec flags: ${_digest}")
+file(REMOVE_RECURSE "${_dir}")

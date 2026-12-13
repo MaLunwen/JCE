@@ -7,16 +7,22 @@ and the audit picks it up.
 Rules:
     * ``en.json`` is the source of truth — every key used in the editor
       C/C++ sources must exist in EN.
-    * EVERY shipped locale (zh_cn, ko, ja, de, …) must be a 1:1 match of
+    * Every full-tier locale (zh_cn, ko, ja, de, …) must be a 1:1 match of
       EN — full coverage. Missing keys FAIL (no silent EN-fallback drift);
       extra keys not present in EN FAIL as typo/orphan candidates. A new
       EN key is therefore a release gate until all locales carry it.
+    * Preview catalogs under i18n/preview/ must cover core menus and their
+      direct entries obey the same key and format checks.
     * The reserved ``_meta.*`` namespace (e.g. ``_meta.nativeName``) is
       ignored by the coverage checks — it carries metadata, not strings
       used by jce_editor_i18n() lookups.
 """
 import json, re, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sort_i18n import catalog_paths, preview_issues, unique_keys
+from i18n_format import format_difference
 
 ROOT = Path('editor/src')
 I18N_DIR = Path('editor/resources/assets/i18n')
@@ -40,18 +46,24 @@ def is_meta(k: str) -> bool:
 # that uses it, and a prefix that leaked across files could invent keys nobody
 # wrote -- which would then be reported as missing from EN.
 keys = set()
-pat = re.compile(r'jce_editor_i18n(?:_or|_id)?\(\s*"([^"]+)"')
+pat = re.compile(r'jce_editor_i18n(?:_or|_id|_text)?\(\s*"([^"]+)"')
 define_pat = re.compile(r'^\s*#\s*define\s+(\w+)\s+"([^"]*)"\s*$', re.M)
 
 
 def keys_in(text: str) -> set:
     """Every i18n key this source text uses, both forms."""
     found = set(pat.findall(text))
+    # Localized combo lists store literal keys in a C array and resolve them
+    # when the menu is drawn. Their items need the same coverage as its label.
+    combo_arrays = set(re.findall(r'\bjce_editor_i18n_combo\(\s*(\w+)\s*,', text))
+    for name in combo_arrays:
+        for body in re.findall(r'\b' + re.escape(name) + r'\s*\[\s*\]\s*=\s*\{([^{}]*)\}', text):
+            found.update(re.findall(r'"([a-zA-Z_]\w*(?:\.[a-zA-Z0-9_]+)+)"', body))
     defines = dict(define_pat.findall(text))
     if defines:
         alt = '|'.join(sorted(map(re.escape, defines), key=len, reverse=True))
         macro = re.compile(
-            r'jce_editor_i18n(?:_or|_id)?\(\s*(' + alt + r')\s*"([^"]*)"')
+            r'jce_editor_i18n(?:_or|_id|_text)?\(\s*(' + alt + r')\s*"([^"]*)"')
         for name, suffix in macro.findall(text):
             found.add(defines[name] + suffix)
     return found
@@ -66,11 +78,26 @@ def _self_test() -> None:
            'jce_editor_i18n_or(PS_KEY "suffix", "Fallback");\n'
            'jce_editor_i18n_id(PS_KEY "other", "F");\n'
            'const char *unrelated = PS_KEY;\n')
+    assert format_difference("%s: %.2f%%", "%s: %.2f%%") == ""
+    assert format_difference("%s: %.2f%%", "%.2f%%: %s")
+    assert format_difference("%zu", "%u")
+    assert format_difference("%u%%", "%u%")
+    assert format_difference("%*.*f", "%.1f")
+    assert format_difference("1% low", "1 % faible") == ""
+    assert format_difference("30% toolbar", "30 % d’outils") == ""
+    assert format_difference("40% goes to UI", "40 % für die UI") == ""
+    assert format_difference("{app.x}: {0}", "{0} – {app.x}") == ""
+    assert format_difference("{0} {0}", "{0}")
+    assert format_difference("value", "%n")
     got = keys_in(src)
     assert 'plain.key' in got, 'literal form regressed'
     assert 'panel.x.field.suffix' in got, 'macro form not seen'
     assert 'panel.x.field.other' in got, 'macro form not seen for _id'
     assert 'panel.x.field.' not in got, 'a bare #define became a key'
+    assert keys_in('const char *options[] = {"widget.one", "widget.two"}; '
+                   'jce_editor_i18n_combo(options, 2); '
+                   'jce_editor_i18n_text("widget.help", nullptr);') == {
+                       'widget.one', 'widget.two', 'widget.help'}
     assert len(got) == 3, 'unexpected keys: %r' % sorted(got)
 
 
@@ -83,8 +110,16 @@ for p in ROOT.rglob('*'):
         keys |= keys_in(t)
 
 # Discover all locale files automatically.
-locales = {p.stem: json.load(open(p, encoding='utf-8'))
-           for p in sorted(I18N_DIR.glob('*.json'))}
+locales = {}
+for path in catalog_paths(I18N_DIR):
+    name = path.relative_to(I18N_DIR).with_suffix('').as_posix()
+    try:
+        table = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
+        if not isinstance(table, dict):
+            raise ValueError('expected a JSON object')
+        locales[name] = table
+    except (OSError, ValueError) as exc:
+        sys.exit(f'FAIL {path}: {exc}')
 if 'en' not in locales:
     print('FAIL: en.json missing', file=sys.stderr)
     sys.exit(1)
@@ -101,6 +136,22 @@ print('missing EN:', len(miss_en))
 for k in miss_en: print('  EN-MISS', k)
 
 failed = bool(miss_en)
+
+# Compare direct translations only; metadata carries no UI format. Unknown
+# keys and coverage remain the responsibility of the checks below.
+for code, table in sorted(locales.items()):
+    if code == 'en':
+        continue
+    for key in sorted(en_keys.intersection(table)):
+        value = table[key]
+        if not isinstance(value, str) or not isinstance(en[key], str):
+            print(f"  {code}-FORMAT {key}: expected string")
+            failed = True
+            continue
+        difference = format_difference(en[key], value)
+        if difference:
+            print(f"  {code}-FORMAT {key}: {difference}")
+            failed = True
 
 # zh_cn must match EN exactly (full coverage is a release requirement).
 if 'zh_cn' in locales:
@@ -123,6 +174,14 @@ if 'zh_cn' in locales:
 # (no silent EN-fallback drift), orphan/typo keys FAIL.
 for code, table in sorted(locales.items()):
     if code in ('en', 'zh_cn'): continue
+    if code.startswith('preview/'):
+        issues = preview_issues(table, set(locales['en']))
+        for issue in issues:
+            print(f"  {code}: {issue}")
+        if issues: failed = True
+        direct = len(en_keys.intersection(table))
+        print(f'{code} direct coverage: {direct}/{len(en)} ({100 * direct / max(1, len(en)):.1f}%)')
+        continue
     data = {k: v for k, v in table.items() if not is_meta(k)}
     data_keys = set(data.keys())
     orphans = sorted(data_keys - en_keys)

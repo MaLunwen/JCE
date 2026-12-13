@@ -23,7 +23,8 @@ static bool verify(void *user,const JceWindowDisplaySource *source,JceWindowAdap
  TEST_ASSERT_EQUAL_INT32(port.source.luid_high,source->luid_high);*reason=port.verify_reason;return !port.verify_fail;}
 static void finish(void *user){TEST_ASSERT_EQUAL_PTR(&port,user);++port.finishes;}
 static const JceWindowAdapterProvider provider={begin,adapter,verify,finish,&port};
-#if defined(_WIN32)
+#if defined(_WIN32) && (!defined(WINVER) || WINVER >= 0x0601)
+#define JCE_TEST_WINDOW_DXGI 1
 #define WIN32_LEAN_AND_MEAN
 #define CINTERFACE
 #define COBJMACROS
@@ -164,6 +165,7 @@ static struct {
     LONG sizes_result,query_result;
     HRESULT adapter_result;
     DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY technology;
+    const WCHAR *renderer_names[JCE_WINDOW_ADAPTER_LIMIT];
     void *allocations[4];
 } winport;
 static ULONG STDMETHODCALLTYPE release_factory(IDXGIFactory *self)
@@ -180,6 +182,12 @@ static HRESULT STDMETHODCALLTYPE enum_adapters(IDXGIFactory *self,UINT index,IDX
 static HRESULT STDMETHODCALLTYPE adapter_desc(IDXGIAdapter *self,DXGI_ADAPTER_DESC *out)
 {TEST_ASSERT_EQUAL_PTR(&adapters[winport.current],self);if(winport.desc_failure)return E_FAIL;
  memset(out,0,sizeof *out);JceWindowAdapterRecord *record=&port.records[winport.current];
+ const WCHAR *name=winport.renderer_names[winport.current];
+ if(name){
+     size_t count=wcslen(name)+1;
+     TEST_ASSERT_TRUE(count<=sizeof out->Description / sizeof out->Description[0]);
+     memcpy(out->Description,name,count*sizeof *name);
+ }
  out->VendorId=record->vendor_id;out->DeviceId=record->device_id;
  out->AdapterLuid.LowPart=record->luid_low;out->AdapterLuid.HighPart=record->luid_high;return S_OK;}
 static HRESULT STDMETHODCALLTYPE adapter_flags_query(IDXGIAdapter *self,REFIID iid,void **out)
@@ -306,9 +314,11 @@ void setUp(void)
     memset(&port,0,sizeof port);port.count=2;port.source=(JceWindowDisplaySource){0xabcdef01,-5,true,3,1,1};
     port.records[0]=(JceWindowAdapterRecord){0x10de,0x2507,1,2,false};
     port.records[1]=(JceWindowAdapterRecord){0x8086,0x9a49,0xabcdef01,-5,false};
-#if defined(_WIN32)
+#if defined(JCE_TEST_WINDOW_DXGI)
     memset(&winport,0,sizeof winport);winport.path_capacity=winport.path_count=1;
     winport.mode_capacity=winport.mode_count=1;winport.clock=1000;winport.clock_step=1;
+    winport.renderer_names[0]=L"NVIDIA RTX Test";
+    winport.renderer_names[1]=L"Intel(R) UHD Graphics";
     winport.technology=DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL;
     memset(&factory_vtable,0,sizeof factory_vtable);factory_vtable.Release=release_factory;factory_vtable.EnumAdapters=enum_adapters;
     memset(&adapter_vtable,0,sizeof adapter_vtable);adapter_vtable.Release=release_adapter;
@@ -325,7 +335,7 @@ void setUp(void)
 }
 void tearDown(void)
 {
-#if defined(_WIN32)
+#if defined(JCE_TEST_WINDOW_DXGI)
     TEST_ASSERT_EQUAL_UINT(0,winport.live);
 #endif
 }
@@ -436,7 +446,7 @@ static void invalid_inputs_never_acquire_and_reason_names_are_bounded(void)
     TEST_ASSERT_EQUAL_STRING("ccd_invalid_result",jce_window_adapter_reason_name(JCE_WINDOW_ADAPTER_CCD_INVALID_RESULT));
     TEST_ASSERT_EQUAL_STRING("unknown",jce_window_adapter_reason_name((JceWindowAdapterReason)-1));
 }
-#if defined(_WIN32)
+#if defined(JCE_TEST_WINDOW_DXGI)
 static void native_failure(JceWindowAdapterReason reason)
 {
     JceWindowAdapterObservation result;
@@ -705,6 +715,119 @@ static void actual_windows_performance_rank_change_refuses_stale_selection(void)
 }
 #endif
 
+#if defined(JCE_TEST_WINDOW_DXGI)
+static void expect_gl(const char *name,uint16_t vendor,uint16_t device)
+{
+    uint16_t v=999,d=999;
+    bool ok=jce_window_match_gl_renderer(name,&v,&d);
+    TEST_ASSERT_EQUAL_INT(vendor!=0,ok);
+    TEST_ASSERT_EQUAL_HEX16(vendor,v);
+    TEST_ASSERT_EQUAL_HEX16(device,d);
+    TEST_ASSERT_EQUAL_UINT(0,winport.live);
+    TEST_ASSERT_EQUAL_UINT(0,winport.queries);
+    TEST_ASSERT_EQUAL_UINT(0,winport.window);
+}
+static void gl_full_name_and_known_suffix(void)
+{
+    expect_gl("NVIDIA RTX Test/PCIe/SSE2",0x10de,0x2507);
+    expect_gl("NVIDIA RTX Test/PCI/SSE2",0x10de,0x2507);
+    expect_gl("NVIDIA RTX Test",0x10de,0x2507);
+    expect_gl("Intel(R) UHD Graphics",0x8086,0x9a49);
+    TEST_ASSERT_EQUAL_UINT(4,winport.factory_release);
+    TEST_ASSERT_EQUAL_UINT(8,winport.adapter_release);
+    TEST_ASSERT_EQUAL_UINT(8,winport.flags_release);
+    TEST_ASSERT_EQUAL_UINT(4,winport.close);
+}
+static void gl_unicode(void)
+{
+    winport.renderer_names[1]=L"GPU \u96EA";
+    expect_gl("GPU \xE9\x9B\xAA",0x8086,0x9a49);
+    winport.renderer_names[1]=L"Intel(R) UHD Graphics";
+}
+static void gl_prefix_vendor_unknown_suffix_and_software(void)
+{
+    expect_gl("NVIDIA",0,0);
+    expect_gl("nvidia RTX Test",0,0);
+    expect_gl("NVIDIA RTX Test ",0,0);
+    expect_gl("NVIDIA RTX Test/other",0,0);
+    expect_gl("NVIDIA RTX Test/PCIe/SSE2x",0,0);
+    expect_gl("NVIDIA RTX Test/PCIe/SSE2/other",0,0);
+    port.records[0].software=true;
+    expect_gl("NVIDIA RTX Test",0,0);
+    expect_gl("Intel(R) UHD Graphics",0x8086,0x9a49);
+}
+static void gl_invalid_inputs(void)
+{
+    uint16_t id=77;
+    expect_gl(NULL,0,0);
+    expect_gl("",0,0);
+    TEST_ASSERT_FALSE(jce_window_match_gl_renderer("Intel(R) UHD Graphics",&id,NULL));
+    TEST_ASSERT_EQUAL_UINT16(0,id);id=77;
+    TEST_ASSERT_FALSE(jce_window_match_gl_renderer("Intel(R) UHD Graphics",NULL,&id));
+    TEST_ASSERT_EQUAL_UINT16(0,id);id=77;
+    TEST_ASSERT_FALSE(jce_window_match_gl_renderer("Intel(R) UHD Graphics",&id,&id));
+    TEST_ASSERT_EQUAL_UINT16(0,id);
+    TEST_ASSERT_EQUAL_UINT(0,winport.open);
+}
+static void gl_ambiguity_and_keys(void)
+{
+    winport.renderer_names[1]=winport.renderer_names[0];
+    expect_gl("NVIDIA RTX Test",0,0);
+    port.records[1]=port.records[0];
+    expect_gl("NVIDIA RTX Test/PCIe/SSE2",0,0);
+    winport.renderer_names[1]=L"Intel(R) UHD Graphics";
+    for(int i=0;i<3;++i){
+        uint32_t id=i==0?0:(i==1?65535:65536);
+        port.records[0].vendor_id=id;
+        expect_gl("NVIDIA RTX Test",0,0);
+        port.records[0].vendor_id=0x10de;
+        port.records[0].device_id=id;
+        expect_gl("NVIDIA RTX Test",0,0);
+        port.records[0].device_id=0x2507;
+    }
+}
+static void gl_partial_failure_and_cleanup(void)
+{
+    winport.factory_failure=winport.partial_factory=true;
+    expect_gl("NVIDIA RTX Test",0,0);
+    TEST_ASSERT_EQUAL_UINT(1,winport.factory_release);
+    winport.factory_failure=false;
+    winport.flags_failure=winport.partial_flags=true;
+    expect_gl("NVIDIA RTX Test",0,0);
+    TEST_ASSERT_EQUAL_UINT(1,winport.flags_release);
+    TEST_ASSERT_EQUAL_UINT(1,winport.adapter_release);
+    winport.flags_failure=false;
+    winport.flags_desc_failure=true;
+    expect_gl("NVIDIA RTX Test",0,0);
+    winport.flags_desc_failure=false;
+    winport.desc_failure=true;
+    expect_gl("NVIDIA RTX Test",0,0);
+    TEST_ASSERT_EQUAL_UINT(3,winport.adapter_release);
+    TEST_ASSERT_EQUAL_UINT(4,winport.factory_release);
+    TEST_ASSERT_EQUAL_UINT(4,winport.close);
+}
+static void gl_partial_stream_and_deadline(void)
+{
+    port.count=JCE_WINDOW_ADAPTER_LIMIT;
+    expect_gl("NVIDIA RTX Test",0,0);
+    TEST_ASSERT_EQUAL_UINT(JCE_WINDOW_ADAPTER_LIMIT,winport.adapter_release);
+    TEST_ASSERT_EQUAL_UINT(JCE_WINDOW_ADAPTER_LIMIT,winport.flags_release);
+    winport.clock_step=100;
+    expect_gl("NVIDIA RTX Test",0,0);
+    TEST_ASSERT_EQUAL_UINT(JCE_WINDOW_ADAPTER_LIMIT+1,winport.adapter_release);
+    TEST_ASSERT_EQUAL_UINT(2,winport.factory_release);
+    TEST_ASSERT_EQUAL_UINT(2,winport.close);
+}
+#else
+static void gl_observation_unavailable_clears_both_identifiers(void)
+{
+    uint16_t vendor = 0x10de, device = 0x2507;
+    TEST_ASSERT_FALSE(jce_window_match_gl_renderer("NVIDIA RTX Test/PCIe/SSE2", &vendor, &device));
+    TEST_ASSERT_EQUAL_UINT16(0, vendor);
+    TEST_ASSERT_EQUAL_UINT16(0, device);
+}
+#endif
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -716,7 +839,7 @@ int main(void)
     RUN_TEST(failed_begin_adapter_or_verify_always_finish_once);
     RUN_TEST(finite_adapter_bounds_refuse_incomplete_observation);
     RUN_TEST(invalid_inputs_never_acquire_and_reason_names_are_bounded);
-#if defined(_WIN32)
+#if defined(JCE_TEST_WINDOW_DXGI)
     RUN_TEST(actual_windows_ccd_intel_overrules_misleading_nvidia_output_and_releases_once);
     RUN_TEST(actual_windows_missing_display_monitor_and_ccd_api_refuse_without_fallback_guess);
     RUN_TEST(actual_windows_failed_dxgi_acquisition_releases_only_owned_resources);
@@ -739,6 +862,17 @@ int main(void)
     RUN_TEST(actual_windows_absent_factory6_preserves_fallback_and_releases_classic_factory);
     RUN_TEST(actual_windows_performance_rank_refuses_unselectable_classic_key);
     RUN_TEST(actual_windows_performance_rank_change_refuses_stale_selection);
+#endif
+#if defined(JCE_TEST_WINDOW_DXGI)
+    RUN_TEST(gl_full_name_and_known_suffix);
+    RUN_TEST(gl_unicode);
+    RUN_TEST(gl_prefix_vendor_unknown_suffix_and_software);
+    RUN_TEST(gl_invalid_inputs);
+    RUN_TEST(gl_ambiguity_and_keys);
+    RUN_TEST(gl_partial_failure_and_cleanup);
+    RUN_TEST(gl_partial_stream_and_deadline);
+#else
+    RUN_TEST(gl_observation_unavailable_clears_both_identifiers);
 #endif
     return UNITY_END();
 }

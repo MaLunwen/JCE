@@ -6,6 +6,45 @@
 #include <jce/middleware/scene/jce_scene.h>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <vector>
+#include "jce_test_imgui_context.h"
+#include <jce/tools/jce_imgui_internal.h>
+#include <jce/renderer/jce_camera.h>
+#include JCE_GAMEPLAY_HEADER_OWNER
+#include JCE_GAMEPLAY_BIND_TYPES_OWNER
+static std::vector<EditAction> s_actions;
+static void ensure_init() {} // Binding-table lifetime/IO port; lookup below is actual owner code.
+#include JCE_GAMEPLAY_SCANCODE_OWNER
+#include JCE_GAMEPLAY_BIND_QUERY_OWNER
+
+enum { JCE_PLAY_STOPPED=0, JCE_PLAY_PLAYING=1, JCE_PLAY_PAUSED=2 };
+static struct { int play_state=JCE_PLAY_PLAYING; JceScene *scene=nullptr; } s;
+static struct {
+    struct { JceRuntime *runtime=nullptr; } runtime_stats;
+    bool stop_pending=false;
+    JceEditorGameplayReplayState replay_input;
+} s_play_host;
+static JceInput *gameplay_input=nullptr;
+static JceCamera *gameplay_camera=nullptr;
+static bool gameplay_document_blocked=false, gameplay_free_pointer=true;
+extern "C" JceInput *jce_editor_engine_input(void) { return gameplay_input; }
+static JceCamera *jce_editor_game_render_get_camera() { return gameplay_camera; }
+static bool gameplay_player_position(const JceRuntime *,jce_vec3 *position) { *position=jce_v3(0,0,0); return true; }
+#define jce_runtime_get_player_position gameplay_player_position
+#include JCE_GAMEPLAY_PREPARE_OWNER
+#undef jce_runtime_get_player_position
+static bool jce_editor_game_render_prepare_document_input(JceScene *,const JceInput *,const JceInputActions *)
+{ return gameplay_document_blocked; }
+static bool jce_editor_game_render_document_owns_free_pointer() { return gameplay_free_pointer; }
+static const JceInputActions *gameplay_actions_map=nullptr;
+static const JceInputActions *jce_editor_engine_actions() { return gameplay_actions_map; }
+static void gameplay_step(void *,float dt) {
+#include JCE_GAMEPLAY_STEP_OWNER
+}
+static void gameplay_paused_step(float dt) {
+#include JCE_GAMEPLAY_PAUSED_OWNER
+}
 
 namespace {
 constexpr const char *record_path = "editor_pointer_replay.jirc";
@@ -57,12 +96,15 @@ void touches(void *ud,const JceRuntimeTouch *t,int n) {
 void actions(void *,const JceInputActions *) {}
 void step(void *ud,float dt) {jce_runtime_step(static_cast<Owners *>(ud)->runtime,dt);}
 const JceEditorGameInputCommitOps ops={pointer,touches,actions,step,position};
-JceEntity make_runtime(Owners &o) {
-    const char script[]="local M={}\nfunction M:on_update(dt)\n"
+JceEntity make_runtime(Owners &o,bool gameplay=false) {
+    const char *script=gameplay ? "local M={}\nfunction M:on_update(dt)\n"
+        "local x,z,brake=jce.get_move() local dx,dy=jce.get_pointer_delta()\n"
+        "jce.set_position(self.entity,(jce.is_key_down(26) and 1 or 0)+dx+(jce.attack_pressed() and 100 or 0),x,z+(jce.is_action_down('move_forward') and 10 or 0))\n"
+        "end\nreturn M\n" : "local M={}\nfunction M:on_update(dt)\n"
         "local dx,dy=jce.get_pointer_delta()\n"
         "jce.set_position(self.entity,dx,dy,jce.is_pointer_down(1) and 1 or 0)\n"
         "end\nreturn M\n";
-    REQUIRE(jce_fs_host_write_all(script_path,script,sizeof(script)-1));
+    REQUIRE(jce_fs_host_write_all(script_path,script,std::strlen(script)));
     o.scene=jce_scene_create(); REQUIRE(o.scene);
     JceEntity e=jce_scene_create_entity(o.scene,"pointer probe");
     JceTransform t{}; t.position={-99,-99,-99}; t.rotation.w=1; t.scale={1,1,1};
@@ -73,6 +115,99 @@ JceEntity make_runtime(Owners &o) {
     JceRuntimeDesc desc{}; desc.scene=o.scene; desc.enable_physics=false;
     o.runtime=jce_runtime_create(&desc); REQUIRE(o.runtime); return e;
 }
+
+struct GameplayOwners : Owners {
+    JceTestImGuiContext gui;
+    JceInputActions *map=jce_actions_create();
+    JceEntity probe=0;
+    GameplayOwners(bool edges=false) {
+        REQUIRE(input);REQUIRE(map);jce_actions_bind_fps_defaults(map);
+        JceCameraDesc desc{};desc.position=jce_v3(0,0,5);desc.target=jce_v3(0,0,0);
+        desc.up=jce_v3(0,1,0);desc.fov_deg=60;desc.near_plane=.1f;desc.far_plane=100;
+        gameplay_camera=jce_camera_create(&desc);REQUIRE(gameplay_camera);
+        s_actions.clear();probe=make_runtime(*this,true);
+        gameplay_input=input;gameplay_actions_map=map;s.scene=scene;s.play_state=JCE_PLAY_PLAYING;
+        s_play_host={};s_play_host.runtime_stats.runtime=runtime;
+        gameplay_document_blocked=false;gameplay_free_pointer=true;
+        auto v=viewport();jce_editor_game_input_bridge_publish(jce_editor_game_input_bridge_shared(),&v);
+        auto *writer=jce_input_record_open(record_path);REQUIRE(writer);
+        for(int frame=0;frame<3;++frame) {
+            JceInputFrame sample{};jce_input_capture(input,&sample);
+            sample.keys_bits[0]=frame==0 ? (UINT64_C(1)<<26) : frame==1 ? (UINT64_C(1)<<7) : 0;
+            if (edges && frame==0) sample.keys_bits[0] |= (UINT64_C(1)<<44)|(UINT64_C(1)<<13);
+            sample.mouse_x=420;sample.mouse_y=230;sample.mouse_dx=frame==0 ? 3.0f : 0;
+            REQUIRE(jce_input_apply(input,&sample));REQUIRE(jce_input_record_tick(writer,input));
+        }
+        jce_input_record_close(writer);reader=jce_input_replay_open(record_path);REQUIRE(reader);
+    }
+    ~GameplayOwners() {
+        s_play_host={};s.scene=nullptr;gameplay_input=nullptr;gameplay_actions_map=nullptr;
+        jce_editor_game_input_bridge_reset(jce_editor_game_input_bridge_shared());
+        jce_camera_destroy(gameplay_camera);gameplay_camera=nullptr;jce_actions_destroy(map);s_actions.clear();
+    }
+    void next() { REQUIRE(jce_input_replay_tick(reader,input));jce_actions_update(map,input);jce_editor_play_input_begin_frame(); }
+};
+static void gameplay_set_actions(void *ud,const JceInputActions *map) {
+    jce_runtime_set_actions(static_cast<Owners *>(ud)->runtime,map);
+}
+static const JceEditorGameInputCommitOps gameplay_ops={pointer,touches,gameplay_set_actions,gameplay_step,position};
+}
+
+TEST_CASE("current JIRC supplies raw Lua keyboard and mapped controller sample before pointer/action commit") {
+    GameplayOwners o;
+    for(int frame=0;frame<3;++frame) {
+        o.next();jce_editor_play_prepare_frame_input();
+        jce_editor_game_input_bridge_sync_replay(jce_editor_game_input_bridge_shared(),o.input);
+        REQUIRE(jce_editor_game_input_bridge_commit(jce_editor_game_input_bridge_shared(),nullptr,0,o.map,1.f/60,&gameplay_ops,&o));
+        auto *transform=jce_scene_get_transform(o.scene,o.probe);REQUIRE(transform);
+        CHECK(transform->position.x==doctest::Approx(frame==0 ? 7 : 0)); // Raw W plus admitted pointer delta6.
+        CHECK(transform->position.y==doctest::Approx(frame==1 ? 1 : 0));
+        CHECK(transform->position.z==doctest::Approx(frame==0 ? 9 : 0)); // -1 movement + action10.
+        jce_input_update(o.input);
+    }
+}
+TEST_CASE("postcommit modal mask wins over replay movement keyboard and freshly lent actions in both step routes") {
+    GameplayOwners o;o.next();jce_editor_play_prepare_frame_input();gameplay_document_blocked=true;
+    REQUIRE(jce_editor_game_input_bridge_commit(jce_editor_game_input_bridge_shared(),nullptr,0,o.map,1.f/60,&gameplay_ops,&o));
+    auto *transform=jce_scene_get_transform(o.scene,o.probe);REQUIRE(transform);
+    CHECK(transform->position.x==0);CHECK(transform->position.y==0);CHECK(transform->position.z==0);
+    s.play_state=JCE_PLAY_PAUSED;jce_runtime_set_actions(o.runtime,o.map);gameplay_paused_step(1.f/60);
+    CHECK(transform->position.x==0);CHECK(transform->position.y==0);CHECK(transform->position.z==0);
+}
+TEST_CASE("two prepares before a step keep one pending edge then repeated paused steps cannot requeue it") {
+    GameplayOwners o(true);o.next();jce_editor_play_prepare_frame_input();jce_editor_play_prepare_frame_input();
+    CHECK_FALSE(s_play_host.replay_input.edges_consumed);
+    gameplay_step(nullptr,1.f/60);
+    auto *transform=jce_scene_get_transform(o.scene,o.probe);REQUIRE(transform);
+    CHECK(transform->position.x==101);CHECK(s_play_host.replay_input.edges_consumed);
+    s.play_state=JCE_PLAY_PAUSED;gameplay_paused_step(1.f/60);
+    CHECK(transform->position.x==1);
+    gameplay_paused_step(1.f/60);CHECK(transform->position.x==1);
+    gameplay_document_blocked=true;gameplay_paused_step(1.f/60);CHECK(transform->position.x==0);
+}
+TEST_CASE("replay borrow is retired on hidden viewport EOF stop and explicit step refusal") {
+    GameplayOwners o;o.next();jce_editor_play_prepare_frame_input();REQUIRE(s_play_host.replay_input.active);
+    auto *bridge=jce_editor_game_input_bridge_shared();bridge->viewport.visible=false;
+    jce_editor_play_prepare_frame_input();CHECK_FALSE(s_play_host.replay_input.active);
+    bridge->viewport.visible=true;jce_editor_play_prepare_frame_input();CHECK(s_play_host.replay_input.active);
+    s_play_host.stop_pending=true;jce_editor_play_prepare_frame_input();CHECK_FALSE(s_play_host.replay_input.active);
+    s_play_host.stop_pending=false;
+    while(jce_input_replay_tick(o.reader,o.input))jce_input_update(o.input);
+    jce_editor_play_prepare_frame_input();CHECK_FALSE(s_play_host.replay_input.active);
+}
+TEST_CASE("one Input Manager lookup supplies live rebinds and fallback to both physical and raw routes") {
+    GameplayOwners o;
+    EditBinding binding{};binding.type=JCE_BIND_KEY;binding.code=38;
+    s_actions.push_back({"move_forward",{binding}});
+    JceInputFrame frame{};jce_input_capture(o.input,&frame);frame.keys_bits[0]=UINT64_C(1)<<38;
+    REQUIRE(jce_input_apply(o.input,&frame));
+    CHECK(jce_editor_gameplay_keys(o.input,true).forward==1);
+    CHECK(jce_editor_gameplay_keys(o.input,false).forward==0);
+    int keys[4]{};REQUIRE(jce_editor_input_action_keys("move_forward",keys,4)==1);
+    CHECK(keys[0]==jce_editor_scancode_to_imgui_key(38));
+    frame.keys_bits[0]=UINT64_C(1)<<26;REQUIRE(jce_input_apply(o.input,&frame));
+    CHECK(jce_editor_gameplay_keys(o.input,true).forward==0); // Owned bind suppresses W fallback.
+    s_actions.clear();CHECK(jce_editor_gameplay_keys(o.input,true).forward==1);
 }
 
 TEST_CASE("actual JIRC snapshot reaches the real Lua pointer host and release") {

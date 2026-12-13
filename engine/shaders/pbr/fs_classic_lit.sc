@@ -25,7 +25,7 @@ void main()
     vec4 texel = texture2D(s_albedo, uv) * u_baseColorFactor;
     if (u_emissiveFactor.w == 1.0 && texel.a < u_pbrParams.w) discard;
     vec3 N = normalize(v_normal);
-    vec3 V = normalize(u_cameraPos.xyz - v_worldpos);
+    vec3 V = normalize(jce_pbr_to_viewer(u_cameraPos.xyz, v_worldpos));
     float h = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 sky = u_ambientColor.xyz;
     vec3 ambient = mix(sky, mix(u_lookHemiGround.xyz, sky, h), u_lookHemiGround.w) * u_ambientColor.w;

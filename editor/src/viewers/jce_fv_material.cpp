@@ -208,7 +208,7 @@ void fv_render_material(FvTab *tab)
             }
         }
         if (ms->parent[0]) {
-            ImGui::TextDisabled("%s", jce_editor_i18n_id(
+            ImGui::TextDisabled("%s", jce_editor_i18n_text(
                 "viewer.material.parentHint",
                 "values below are resolved; saving stores only what differs"));
         }

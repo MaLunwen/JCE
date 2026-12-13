@@ -24,7 +24,8 @@ if(NOT JCE_HOST_TOOLS_FOUND)
 		"degraded. The smoke gate intentionally refuses to test it.")
 endif()
 
-add_executable(JceSdkSmoke src/main.c src/water_spectrum.c)
+add_executable(JceSdkSmoke src/main.c src/water_spectrum.c src/json_identity.c
+    src/host_store.c)
 set_target_properties(JceSdkSmoke PROPERTIES
 	OUTPUT_NAME          jce_sdk_smoke
 	C_STANDARD           99

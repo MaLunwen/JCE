@@ -124,6 +124,11 @@ uint64_t jce_state_history_commit_external(void *user)
     return history_allocate_sequence();
 }
 
+uint64_t jce_state_history_identity_epoch(void)
+{
+    return s_history_identity.epoch();
+}
+
 void jce_state_history_clear(void)
 {
     s_history_identity.clear();

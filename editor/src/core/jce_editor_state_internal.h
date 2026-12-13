@@ -30,6 +30,7 @@
 extern "C" {
 #include <jce/middleware/scene/jce_scene.h>
 #include <jce/os/core/jce_json.h>
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_log.h>
 #include <jce/os/core/jce_math.h>
 #include <jce/resource/jce_scene_contract.h>
@@ -201,6 +202,15 @@ void rebuild_entity_order_from_ecs(void);
  * history/undo path — clear_scene_entities() is legitimately invoked
  * during jce_state_stop()'s snapshot restore, when the runtime is gone. */
 bool stop_play_before_scene_swap(void);
+
+/* Main-thread copy from the existing Bundle mount owner. The bool denotes
+ * mounted package authority independently of its metadata status; even an
+ * absent/invalid package identity must never fall back to an open project.
+ * No mount returns false/ABSENT. Partial mount or bad/short output is INVALID. */
+bool jce_state_bundle_project_identity(JceProjectIdentityStatus *status,
+                                       char *out, size_t capacity);
+/* Borrow the active standalone archive from the same Bundle mount owner. */
+JcePakArchive *jce_state_standalone_bundle_pak(void);
 /* Terminal state destruction only; reports failed restoration before discard. */
 void jce_editor_play_finish_shutdown(void);
 

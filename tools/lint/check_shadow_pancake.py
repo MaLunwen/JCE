@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_shadow_pancake.py -- every shadow caster gets clamped, or none do.
+"""check_shadow_pancake.py -- orthographic shadow casters share one depth clamp.
 
 A cascade's orthographic box is fitted to the camera's frustum slice and pushed
 back toward the sun by a heuristic (jce_csm.c, `near_extend`) that is sized
@@ -14,8 +14,8 @@ The fix is a clamp in the shadow VERTEX shader, not a bigger box -- pushing the
 near plane out was written, proved sufficient, and measured: it deepens
 `depth_range`, the depth bias is expressed in NORMALIZED depth, and the same
 bias then means a larger world offset.  The rendered shadow area went DOWN
-2-3.6% at every yaw.  So `shadow_pancake.sh` clamps z onto the near plane and
-leaves the box alone.
+2-3.6% at every yaw.  The shared helper clamps orthographic z to the near plane and
+preserves the original perspective depth for spot and point views.
 
 WHY THIS FILE EXISTS.  That clamp has to be in EVERY vertex shader that feeds a
 shadow map.  Miss one and that path keeps the defect while the others are
@@ -27,7 +27,8 @@ working half hides its broken half.
 WHAT IS CHECKED
   1. Every `vs_*shadow*.sc` under engine/shaders includes shadow_pancake.sh
      AND calls jce_shadow_pancake(, directly or through a local quoted include.
-  2. There is at least one such file, and at least as many as the day this was
+  2. The helper guards perspective views, and each caller supplies the same
+     matrix used to project the caster. There is at least one shadow shader, and at least as many as the day this was
      written -- a glob that silently matches nothing is a gate that cannot
      fail, and this repository has had those too.
   3. The header still branches on the depth convention.  The near plane is at
@@ -36,7 +37,7 @@ WHAT IS CHECKED
      half the depth range) on one family of backends, silently.
 
 EXIT CODES
-    0  every shadow vertex shader clamps
+    0  every shadow vertex shader uses the projection-aware clamp
     1  at least one does not, or the header lost its convention branch
 """
 import re
@@ -55,6 +56,13 @@ HEADER = SHADERS / "pbr" / "shadow_pancake.sh"
 MIN_SHADOW_VS = 5
 
 CALL = "jce_shadow_pancake("
+PROJECTED_CALL = re.compile(
+    r"jce_shadow_pancake\(\s*(\w+)\s*,\s*mul\(\s*\1\s*,"
+)
+PERSPECTIVE_GUARD = re.compile(
+    r"if\s*\(.*?\.w\s*!=\s*0\.0[^;]*?\)\s*return\s+clip\s*;",
+    re.DOTALL,
+)
 QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"\n]+)"', re.MULTILINE)
 
 
@@ -72,6 +80,9 @@ def shadow_vertex_shaders():
     for p in sorted(SHADERS.rglob("vs_*.sc")):
         if "shadow" in p.name:
             out.append(p)
+    snow_caster = SHADERS / "pbr" / "vs_terrain_snow_depth.sc"
+    if snow_caster.is_file():
+        out.append(snow_caster)
     return out
 
 
@@ -104,6 +115,10 @@ def main():
         return 1
     header = strip_comments(HEADER.read_text(encoding="utf-8"))
     header_path = HEADER.resolve()
+
+    if not PERSPECTIVE_GUARD.search(header.split("#if BGFX_SHADER_LANGUAGE_GLSL")[0]):
+        failures.append("%s must preserve perspective depth before the clamp"
+                        % HEADER.relative_to(ROOT))
 
     # Rule 3, first: if the header has lost its branch, every call site below is
     # calling something that clamps against the wrong plane on half the
@@ -138,7 +153,8 @@ def main():
             failures.append("%s does not include %s" % (rel, HEADER.name))
         # The convention header defines the function. Only a source using it
         # outside that header proves the caster wires the clamp.
-        if not any(CALL in code for path, code in sources.items() if path != header_path):
+        if not any(PROJECTED_CALL.search(code) for path, code in sources.items()
+                   if path != header_path):
             failures.append(
                 "%s writes gl_Position without %s -- a caster further up-sun "
                 "than the cascade box reaches is clipped away on this path, "
@@ -148,7 +164,7 @@ def main():
         for f in failures:
             print("FAIL: %s" % f)
         return 1
-    print("OK: %d shadow vertex shaders clamp to the near plane (%s)"
+    print("OK: %d shadow vertex shaders use the orthographic near-plane clamp (%s)"
           % (len(files), ", ".join(p.name for p in files)))
     return 0
 

@@ -27,13 +27,14 @@ python scripts/jce.py lint
 python scripts/jce.py test --configure --variant release --jobs 2
 ```
 
-`.github/workflows/ci.yml` runs source and architecture checks on every push and
-pull request. Code changes also trigger the Windows, Linux and macOS build/test
-matrix; documentation-only changes keep the lint gate. Scheduled and manually
-dispatched runs always enable the native matrix. The independent SDK consumer
-smoke job runs on main and manual dispatch without requiring user game sources.
-These are configured CI gates; local Windows results do not certify Linux or
-macOS, whose results must be checked in the corresponding remote CI jobs.
+Branch pushes run required source checks. Code changes also run the Windows,
+Linux and macOS SDK and test matrices. On the default branch the Windows SDK
+build also runs its installed consumers. A single Monday schedule at 04:17 UTC
+admits builds and cross-target probes every 14 days. On alternate weeks only
+the date check runs. The standard workflow reports full lint and audit results
+every other week. In worktrees with the required source-gate summary, the
+existing lint check enforces all three suites on every admitted push and
+scheduled run. Native builds run independently. See [Contributing](CONTRIBUTING.md).
 
 Local `docs/`, `.docs/`, generated outputs and unpublished workflows under `private/` are not distributed. Repository rules and the JCE skill are tracked.
 
@@ -96,6 +97,49 @@ not become external VM dependencies of default shipped applications. SDKs, nativ
 project assets and development compilers are supplied separately when needed
 for project development; they do not enlarge the editor executable.
 
+### Open files from the desktop
+
+Run the editor with one or more positional files. The `--` delimiter lets
+filenames begin with a dash while keeping options such as `--dev <dir>` and
+`--shader-dir <dir>` separate. Quote each path containing spaces.
+
+```powershell
+.\dist\editor\JCE-editor-windows-x64.exe -- "D:\Game Assets\level.scene.json"
+python scripts/jce.py desktop install --editor "D:\Applications\JCE Editor.exe"
+python scripts/jce.py desktop remove --editor "D:\Applications\JCE Editor.exe"
+```
+
+Use the path where you keep the executable when registering it. On Windows
+the current user gets a JCE Editor entry in Explorer and an Open With
+candidate for JCE documents (`.jbundle`, `.scene`, `.scn`, `.jce`, JSON) and common asset types. Linux uses a user desktop entry and MIME
+database. On macOS registration copies the native editor into
+`~/Applications/JCE Editor.app` for Finder document events. The commands
+leave explicit default applications alone. Run install again after moving
+the executable; removal checks the registered source path. An interactive
+editor using the same profile receives a later launch as one batch. Scenes,
+projects and Bundles open one at a time; ordinary companion files can be
+selected together.
+
+| Drop or open | Editor action |
+| --- | --- |
+| Project directory, `jce_project.json` or legacy `project.jce` | Activate through the ordinary Open Project transaction. |
+| `.scene`, `.scene.json`, `.scn` | Open the scene and focus Scene View. |
+| `.jbundle`, `.jbundle.json`, `bundle_catalog.json` | Open the packaged scene through the existing read-only Bundle preview. |
+| Ordinary folder | Browse it temporarily in the Asset Browser. |
+| Ordinary files on the visible Asset Browser | Copy to the displayed project asset folder. Existing names receive numbered copies that preserve compound suffixes. |
+| Project assets dropped on the visible Scene canvas | Place meshes at the drop point, apply textures or material JSON to a picked mesh, or set the HDR skybox. The shared Scene authoring operations record undo. |
+| Ordinary files elsewhere, from a launcher or from Open With | Open a File Viewer tab. Code and binaries can be inspected without launching a shell. |
+
+Stop Play before replacing the active document. A modified scene uses the
+same Save, Discard and Cancel dialog as File > Open. One replacement document
+may be accompanied by ordinary files; those files open as previews only
+after the replacement succeeds. Imports require an active manifest and its
+actual source-assets folder. Project-relative directory links and special
+files are refused. The forwarding/gesture limit is 128 paths and the existing
+document owners accept local UTF-8 paths up to 511 bytes including their
+directories. UNC shares require downstream path support. Ordinary POSIX names
+containing a literal backslash also cannot be represented by those owners.
+
 ### Codec policy, including Windows XP+
 
 `release` enables AAC/H.264/H.265 adapters by default in a fresh
@@ -125,20 +169,15 @@ platform executable, and a packaged bundle reopened in the editor. AI runtime
 is the separate model-driven behavior executed during a game; a successful
 model response alone proves neither development nor runtime acceptance.
 
-### Caged Kingdom: the game consumer in `examples/caged_kingdom/`
+## Examples and SDK regressions
 
-Caged Kingdom is the owned final game project. The public catalog currently retains its project scaffold; frozen design and reference materials remain local and untracked. A runnable consumer is unavailable until implementation sources return. Its intended SDK boundary matches other projects: public installed headers, no engine or editor internals. This scaffold is not runtime acceptance evidence. Reusable engine and editor code remains independent of the game.
+The [example catalog](examples/README.md) contains two JCE adaptations.
 
-## Example content and SDK regressions
+- [Elemental Serenity](examples/elemental_serenity/README.md) includes a portable Lua Bundle that opens in the editor.
+- [Cinderwatch](examples/cinderwatch/README.md) opens the local JS and native host project. Its source tree and game assets must be available locally.
 
-A sample Bundle is one `.jbundle` file containing its selected scene, scripts
-and required assets. Open it in the editor for simulation and validation, or
-embed it through a standard SDK project into the final single executable.
-Bundle files do not distribute an engine, editor or SDK. Catalogs under
-`examples/` retain package entry points, provenance and source/license terms;
-Caged Kingdom remains the owned game project. Reproduction source, dedicated
-fixture tools and SDK consumer regressions live under `tests/consumers/`.
-Generated build caches and local acceptance reports remain ignored.
+The catalog includes provenance and license terms. SDK consumer regressions
+live under `tests/consumers/`. Build caches and local reports stay outside Git.
 
 ## Design Pillars
 
@@ -177,7 +216,7 @@ artifacts still require their own relocation and system-dependency validation.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ L7 — Consumers: examples/caged_kingdom/, editor/, engine/java/        │
+│ L7 — Consumers: examples/, editor/, engine/java/                      │
 ├──────────────────────────────────────────────────────────────┤
 │ L6 — Application:  engine/src/application/  (app loop)       │
 ├──────────────────────────────────────────────────────────────┤
@@ -210,14 +249,14 @@ artifacts still require their own relocation and system-dependency validation.
 
 | | |
 | --- | --- |
-| Version | `0.14.10` (authoritative: `CMakeLists.txt`) |
-| Engine (C99) | 495 tracked `.c` under `engine/src/` |
-| Editor (C++20) | 236 tracked `.cpp` under `editor/src/`, 110 panels |
-| Public API | 316 headers under `engine/include/jce/`, 24 umbrellas, 4007 `JCE_API` symbols |
-| Shaders | 164 `.sc` under `engine/shaders/` |
+| Version | `0.15.0` (authoritative: `CMakeLists.txt`) |
+| Engine (C99) | 511 tracked `.c` under `engine/src/` |
+| Editor (C++20) | 246 tracked `.cpp` under `editor/src/`, 112 panels |
+| Public API | 322 headers under `engine/include/jce/`, 24 umbrellas, 4080 `JCE_API` symbols |
+| Shaders | 177 `.sc` under `engine/shaders/` |
 | Scripting | 6 binding trees under `scripting/` (c, cpp, csharp, java, js, python) over one flat C ABI, plus Lua built in |
-| Editor languages | 15 locales under `editor/resources/assets/i18n/` |
-| Build matrix | 50 CMake presets, 16 Conan profiles |
+| Editor languages | 32 locales under `editor/resources/assets/i18n/` |
+| Build matrix | 50 CMake presets, 19 Conan profiles |
 | Gates | `tools/lint/run_all.py` + `tools/audit/run_architecture_audit.py` -- both must exit 0 with no `FAIL` line |
 | Parity ledger | 255 measured rows vs Unity / Unreal / Godot -- 28 ahead, 165 parity, 56 behind, 3 n/a (76.6% at or above) |
 
@@ -451,14 +490,94 @@ selected. Use the shared setup command for observed local tool paths.
 ## A. SDK consumer game
 
 Use an explicit consumer directory containing its CMake project, sources and
-resources. Build through the installed matching SDK; Caged Kingdom's frozen
-owner documents are not a substitute for runnable consumer sources.
+resources. Build through the matching installed SDK.
 
 ```powershell
 python scripts/jce.py sdk --arch x64 --variant release --no-debug --smoke
 python scripts/jce.py app YOUR_PROJECT --sdk dist/sdk/win32-x86_64 --variant release
 python scripts/jce.py accept YOUR_PROJECT
 ```
+
+The Web SDK looks up the pinned bgfx sources in the local Conan cache.
+With the sources and the Emscripten `emdawnwebgpu` port installed, this
+builds WebGPU and WebGL 2 into one offline HTML file.
+
+```powershell
+python scripts/jce.py sdk --arch wasm --variant dist
+python scripts/jce.py app YOUR_PROJECT --arch wasm --variant dist --sdk dist/sdk/wasm-dist
+```
+
+When only prebuilt dependencies are cached, the SDK command warns and
+builds WebGL 2. Use `--webgpu-bgfx-source DIR` to require a qualified source
+tree containing bgfx, bx and bimg. Set `JCE_WEBGL_ONLY=1` to skip detection.
+
+### Selecting a renderer
+
+| Target | Fresh Auto order |
+| --- | --- |
+| Windows desktop | D3D12 → D3D11 → Vulkan → OpenGL |
+| Linux | Vulkan → OpenGL |
+| macOS | Metal → Vulkan with a compatible loader → OpenGL Core 4.1 / 3.2 |
+| iOS and tvOS | Metal → Vulkan with a compatible framework → OpenGL ES 3.0 |
+| Android | Vulkan → OpenGL ES |
+| Browser | WebGPU when available → WebGL 2 |
+
+Apple Vulkan requires a compatible loader with `VK_EXT_metal_surface`.
+For [MoltenVK](https://github.com/KhronosGroup/MoltenVK), embed and sign
+the framework in the application as needed. JCE does not ship that library.
+A Vulkan implementation layered on Metal still requires a working Metal
+device. The legacy GL provider owns one active presentation window.
+Older SDKs can expose fewer candidates. Check the reported backend after
+launch to confirm which one initialized.
+
+A request tries the chosen backend first, then the remaining platform
+choices. The engine checks the compiled provider before loading a driver.
+Legacy Windows builds additionally filter by the OS and installed runtimes.
+Ordinary Auto can reuse a saved success. Use `--backend=auto` to try the
+chain afresh for one run. The first recognized inline `--backend=VALUE` or
+`--jce-backend=VALUE` before `--` takes precedence over `JCE_BACKEND`.
+Neither temporary override changes the saved choice.
+
+```powershell
+.\Game.exe --backend=d3d12
+.\Game.exe --backend=d3d11
+.\Game.exe --backend=vk
+.\Game.exe --backend=gl-modern
+```
+
+`vk` and `gl` also accept the long names `vulkan` and `opengl`.
+`JCE_GPU_ADAPTER=0x8086:0xA788` is an example PCI preference.
+On Windows the WGL driver selects the device.
+
+| Windows GL start | Context request |
+| --- | --- |
+| `gl` or `gl-current` | 4.6 core |
+| `gl-modern` | 4.3 core |
+| `gl-stable` | 3.1 without a profile mask |
+| `gl-compatibility` | Legacy WGL 2.1 without a profile mask |
+
+The engine tries lower core versions in descending order through 3.2,
+then 3.1, then legacy WGL. It skips core requests below the build floor.
+Legacy WGL can return a much newer compatibility profile. Every accepted
+context must meet the SDK's GL and GLSL requirements. A driver limited to
+GL 2.1 needs a compatibility build and compatible project shaders.
+Check `GL selected request`, `actual`, `profile` and `GLSL` in the log.
+For Direct3D the log reports the selected feature level. Vulkan reports
+physical device and instance API versions separately.
+
+Choose a browser renderer at launch by appending a query before the fragment.
+For example, open `Game.html?backend=gl&gpu=low-power#level=2` or
+`Game.html?backend=webgpu&gpu=high-performance`.
+
+- `backend=gl` forces WebGL 2. The aliases `webgl`, `webgl2`, `gles`,
+  `gles3`, `opengl` and `opengles` select the same browser backend.
+- `backend=webgpu` (also `wgpu`) prefers WebGPU with WebGL 2 fallback.
+  `backend=auto` uses the platform order. The first backend value wins,
+  ignoring case and surrounding spaces. Missing or unknown values preserve
+  the environment and application settings.
+- In dual-backend builds, `gpu=low-power` and `gpu=high-performance` request
+  a power preference. The browser and OS select the physical adapter.
+  Other parameters and the fragment remain available to the application.
 
 The CLI derives Conan, CMake, compiler and artifact commands for the selected
 target. Reuse its compatible cache; reserve --clean for a justified invalidation.
@@ -519,8 +638,8 @@ and is picked up automatically when `bgfx` is built with `tools=True` (the defau
 ## Repository layout
 
 `tools/` owns reusable automation; `scripts/` provides manual entry points.
-Consumer-specific tools and content belong to `examples/<project>/`. Stable
-contracts live in `contracts/`; local plans and delivery notes remain in ignored
+The `examples/` directory holds the two project catalogs and launchers.
+Stable contracts live in `contracts/`. Local plans and delivery notes remain in ignored
 `docs/` and `.docs/`. The public core works without optional private AI workflows.
 See [AGENTS.md](AGENTS.md) and [the JCE skill](skills/jce/SKILL.md).
 

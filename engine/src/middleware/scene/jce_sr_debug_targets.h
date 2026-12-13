@@ -51,7 +51,7 @@ typedef struct JceSrDebugTargetState {
     uint32_t csm_count;
     bool     csm_cache_valid[JCE_CSM_MAX_CASCADES];
     uint16_t csm_tex[JCE_CSM_MAX_CASCADES];
-    uint16_t shadow_map_size, dyn_csm_atlas_size;
+    uint16_t shadow_map_size, shadow_single_map_size, dyn_csm_atlas_size;
     uint16_t shadow_tex, dyn_csm_atlas_tex, local_atlas_tex, cloud_shadow_tex;
 
     /* Lookup tables. */

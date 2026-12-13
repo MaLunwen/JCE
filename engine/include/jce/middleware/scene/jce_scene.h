@@ -3521,6 +3521,13 @@ JCE_API void      jce_scene_apply_world_shift(JceScene *s, const float shift[3])
 
 /* Component access — Transform. */
 JCE_API void           jce_scene_set_transform(JceScene *s, JceEntity e, const JceTransform *t);
+/* Update an existing local TRS. Equal, independently supplied values leave
+ * observers and cached world transforms untouched during immediate writes.
+ * Passing the component itself publishes an in-place edit. */
+JCE_API bool jce_scene_update_local_transform(JceScene *s, JceEntity e, const JceTransform *value);
+/* Update an existing local scale. Identical float bits skip notification
+ * during immediate writes. Deferred writes preserve ECS command ordering. */
+JCE_API void           jce_scene_set_local_scale(JceScene *s, JceEntity e, jce_vec3 scale);
 JCE_API JceTransform  *jce_scene_get_transform(JceScene *s, JceEntity e);
 JCE_API bool           jce_scene_has_transform(const JceScene *s, JceEntity e);
 JCE_API void           jce_scene_remove_transform(JceScene *s, JceEntity e);

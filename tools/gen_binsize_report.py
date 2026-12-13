@@ -10,9 +10,12 @@ two-map diff.
 Usage:
     python gen_binsize_report.py <map> <out.html> [--title T] [--json out.json]
     python gen_binsize_report.py <base.map> <new.map> <out.html> --diff
+    python gen_binsize_report.py --inventory dist/ --root dist/ --json size.json
+    python gen_binsize_report.py --inventory app.exe --link-map app.exe=app.map --json size.json
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 import argparse
 import html
 import json
@@ -79,11 +82,16 @@ def detect_format(text: str) -> str:
     head = text[:8192]
     if "Publics by Value" in head or "Preferred load address" in head:
         return "msvc"
-    if "Linker script and memory map" in head:
+    if re.search(r"^# (?:Path|Arch):", head, re.M) and "# Object files:" in text:
+        return "ld64"
+    # GNU ld can list megabytes of discarded input sections before the map.
+    if "Linker script and memory map" in text:
         return "gnuld"
     if re.search(r"\bVMA\b.*\bLMA\b.*\bSize\b", head):
         return "lld"
-    raise ValueError("unrecognized linker-map format (expected MSVC /MAP, GNU ld -Map, or LLD -Map)")
+    if re.search(r"\bAddr\s+Off\s+Size\s+Out\s+In\s+Symbol", head):
+        return "wasm-ld"
+    raise ValueError("unrecognized linker-map format (expected MSVC, GNU ld, LLD, wasm-ld or Apple ld64)")
 
 
 # input section line: " .text   0x<addr>   0x<size>   <origin>"
@@ -108,7 +116,9 @@ def _split_origin(origin: str) -> Tuple[str, str]:
 def parse_gnuld(text: str) -> List[Record]:
     recs: List[Record] = []
     pending_sec: Optional[str] = None
-    for line in text.splitlines():
+    # Input sections named under "Discarded input sections" were never linked.
+    _, anchor, body = text.partition("Linker script and memory map")
+    for line in (body if anchor else text).splitlines():
         if pending_sec:
             mc = _GNU_CONT.match(line)
             if mc:
@@ -156,13 +166,35 @@ def parse_lld(text: str) -> List[Record]:
     return recs
 
 
+_WASM_MAP_ROW = re.compile(r"^\s*(?:-|[0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+(\S.*?)\s*$")
+
+
+def parse_wasm_ld(text: str) -> List[Record]:
+    recs = []
+    section = "(unknown)"
+    for line in text.splitlines():
+        m = _WASM_MAP_ROW.match(line)
+        if not m:
+            continue
+        rest = m[2]
+        contribution = re.match(r"^(.*?):\(([^)]+)\)\s*$", rest)
+        if contribution:
+            lib, obj = _split_origin(contribution[1])
+            size = int(m[1], 16)
+            if size:
+                recs.append(Record(section, contribution[2], obj, lib, size))
+        elif re.fullmatch(r"[A-Z]+(?:\(.*\))?", rest):
+            section = rest
+    return recs
+
+
 # Segment-table row: "FRAME:OFFSET  LENGTHh  NAME  CLASS". The 4-hex prefix is
 # a FRAME (PE section group); NAME is a $-suffixed sub-segment (COMDAT group).
 _MSVC_SEGTBL = re.compile(
     r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+([0-9a-fA-F]+)H\s+(\.\S+)\s+\w+\s*$")
 # Publics row: "FRAME:OFFSET  symbol  RVA  [flag]  Lib:Object" (or "<absolute>").
 _MSVC_PUB = re.compile(
-    r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+\S+\s+[0-9a-fA-F]+\s+(?:\S\s+)?(\S+)\s*$")
+    r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+(\S+)\s+[0-9a-fA-F]+\s+(?:(?:f|i)\s+)*(.*?)\s*$")
 
 # Canonical sections that occupy no bytes in the on-disk image (allocated only
 # at runtime). Excluded from the on-disk size total.
@@ -181,7 +213,7 @@ def parse_msvc(text: str) -> List[Record]:
     the totals reconcile to the real section sizes.
     """
     subsegs: List[Tuple[str, int, int, str]] = []  # (frame, start, end, section)
-    pubs: List[Tuple[str, int, str, str]] = []      # (frame, off, lib, obj)
+    pubs: List[Tuple[str, int, str, str, str]] = []  # (frame, off, lib, obj, symbol)
     in_pub = False
     for line in text.splitlines():
         if not in_pub:
@@ -197,12 +229,16 @@ def parse_msvc(text: str) -> List[Record]:
             continue
         mp = _MSVC_PUB.match(line)
         if mp:
-            frame, off, libobj = mp.group(1), int(mp.group(2), 16), mp.group(3)
-            if ":" in libobj:
-                lib, obj = libobj.split(":", 1)
+            frame, off, symbol, libobj = mp.group(1), int(mp.group(2), 16), mp.group(3), mp.group(4)
+            # UNC and drive-qualified direct object paths may contain colons.
+            m_lib = re.match(r"^(.*[.]lib):(.*)$", libobj, re.I)
+            if m_lib:
+                lib, obj = m_lib.groups()
+            elif ":" in libobj[2:]:
+                lib, obj = libobj.rsplit(":", 1)
             else:
                 lib, obj = "", libobj
-            pubs.append((frame, off, lib, obj))
+            pubs.append((frame, off, lib, obj, symbol))
 
     by_frame: Dict[str, List[Tuple[str, int, int, str]]] = {}
     for ss in subsegs:
@@ -210,17 +246,21 @@ def parse_msvc(text: str) -> List[Record]:
     for entries in by_frame.values():
         entries.sort(key=lambda s: s[1])
 
+    starts = {frame: [row[1] for row in values] for frame, values in by_frame.items()}
+
     def find_subseg(frame: str, off: int) -> Optional[Tuple[int, int, str]]:
-        for (_fr, s, e, sec) in by_frame.get(frame, ()):
-            if s <= off < e:
-                return (s, e, sec)
+        i = bisect_right(starts.get(frame, ()), off)-1
+        if i >= 0:
+            _, start, end, section = by_frame[frame][i]
+            if off < end:
+                return start, end, section
         return None
 
     pubs.sort(key=lambda p: (p[0], p[1]))
     recs: List[Record] = []
     attributed: Dict[str, int] = {}
     n = len(pubs)
-    for i, (frame, off, lib, obj) in enumerate(pubs):
+    for i, (frame, off, lib, obj, symbol) in enumerate(pubs):
         ss = find_subseg(frame, off)
         if ss is None:
             continue
@@ -232,7 +272,9 @@ def parse_msvc(text: str) -> List[Record]:
             nxt = min(nxt, pubs[i + 1][1])
         size = max(0, nxt - off)
         if size:
-            recs.append(Record(sec, "", obj, lib, size))
+            if i and pubs[i-1][:2] == (frame, off):
+                lib, obj, symbol = "", "(shared address)", "(aliased symbols)"
+            recs.append(Record(sec, symbol, obj, lib, size))
             attributed[sec] = attributed.get(sec, 0) + size
 
     sec_total: Dict[str, int] = {}
@@ -247,9 +289,38 @@ def parse_msvc(text: str) -> List[Record]:
     return recs
 
 
+def parse_ld64(text: str) -> List[Record]:
+    # Native Apple ld/ld64.lld maps give object ordinals and exact symbol sizes.
+    objects = {}
+    result = []
+    section_ranges = []
+    table = ""
+    for line in text.splitlines():
+        if line.startswith("# ") and line.endswith(":"):
+            table = line[2:-1]
+        elif table == "Object files":
+            obj = re.match(r"^\[\s*(\d+)\]\s+(.+)", line)
+            if obj:
+                objects[int(obj[1])] = _split_origin(obj[2])
+        elif table == "Sections":
+            sec = re.match(r"^(0x\w+)\s+(0x\w+)\s+(\S+)\s+(\S+)", line)
+            if sec:
+                start, length = int(sec[1], 16), int(sec[2], 16)
+                section_ranges.append((start, start+length, sec[3]+","+sec[4]))
+        elif table == "Symbols":
+            sym = re.match(r"^(0x\w+)\s+(0x\w+)\s+\[\s*(\d+)\]\s+(.+)", line)
+            if sym:
+                start, length = int(sym[1], 16), int(sym[2], 16)
+                sec = next((n for a, b, n in section_ranges if a <= start < b), "(unknown)")
+                lib, obj = objects.get(int(sym[3]), ("", "(unknown)"))
+                if length:
+                    result.append(Record(sec, sym[4], obj, lib, length))
+    return result
+
+
 def parse_map(text: str) -> List[Record]:
     fmt = detect_format(text)
-    return {"msvc": parse_msvc, "gnuld": parse_gnuld, "lld": parse_lld}[fmt](text)
+    return {"msvc": parse_msvc, "gnuld": parse_gnuld, "lld": parse_lld, "ld64": parse_ld64, "wasm-ld": parse_wasm_ld}[fmt](text)
 
 
 # Ordered (pattern, module) rules; first match wins. Patterns test "lib|object".
@@ -770,6 +841,20 @@ def _load_agg(path: Path) -> Dict[str, object]:
     return aggregate(parse_map(text))
 
 
+def map_attribution(text: str):
+    fmt = detect_format(text)
+    records = parse_map(text)
+    if not records:
+        raise ValueError("no recognized linker contributions")
+    return {"format": fmt, "provenance": "explicitly paired map",
+            "accounting": ("Symbol-address deltas are estimates, bounded by map subsections; "
+                           "same-address aliases share a bucket." if fmt == "msvc" else
+                           "Linker contribution lengths may include zero-fill and linker metadata."),
+            "mapped": aggregate(records),
+            "symbols": [{"name": r.symbol, "object": r.object, "library": r.lib,
+                         "section": r.section, "size": r.size} for r in records if r.symbol]}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Binary composition report from a linker map.")
     ap.add_argument("inputs", nargs="+", help="<map> <out.html> OR <base> <new> <out.html> --diff")
@@ -782,7 +867,28 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="build label/hash for footer provenance (default: repo git short hash)")
     ap.add_argument("--base-commit", default=None,
                     help="diff/baseline: version label/hash of the BASE build (shown alongside it)")
+    ap.add_argument("--inventory", action="store_true", help="partition every byte of files or release directories; requires --json")
+    ap.add_argument("--root", default=".", help="common directory for stable inventory identities")
+    ap.add_argument("--compare", help="compare inventory paths and byte ranges against this JSON baseline")
+    ap.add_argument("--link-map", action="append", default=[], metavar="BINARY=MAP",
+                    help="attach per-library map contributions to this explicitly paired artifact")
     args = ap.parse_args(argv)
+    if args.inventory:
+        if not args.json_out or args.diff or args.baseline:
+            ap.error("--inventory needs --json; use --compare for inventory comparisons")
+        if __package__:
+            from .binary_inventory import inventory
+        else:
+            from binary_inventory import inventory
+        try:
+            result = inventory(args.inputs, args.root, args.json_out, args.compare,
+                               args.link_map, map_attribution)
+        except (OSError, ValueError, KeyError) as error:
+            ap.error(str(error))
+        print(f"[binsize] {len(result['files'])} files, {result['total_file_bytes']} file bytes -> {args.json_out}")
+        return 0
+    if args.compare or args.link_map:
+        ap.error("--compare and --link-map require --inventory")
 
     commit = args.commit or _git_hash()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%MZ")

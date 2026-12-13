@@ -71,7 +71,13 @@ typedef enum JceEventType {
     JCE_EVENT_WINDOW_CLOSE,
     JCE_EVENT_WINDOW_EXPOSED,
 
-    JCE_EVENT_OTHER     /* untranslated backend event */
+    JCE_EVENT_OTHER,    /* untranslated backend event */
+
+    JCE_EVENT_DROP_BEGIN,
+    JCE_EVENT_DROP_POSITION,
+    JCE_EVENT_DROP_FILE,
+    JCE_EVENT_DROP_TEXT,
+    JCE_EVENT_DROP_COMPLETE
 } JceEventType;
 
 /* ── Per-category payload structs ──────────────────────────────── */
@@ -106,6 +112,18 @@ typedef struct JceWindowResizeEvent {
     uint32_t w, h;       /* new size in pixels */
 } JceWindowResizeEvent;
 
+/* Desktop drag and drop. A gesture may contain multiple FILE/TEXT events.
+ * window_id is the destination's ID, or zero when no window was reported
+ * (e.g. a platform open-file event). Coordinates are window-relative points.
+ * BEGIN has no position. Use jce_window_point_to_pixels for drawable pixels. */
+typedef struct JceDropEvent {
+    uint32_t window_id;
+    float x, y;
+    /* Private representation for jce_event_drop_data(). Byte storage keeps
+     * the established alignment of every member of the JceEvent union. */
+    unsigned char data_ref[sizeof(const char *)];
+} JceDropEvent;
+
 /* ── Tagged union ──────────────────────────────────────────────── */
 
 typedef struct JceEvent {
@@ -117,8 +135,15 @@ typedef struct JceEvent {
         JceMouseWheelEvent    wheel;
         JceTextInputEvent     text;
         JceWindowResizeEvent  resize;
+        JceDropEvent          drop;
     };
 } JceEvent;
+
+/* FILE returns a host path and TEXT returns literal text. Both are UTF-8,
+ * NUL-terminated and borrowed until the current on_event callback returns.
+ * Copy the string to retain it. Returns NULL for other event types, a NULL
+ * event, missing data, or failure to allocate callback-lifetime storage. */
+JCE_API const char *JCE_CALL jce_event_drop_data(const JceEvent *event);
 
 JCE_EXTERN_C_END
 

@@ -25,6 +25,7 @@
 #include "jce_terrain_collision_stream.h"
 #include <jce/resource/jce_world_streamer.h>  /* shipped-path world streaming */
 #include "jce_rt_internal.h"
+#include "jce_host_store_internal.h"
 #include "middleware/scene/jce_water_ripple_internal.h"
 #include "jce_runtime_trace_internal.h"
 #include "jce_rt_script_cost.h"
@@ -3932,17 +3933,62 @@ static bool rt_select_locale_asset(const JceRuntimeDesc *desc, char out[32])
 	}
 	return false;
 }
-JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_options(
+static void rt_initialize_project_identity(JceRuntime *runtime,
+    JceProjectIdentityStatus status, const char *id, size_t size)
+{
+    runtime->project_id[0] = '\0';
+    if (status == JCE_PROJECT_IDENTITY_VALID) {
+        status = jce_project_identity_compare(id, size, id, size);
+        if (status == JCE_PROJECT_IDENTITY_VALID) {
+            memcpy(runtime->project_id, id, JCE_PROJECT_IDENTITY_HEX_BYTES);
+            runtime->project_id[JCE_PROJECT_IDENTITY_HEX_BYTES] = '\0';
+        } else status = JCE_PROJECT_IDENTITY_INVALID;
+    } else if (size != 0 ||
+        (status != JCE_PROJECT_IDENTITY_ABSENT &&
+         status != JCE_PROJECT_IDENTITY_INVALID &&
+         status != JCE_PROJECT_IDENTITY_CONFLICT)) {
+        status = JCE_PROJECT_IDENTITY_INVALID;
+    }
+    runtime->project_identity_status = status;
+}
+
+JceProjectIdentityStatus JCE_CALL jce_runtime_project_identity(
+    const JceRuntime *runtime, char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY || !runtime)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    if (runtime->project_identity_status == JCE_PROJECT_IDENTITY_VALID)
+        memcpy(out, runtime->project_id, JCE_PROJECT_IDENTITY_CAPACITY);
+    return runtime->project_identity_status;
+}
+
+JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_store(
     const JceRuntimeDesc *desc, struct JcePlatformServices *services,
-    const JceRuntimeCreateOptions *options, size_t options_size)
+    const JceRuntimeCreateOptions *options, size_t options_size,
+    JceProjectIdentityStatus identity_status,
+    const char *project_id, size_t project_id_size, struct JceHostStore *store)
 {
 	JceTraceScope create_trace = rt_trace_begin("runtime.create");
 	if (!desc || !desc->scene) return rt_trace_create_failed(create_trace, 1);
 	JceRuntime *rt = (JceRuntime *)jce_malloc(sizeof *rt);
 	if (!rt) return rt_trace_create_failed(create_trace, 2);
 	memset(rt, 0, sizeof *rt);
+    rt_initialize_project_identity(rt, identity_status, project_id, project_id_size);
 	if (!rt_viewport_initialize(rt, services, options, options_size)) { jce_free(rt); return rt_trace_create_failed(create_trace, 3); }
+    if (store && !jce_host_store_bind_runtime_internal(store,
+            rt->project_identity_status, rt->project_id,
+            rt->project_identity_status == JCE_PROJECT_IDENTITY_VALID
+                ? JCE_PROJECT_IDENTITY_HEX_BYTES : 0)) {
+        jce_free(rt);
+        return rt_trace_create_failed(create_trace, 4);
+    }
+    rt->host_store = store;
 	rt->scene             = desc->scene;
+	const size_t renderer_offset = offsetof(JceRuntimeCreateOptions, scene_renderer);
+	if (options && options_size >= renderer_offset + sizeof rt->scene_renderer)
+		memcpy(&rt->scene_renderer, (const char *)options + renderer_offset,
+		       sizeof rt->scene_renderer);
 	rt->pak               = desc->pak;
 	rt->audio             = desc->audio;
 	rt->audio_load_fn     = desc->audio_load_fn;
@@ -4120,6 +4166,24 @@ JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_options(
 	return rt;
 }
 
+JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_identity(
+    const JceRuntimeDesc *desc, struct JcePlatformServices *services,
+    const JceRuntimeCreateOptions *options, size_t options_size,
+    JceProjectIdentityStatus identity_status,
+    const char *project_id, size_t project_id_size)
+{
+    return jce_runtime_create_with_store(desc, services, options, options_size,
+        identity_status, project_id, project_id_size, NULL);
+}
+
+JCE_API JceRuntime *JCE_CALL jce_runtime_create_with_options(
+    const JceRuntimeDesc *desc, struct JcePlatformServices *services,
+    const JceRuntimeCreateOptions *options, size_t options_size)
+{
+    return jce_runtime_create_with_identity(desc, services, options, options_size,
+        JCE_PROJECT_IDENTITY_ABSENT, NULL, 0);
+}
+
 JCE_API void JCE_CALL jce_runtime_destroy(JceRuntime *rt)
 {
 	JceTraceScope destroy_trace = rt ? rt_trace_begin("runtime.destroy") : (JceTraceScope){0};
@@ -4200,6 +4264,12 @@ JCE_API void JCE_CALL jce_runtime_destroy(JceRuntime *rt)
 	if (rt->script_watcher)
 		jce_file_watcher_destroy(rt->script_watcher);
 	rt_script_destroy_vms(rt);
+    /* Scripts/VMs can no longer submit or poll. Host still owns the store and
+     * retires accepted IO afterward; no worker ever borrows this Runtime. */
+    if (rt->host_store) {
+        jce_host_store_unbind_runtime_internal(rt->host_store);
+        rt->host_store = NULL;
+    }
 	if (rt->save_registry) {
 		jce_save_unregister_scene_provider(rt->save_registry);
 		jce_snapshot_registry_destroy(rt->save_registry);

@@ -6,6 +6,7 @@
 #ifndef JCE_RUNTIME_BOOT_H
 #define JCE_RUNTIME_BOOT_H
 
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_defs.h>
 
 #include <stdbool.h>
@@ -54,6 +55,14 @@ JCE_API bool JCE_CALL jce_runtime_boot_manifest_parse(
  * preserved. */
 JCE_API bool JCE_CALL jce_runtime_boot_manifest_load_pak(
     const JcePakArchive *pak, JceRuntimeBootManifest *out_manifest);
+
+/* Read only the packed boot declaration, bounded to the identity JSON budget.
+ * Missing boot entry is ABSENT; present unreadable/oversized/malformed/invalid
+ * carrier or identity is INVALID. No loose-project/path/title fallback. Output
+ * requires capacity>=33; VALID copies32+NUL, other results clear it. Existing
+ * boot parsing and ordinary gameplay admission are unchanged. */
+JCE_API JceProjectIdentityStatus JCE_CALL jce_runtime_boot_project_identity_load_pak(
+    const JcePakArchive *pak, char *out, size_t capacity);
 
 JCE_EXTERN_C_END
 

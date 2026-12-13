@@ -1,4 +1,4 @@
-# Compile complete actual event, pre-render should_quit and maintenance bodies.
+# Compile actual draw, event, pre-render should_quit and maintenance bodies.
 # Typed destinations borrow the existing owners; no copied host loop or GPU owner.
 file(READ "${CMAKE_SOURCE_DIR}/editor/src/jce_editor_main.cpp" _editor_host_main)
 file(READ "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor.cpp" _editor_host_core)
@@ -20,7 +20,7 @@ foreach(_editor_host_signatures IN ITEMS _editor_host_event_signatures _editor_h
         message(FATAL_ERROR "Host CPU services require unique actual owner signatures")
     endif()
 endforeach()
-string(FIND "${_editor_host_main}" "static void editor_app_event(const JceEvent *event, void *ud)" _editor_host_main_begin)
+string(FIND "${_editor_host_main}" "static void editor_app_draw(const JceServices *svc, void *ud)" _editor_host_main_begin)
 string(FIND "${_editor_host_main}" "/* ── JCE entry point" _editor_host_main_end)
 string(FIND "${_editor_host_core}"
     "void jce_editor_tick_cpu_services(float dt, bool refresh_ui_clock)" _editor_host_core_begin)

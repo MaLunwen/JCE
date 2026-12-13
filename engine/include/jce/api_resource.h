@@ -25,6 +25,7 @@ extern "C" {
 #include <jce/resource/jce_bundle_format.h>
 #include <jce/resource/jce_bundle_loader.h>
 #include <jce/resource/jce_bundle_deps.h>
+#include <jce/resource/jce_project_identity.h>
 #include <jce/resource/jce_numeric_texture.h>
 
 /* Completed 2026-08-31.  These headers export JCE_API symbols and were

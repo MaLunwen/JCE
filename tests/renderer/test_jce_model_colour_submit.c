@@ -18,6 +18,10 @@
 #include "renderer/jce_instance_upload.h"
 #include "renderer/jce_shader_deferred.h"
 #include "os/core/jce_memory.h"
+/* Exercise the real inline receive scope with storage owned by this fixture. */
+static bool fixture_receive_shadows_off;
+#define jce_pbr_force_receive_shadows_off fixture_receive_shadows_off
+#include "renderer/jce_pbr_receive_override.h"
 #include <string.h>
 
 typedef struct ModelSubmit {
@@ -29,12 +33,16 @@ typedef struct ModelSubmit {
     uint16_t samplers[4], textures[4];
     unsigned sampler_uniform_count;
     uint16_t sampler_uniforms[8];
+    bool receive_scope, custom_params, custom_frame;
+    JcePbrMaterial material;
 } ModelSubmit;
 static ModelSubmit submits[8];
 static unsigned submit_count, callback_count, material_count, geometry_count;
 static unsigned late_bind_count, explicit_bind_count, explicit_submit_count;
 static unsigned resolve_count, transient_count, instance_bind_count;
-static unsigned index_bind_count, reduced_lod_count;
+static unsigned index_bind_count, reduced_lod_count, custom_param_bind_count;
+static bool custom_params_pending, custom_frame_pending;
+static const JceSkinnedMesh *skinned_fixture;
 static uint16_t index_handles[8];
 static uint32_t index_firsts[8], index_counts[8];
 static void counted_index_buffer(bgfx_index_buffer_handle_t handle,
@@ -80,6 +88,7 @@ static void reset_sampler_state(void)
         bound_textures[i] = (uint16_t)(80 + i);
     }
     late_bind_count = 0;
+    custom_params_pending = custom_frame_pending = false;
 }
 static void counted_material(const JcePbrMaterial *mat, const JceRenderer *r, uint16_t view)
 {
@@ -97,6 +106,31 @@ static void counted_geometry(const JceSkinnedMesh *mesh, const JceRenderer *r, u
 static void counted_geometry_lod(const JceSkinnedMesh *mesh, const JceRenderer *r,
                                   uint16_t view, uint32_t level)
 { (void)level; counted_geometry(mesh, r, view); }
+static void counted_morphed_geometry(const JceSkinnedMesh *mesh, const JceRenderer *r,
+                                    uint16_t view, uint16_t buffer)
+{
+    TEST_ASSERT_EQUAL_UINT16(55, buffer);
+    counted_geometry(mesh, r, view);
+}
+static bool fixture_is_skinned(const JceSkinnedMesh *mesh)
+{
+    return mesh && mesh == skinned_fixture;
+}
+static void counted_custom_model_params(const JceRenderer *r)
+{
+    TEST_ASSERT_EQUAL_PTR(renderer, r);
+    TEST_ASSERT_FALSE(custom_params_pending);
+    custom_params_pending = true;
+    ++custom_param_bind_count;
+}
+static void counted_custom_frame_params(const JceRenderer *r, uint16_t program)
+{
+    TEST_ASSERT_EQUAL_PTR(renderer, r);
+    TEST_ASSERT_EQUAL_UINT16(71u, program);
+    TEST_ASSERT_TRUE(custom_params_pending);
+    TEST_ASSERT_FALSE(custom_frame_pending);
+    custom_frame_pending = true;
+}
 static void record_texture(uint8_t stage, bgfx_uniform_handle_t sampler,
     bgfx_texture_handle_t texture, uint32_t flags);
 static void counted_callback(void *user, uint16_t view)
@@ -148,6 +182,10 @@ static void record_submit(bgfx_view_id_t view, bgfx_program_handle_t program,
     out->instance_start = source_start; out->instance_count = source_count;
     out->callback = callback_count; out->geometry = geometry_count;
     out->late_binds = late_bind_count;
+    out->receive_scope = jce_pbr_force_receive_shadows_off;
+    out->custom_params = custom_params_pending;
+    out->custom_frame = custom_frame_pending;
+    out->material = last_material;
     memcpy(out->sampler_flags, bound_flags, sizeof(bound_flags));
     memcpy(out->samplers, bound_samplers, sizeof(bound_samplers));
     memcpy(out->textures, bound_textures, sizeof(bound_textures));
@@ -278,7 +316,7 @@ static bool unused_depth_material(const JcePbrMaterial *mat)
 #define jce_mesh_get_ibh(mesh) (8u)
 #define jce_skinned_mesh_get_vbh(mesh) (7u)
 #define jce_skinned_mesh_get_ibh(mesh) (8u)
-#define jce_skinned_mesh_is_skinned(mesh) (false)
+#define jce_skinned_mesh_is_skinned fixture_is_skinned
 #define jce_skinned_mesh_lod_count(mesh) (reduced_lod_count)
 #define jce_skinned_mesh_lod_ibh(mesh, level) (9u + (level))
 #define jce_skinned_mesh_lod_index_count(mesh, level) (9u - 3u * (level))
@@ -299,7 +337,7 @@ static bool unused_depth_material(const JcePbrMaterial *mat)
 #define jce_skinned_mesh_set_bones(matrices, count) ((void)0)
 #define jce_skinned_mesh_submit_shadow(mesh, r, view, program) ((void)0)
 #define jce_skinned_mesh_submit_shadow_lod(mesh, r, view, program, level) ((void)0)
-#define jce_skinned_mesh_submit_morphed(mesh, r, view, buffer) ((void)0)
+#define jce_skinned_mesh_submit_morphed counted_morphed_geometry
 #define jce_skinned_mesh_submit_shadow_morphed(mesh, r, view, program, buffer) ((void)0)
 #define jce_skinned_mesh_submit_wireframe_overlay(mesh, r, view) ((void)0)
 #define jce_skinned_mesh_submit_pick_id(mesh, r, view, program, double_sided) ((void)0)
@@ -321,7 +359,7 @@ static bool unused_depth_material(const JcePbrMaterial *mat)
 #define jce_pbr_material_render_state(mat) (BGFX_STATE_DEFAULT)
 #define jce_pbr_material_stencil(mat) (0u)
 #define jce_renderer_get_program_pbr(r) ((JceShaderHandle){static_program})
-#define jce_renderer_get_program_pbr_skinned(r) ((JceShaderHandle){UINT16_MAX})
+#define jce_renderer_get_program_pbr_skinned(r) ((JceShaderHandle){42})
 #define jce_renderer_get_program_pbr_skinned_toon(r) ((JceShaderHandle){UINT16_MAX})
 #define jce_renderer_get_wireframe(r) (false)
 #define jce_renderer_get_program_pbr_inst(r) ((JceShaderHandle){instance_program})
@@ -332,6 +370,8 @@ static bool unused_depth_material(const JcePbrMaterial *mat)
 #define jce_renderer_get_program_variant(r, family, key) ((JceShaderHandle){UINT16_MAX})
 #define jce_renderer_instance_upload_owner(r) (&upload_owner)
 #define jce_renderer_instance_upload_epoch() (3u)
+#define jce_renderer_bind_custom_model_params counted_custom_model_params
+#define jce_renderer_bind_custom_frame_params counted_custom_frame_params
 #define bgfx_set_texture counted_texture
 #define bgfx_encoder_set_texture counted_encoder_texture
 #define bgfx_submit counted_submit
@@ -361,12 +401,14 @@ uint32_t jce_dbg_xform_matrices;
 
 void setUp(void)
 {
+    jce_pbr_set_receive_shadows_override(false);
     memset(&model, 0, sizeof(model)); memset(&node, 0, sizeof(node));
     memset(primitives, 0, sizeof(primitives)); memset(submits, 0, sizeof(submits));
     submit_count = callback_count = material_count = geometry_count = 0;
     explicit_bind_count = explicit_submit_count = resolve_count = 0;
     transient_count = instance_bind_count = pending_sampler_uniform_count = 0;
-    index_bind_count = reduced_lod_count = 0;
+    index_bind_count = reduced_lod_count = custom_param_bind_count = 0;
+    skinned_fixture = NULL;
     memset(pending_sampler_uniforms, 0, sizeof pending_sampler_uniforms);
     source_buffer = UINT16_MAX; source_start = source_count = 0;
     payload_count = payload_stride = 0;
@@ -390,16 +432,18 @@ void setUp(void)
 }
 void tearDown(void)
 {
+    jce_pbr_set_receive_shadows_override(false);
     jce_model_set_pre_submit_cb(NULL, NULL); jce_model_set_material_override(NULL);
     jce_render_encoder_set(NULL);
     jce_instance_upload_owner_destroy(&upload_owner);
 }
-static void assert_submits(unsigned count, uint16_t view, uint16_t program)
+static void assert_submits(unsigned count, uint16_t view, uint16_t program, bool custom_params)
 {
     TEST_ASSERT_EQUAL_UINT32(count, submit_count);
     TEST_ASSERT_EQUAL_UINT32(count, material_count);
     TEST_ASSERT_EQUAL_UINT32(count, geometry_count);
     TEST_ASSERT_EQUAL_UINT32(count, callback_count);
+    TEST_ASSERT_EQUAL_UINT32(custom_params ? count : 0, custom_param_bind_count);
     TEST_ASSERT_EQUAL_UINT32(0, explicit_bind_count);
     TEST_ASSERT_EQUAL_UINT32(0, explicit_submit_count);
     TEST_ASSERT_EQUAL_PTR((bgfx_encoder_t *)&encoder_token, jce_tls_encoder);
@@ -407,6 +451,8 @@ static void assert_submits(unsigned count, uint16_t view, uint16_t program)
         const ModelSubmit *out = &submits[draw];
         TEST_ASSERT_EQUAL_UINT16(view, out->view);
         TEST_ASSERT_EQUAL_UINT16(program, out->program);
+        TEST_ASSERT_EQUAL_INT(custom_params, out->custom_params);
+        TEST_ASSERT_EQUAL_INT(custom_params, out->custom_frame);
         TEST_ASSERT_EQUAL_UINT32(0, out->depth);
         TEST_ASSERT_EQUAL_UINT8(BGFX_DISCARD_ALL, out->flags);
         TEST_ASSERT_EQUAL_UINT32(draw + 1, out->callback);
@@ -431,14 +477,14 @@ static void roots_init(jce_mat4 roots[2])
 static void solo_submits_after_each_primitive_callback(void)
 {
     jce_model_draw(&model, renderer, 23, NULL, NULL, 0);
-    assert_submits(2, 23, 40);
+    assert_submits(2, 23, 40, false);
     TEST_ASSERT_EQUAL_UINT32(0, instance_bind_count);
 }
 static void cpu_instances_keep_matrix_payload(void)
 {
     jce_mat4 roots[2]; roots_init(roots);
     jce_model_draw_instanced(&model, renderer, 23, roots, 2);
-    assert_submits(2, 23, 41);
+    assert_submits(2, 23, 41, false);
     TEST_ASSERT_EQUAL_UINT32(2, transient_count);
     TEST_ASSERT_EQUAL_UINT32(2, instance_bind_count);
     TEST_ASSERT_EQUAL_UINT16(64, payload_stride); TEST_ASSERT_EQUAL_UINT32(2, payload_count);
@@ -447,7 +493,7 @@ static void cpu_instances_keep_matrix_payload(void)
 static void fixed_buffer_keeps_instance_slice(void)
 {
     jce_model_draw_instanced_from_buffer(&model, renderer, 23, 117, 29, 53, 1);
-    assert_submits(1, 23, 41);
+    assert_submits(1, 23, 41, false);
     TEST_ASSERT_EQUAL_UINT16(117, source_buffer);
     TEST_ASSERT_EQUAL_UINT32(29, submits[0].instance_start);
     TEST_ASSERT_EQUAL_UINT32(53, submits[0].instance_count);
@@ -457,7 +503,7 @@ static void fixed_buffer_keeps_instance_slice(void)
 static void indirect_keeps_argument_element_and_instance_source(void)
 {
     jce_model_draw_indirect_from_buffer(&model, renderer, 23, 118, 119, 37, 1);
-    assert_submits(1, 23, 41);
+    assert_submits(1, 23, 41, false);
     TEST_ASSERT_EQUAL_UINT16(118, source_buffer);
     TEST_ASSERT_EQUAL_UINT16(119, submits[0].indirect);
     TEST_ASSERT_EQUAL_UINT32(37, submits[0].start); TEST_ASSERT_EQUAL_UINT32(1, submits[0].num);
@@ -469,19 +515,77 @@ static void custom_material_program_is_preserved(void)
 {
     material.custom_program = 71;
     jce_model_draw(&model, renderer, 23, NULL, NULL, 0);
-    assert_submits(2, 23, 71);
+    assert_submits(2, 23, 71, true);
+}
+static void custom_override_params_are_bound_before_each_index_run(void)
+{
+    node.num_primitives = 1u;
+    JcePbrMaterial override = material;
+    override.custom_program = 71;
+    jce_model_set_material_override(&override);
+    const uint32_t first[2] = {0, 3};
+    const uint32_t count[2] = {3, 3};
+    jce_model_set_draw_index_runs(first, count, 2);
+    jce_model_draw(&model, renderer, 23u, NULL, NULL, 0u);
+    TEST_ASSERT_EQUAL_UINT32(1, material_count);
+    TEST_ASSERT_EQUAL_UINT32(2, custom_param_bind_count);
+    TEST_ASSERT_EQUAL_UINT32(2, submit_count);
+    for (unsigned i = 0; i < 2; ++i) {
+        TEST_ASSERT_EQUAL_UINT16(71, submits[i].program);
+        TEST_ASSERT_EQUAL_UINT32(i + 1, submits[i].geometry);
+        TEST_ASSERT_EQUAL_UINT32(i + 1, submits[i].callback);
+        TEST_ASSERT_TRUE(submits[i].custom_params);
+        TEST_ASSERT_TRUE(submits[i].custom_frame);
+    }
+
+    /* A refused draw under the still-armed custom override never binds. */
+    jce_model_draw(NULL, renderer, 23u, NULL, NULL, 0u);
+    TEST_ASSERT_EQUAL_UINT32(2, custom_param_bind_count);
+    TEST_ASSERT_EQUAL_UINT32(2, submit_count);
+
+    jce_model_set_material_override(NULL);
+    jce_model_draw(&model, renderer, 23u, NULL, NULL, 0u);
+    TEST_ASSERT_EQUAL_UINT32(3, submit_count);
+    TEST_ASSERT_EQUAL_UINT32(2, custom_param_bind_count);
+    TEST_ASSERT_EQUAL_UINT16(static_program, submits[2].program);
+    TEST_ASSERT_FALSE(submits[2].custom_params);
+    TEST_ASSERT_FALSE(submits[2].custom_frame);
+}
+static uint16_t fixture_morph_buffer(void *user, uint32_t node_index, uint32_t primitive)
+{
+    TEST_ASSERT_EQUAL_PTR(&model, user);
+    TEST_ASSERT_EQUAL_UINT32(0, node_index);
+    TEST_ASSERT_LESS_THAN_UINT32(2, primitive);
+    return 55;
+}
+static void morphed_custom_params_are_bound_for_rigid_primitive_only(void)
+{
+    material.custom_program = 71;
+    skinned_fixture = primitives[1].skinned_mesh;
+    jce_model_draw_morphed(&model, renderer, 23u, NULL, NULL, 0u,
+                           fixture_morph_buffer, &model);
+    TEST_ASSERT_EQUAL_UINT32(2, submit_count);
+    TEST_ASSERT_EQUAL_UINT32(2, geometry_count);
+    TEST_ASSERT_EQUAL_UINT32(2, callback_count);
+    TEST_ASSERT_EQUAL_UINT32(1, custom_param_bind_count);
+    TEST_ASSERT_EQUAL_UINT16(71, submits[0].program);
+    TEST_ASSERT_TRUE(submits[0].custom_params);
+    TEST_ASSERT_TRUE(submits[0].custom_frame);
+    TEST_ASSERT_EQUAL_UINT16(42, submits[1].program);
+    TEST_ASSERT_FALSE(submits[1].custom_params);
+    TEST_ASSERT_FALSE(submits[1].custom_frame);
 }
 static void alternate_view_preserves_stock_program(void)
 {
     jce_model_draw(&model, renderer, 24, NULL, NULL, 0);
-    assert_submits(2, 24, 40);
+    assert_submits(2, 24, 40, false);
 }
 static void genuine_tinted_instances_keep_80_byte_payload(void)
 {
     jce_mat4 roots[2]; roots_init(roots);
     const jce_vec4 tints[2] = {{0.2f, 0.4f, 0.6f, 0.8f}, {0.1f, 0.3f, 0.5f, 0.7f}};
     jce_model_draw_instanced_tinted(&model, renderer, 23, roots, tints, 2);
-    assert_submits(2, 23, 90);
+    assert_submits(2, 23, 90, false);
     TEST_ASSERT_EQUAL_UINT16(80, payload_stride); TEST_ASSERT_EQUAL_UINT32(2, payload_count);
     for (unsigned i = 0; i < 2; ++i) {
         TEST_ASSERT_EQUAL_MEMORY(&roots[i], captured_payload + i * 80, 64);
@@ -493,7 +597,7 @@ static void single_tint_folds_material_into_stock_static_program(void)
     jce_mat4 root = jce_m4_identity();
     const jce_vec4 tint = {0.25f, 0.5f, 0.75f, 0.9f};
     jce_model_draw_instanced_tinted(&model, renderer, 23, &root, &tint, 1);
-    assert_submits(2, 23, 40);
+    assert_submits(2, 23, 40, false);
     TEST_ASSERT_EQUAL_FLOAT_ARRAY(&tint.x, last_material.base_color_factor, 4);
     TEST_ASSERT_NULL(jce_model_get_material_override());
     TEST_ASSERT_EQUAL_UINT32(0, transient_count);
@@ -553,6 +657,38 @@ static void foliage_lod_binds_only_triangle_prefix_and_selected_lod(void)
         TEST_ASSERT_EQUAL_UINT32(expected_counts[band], index_counts[band]);
     }
 }
+static void receive_scope_keeps_two_embedded_materials_and_following_draw(void)
+{
+    JcePbrMaterial materials[2] = {material, material};
+    materials[0].albedo_map.idx = 11u;
+    materials[0].base_color_factor[0] = .2f;
+    materials[1].albedo_map.idx = 12u;
+    materials[1].base_color_factor[1] = .6f;
+    materials[1].receive_shadows_off = true;
+    JcePbrMaterial before[2];
+    memcpy(before, materials, sizeof before);
+    model.materials = materials;
+    model.num_materials = 2u;
+    primitives[1].material_index = 1u;
+    const jce_mat4 world = jce_m4_identity();
+    const bool outer = jce_pbr_set_receive_shadows_override(true);
+    jce_model_draw(&model, renderer, 23u, &world, NULL, 0u);
+    const bool inner = jce_pbr_set_receive_shadows_override(false);
+    jce_model_draw(NULL, renderer, 23u, &world, NULL, 0u); /* Early refusal. */
+    jce_model_draw(&model, renderer, 23u, &world, NULL, 0u);
+    jce_pbr_set_receive_shadows_override(inner);
+    TEST_ASSERT_TRUE(jce_pbr_force_receive_shadows_off);
+    jce_pbr_set_receive_shadows_override(outer);
+    TEST_ASSERT_FALSE(jce_pbr_force_receive_shadows_off);
+    jce_model_draw(&model, renderer, 23u, &world, NULL, 0u);
+    assert_submits(6u, 23u, static_program, false);
+    for (unsigned i = 0u; i < 6u; ++i) {
+        TEST_ASSERT_EQUAL_INT(i < 2u, submits[i].receive_scope);
+        TEST_ASSERT_EQUAL_MEMORY(&before[i % 2u], &submits[i].material, sizeof material);
+    }
+    TEST_ASSERT_EQUAL_MEMORY(before, materials, sizeof before);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -561,11 +697,14 @@ int main(void)
     RUN_TEST(fixed_buffer_keeps_instance_slice);
     RUN_TEST(indirect_keeps_argument_element_and_instance_source);
     RUN_TEST(custom_material_program_is_preserved);
+    RUN_TEST(custom_override_params_are_bound_before_each_index_run);
+    RUN_TEST(morphed_custom_params_are_bound_for_rigid_primitive_only);
     RUN_TEST(alternate_view_preserves_stock_program);
     RUN_TEST(genuine_tinted_instances_keep_80_byte_payload);
     RUN_TEST(single_tint_folds_material_into_stock_static_program);
     RUN_TEST(foliage_lod_missing_material_uses_default_in_each_band);
     RUN_TEST(foliage_lod_material_override_precedes_default_in_each_band);
     RUN_TEST(foliage_lod_binds_only_triangle_prefix_and_selected_lod);
+    RUN_TEST(receive_scope_keeps_two_embedded_materials_and_following_draw);
     return UNITY_END();
 }

@@ -261,15 +261,14 @@ static bool display_begin(void *user,JceWindow *window,JceWindowDisplaySource *s
 }
 static const GUID adapter1_iid={0x29038f61,0x3839,0x4626,{0x91,0xfd,0x08,0x68,0x79,0x01,0x1a,0x05}};
 
-static int display_adapter(void *user,uint32_t index,JceWindowAdapterRecord *out)
+static int read_classic_adapter(JceWindowDxgiContext *ctx, uint32_t index,
+                                JceWindowAdapterRecord *out, DXGI_ADAPTER_DESC *desc)
 {
-    JceWindowDxgiContext *ctx=user;
     if(ctx->adapter){IDXGIAdapter_Release(ctx->adapter);ctx->adapter=NULL;}
     HRESULT result=IDXGIFactory_EnumAdapters(ctx->factory,index,&ctx->adapter);
     if(result==DXGI_ERROR_NOT_FOUND) return 0;
     if(FAILED(result) || !ctx->adapter) return -1;
-    DXGI_ADAPTER_DESC desc;
-    if(FAILED(IDXGIAdapter_GetDesc(ctx->adapter,&desc))) return -1;
+    if(FAILED(IDXGIAdapter_GetDesc(ctx->adapter,desc))) return -1;
     /* GetDesc1 is used only for the software flag, not a second key/order.
      * Refuse unavailable flags instead of inferring hardware from a label. */
     IDXGIAdapter1 *adapter1=NULL;
@@ -278,11 +277,32 @@ static int display_adapter(void *user,uint32_t index,JceWindowAdapterRecord *out
     DXGI_ADAPTER_DESC1 flags;result=IDXGIAdapter1_GetDesc1(adapter1,&flags);
     IDXGIAdapter1_Release(adapter1);
     if(FAILED(result)) return -1;
-    out->vendor_id=desc.VendorId;out->device_id=desc.DeviceId;
-    out->luid_low=desc.AdapterLuid.LowPart;out->luid_high=desc.AdapterLuid.HighPart;
+    out->vendor_id=desc->VendorId;out->device_id=desc->DeviceId;
+    out->luid_low=desc->AdapterLuid.LowPart;out->luid_high=desc->AdapterLuid.HighPart;
     out->software=(flags.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
     return 1;
 }
+static int display_adapter(void *user,uint32_t index,JceWindowAdapterRecord *out)
+{
+    DXGI_ADAPTER_DESC desc;
+    return read_classic_adapter(user, index, out, &desc);
+}
+
+/* Compare the complete name reported by the current GL context with the
+ * classic DXGI descriptor. Never infer an adapter from the requested device,
+ * display routing, a vendor substring or an arbitrary slash-delimited prefix. */
+static bool gl_renderer_matches(const char *renderer, const DXGI_ADAPTER_DESC *desc)
+{
+    const size_t capacity = sizeof desc->Description / sizeof desc->Description[0];
+    char name[sizeof desc->Description * 2];
+    if (!display_name_valid(desc->Description, capacity)) return false;
+    const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        desc->Description, -1, name, (int)sizeof name, NULL, NULL);
+    if (bytes <= 1 || strncmp(renderer, name, (size_t)bytes - 1u)) return false;
+    const char *suffix = renderer + bytes - 1;
+    return !*suffix || !strcmp(suffix, "/PCIe/SSE2") || !strcmp(suffix, "/PCI/SSE2");
+}
+
 static bool display_verify(void *user,const JceWindowDisplaySource *source,JceWindowAdapterReason *reason)
 {
     JceWindowDxgiContext *ctx=user;uintptr_t monitor=0;WCHAR device[CCHDEVICENAME];
@@ -421,6 +441,43 @@ static void performance_finish(void *user)
 }
 #endif
 #endif
+
+bool jce_window_match_gl_renderer(const char *renderer, uint16_t *vendor, uint16_t *device)
+{
+    if (vendor) *vendor = 0;
+    if (device) *device = 0;
+    if (!vendor || !device || vendor == device || !renderer || !*renderer) return false;
+#if defined(_WIN32) && (!defined(WINVER) || WINVER >= 0x0601)
+    JceWindowDxgiContext ctx = {0};
+    JceWindowAdapterReason reason = JCE_WINDOW_ADAPTER_MATCH;
+    JceWindowAdapterRecord selected = {0};
+    bool complete = false;
+    ctx.started_ms = jce_time_ticks_ms();
+    if (!open_classic_factory(&ctx, &reason)) goto done;
+    for (uint32_t i = 0; i < JCE_WINDOW_ADAPTER_LIMIT; ++i) {
+        DXGI_ADAPTER_DESC desc = {0};
+        JceWindowAdapterRecord record = {0};
+        if (!display_deadline(&ctx, &reason)) break;
+        const int status = read_classic_adapter(&ctx, i, &record, &desc);
+        if (!display_deadline(&ctx, &reason)) break;
+        if (status == 0) { complete = true; break; }
+        if (status != 1) break;
+        if (!gl_renderer_matches(renderer, &desc)) continue;
+        /* Even two identical PCI keys cannot identify a unique adapter. */
+        if (selected.vendor_id || record.software || !record.vendor_id || !record.device_id ||
+            record.vendor_id >= UINT16_MAX || record.device_id >= UINT16_MAX) break;
+        selected = record;
+    }
+done:
+    display_finish(&ctx);
+    if (!complete || !selected.vendor_id) return false;
+    *vendor = (uint16_t)selected.vendor_id;
+    *device = (uint16_t)selected.device_id;
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool jce_window_observe_display_adapter(JceWindow *window,JceWindowAdapterObservation *out)
 {

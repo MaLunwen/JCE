@@ -555,6 +555,10 @@ void jce_bullet_step(JceBulletWorld *bw, float dt, float fixed_dt,
     bw->world->stepSimulation(static_cast<btScalar>(dt),
                               max_sub_steps,
                               static_cast<btScalar>(fixed_dt));
+    /* stepSimulation clears forces even when its accumulator executes no
+     * substep. Match that lifetime, rather than the requested dt/tick count. */
+    for (uint32_t i = 0; i < bw->char_capacity; ++i)
+        if (bw->char_alive[i]) bw->char_feel[i].idle_support_force.setZero();
 }
 
 /* ================================================================== */
@@ -730,6 +734,7 @@ void jce_bullet_body_destroy(JceBulletWorld *bw, uint32_t idx)
                 }
             }
         }
+        jce_bullet_character_invalidate_support(bw, body);
         bw->world->removeRigidBody(body);
         delete body->getMotionState();
         delete body;
@@ -989,6 +994,8 @@ void jce_bullet_body_set_transform(JceBulletWorld *bw, uint32_t idx,
     xf.setRotation(to_bt_q(rot));
 
     btRigidBody *body = bw->bodies[slot];
+    if (!(body->getWorldTransform() == xf))
+        jce_bullet_character_invalidate_support(bw, body);
     body->setWorldTransform(xf);
     if (body->getMotionState()) {
         body->getMotionState()->setWorldTransform(xf);

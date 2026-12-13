@@ -1,6 +1,6 @@
 #ifndef JCE_TEST_OWNED_DIRECTORY_H
 #define JCE_TEST_OWNED_DIRECTORY_H
-#include <doctest.h>
+#include "jce_drop_test_assert.h"
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_path.h>
 #include <cstdlib>

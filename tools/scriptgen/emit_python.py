@@ -1347,13 +1347,19 @@ class PythonBackend(ScriptBackend):
         feed validate() a synthetic entry: this condition cannot fail against a
         clean tree, so without that test it could be emptied and the generator
         would go on printing OK."""
+        text = C_ABI_HEADER.read_text(encoding="utf-8") if C_ABI_HEADER.is_file() else None
+        return self._validate(members, man, c_text, text)
+
+    def validate_prospective(self, members, man, c_text, generated):
+        return self._validate(members, man, c_text, generated.get(C_ABI_HEADER))
+
+    def _validate(self, members, man, c_text, abi_text):
         problems: list[str] = []
-        if not C_ABI_HEADER.is_file():
+        if abi_text is None:
             return [f"emit_python: {C_ABI_HEADER.relative_to(REPO_ROOT).as_posix()}"
                     f" is missing -- the ctypes module binds to that library and "
                     f"cannot be checked against a header that is not there"]
-        declared = set(_DECL_RE.findall(
-            C_ABI_HEADER.read_text(encoding="utf-8")))
+        declared = set(_DECL_RE.findall(abi_text))
         if len(declared) < len(man["expose"]):
             problems.append(
                 f"emit_python: the C ABI header declares {len(declared)} "

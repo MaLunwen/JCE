@@ -1,5 +1,19 @@
 # engine/src/resource — Resource / Asset Pipeline (L3-side)
 
+Additive scene loading in jce_scene_serial.c snapshots full entity handles
+only when both output pointers are supplied. Match the unchanged query
+prefix in order and index the unread suffix on sustained reordering.
+Keep the returned entities in live query order. An incomplete initial
+snapshot must fail before mutating the scene.
+
+Sanctioned Bundle bridge owners retain cJSON node surgery but parse through
+the shared public Core JSON facade. Former ParseWithLength calls explicitly
+refuse zero-length buffers before calling the facade, whose own zero-length
+API means strlen. Bundle dependency APIs keep their existing documented strlen
+admission. The common Core owner, not per-loader or per-project locks, owns
+parser serialization; this does not authorize concurrent mutation of a tree.
+
+
 Archive's existing private HMAC-SHA-256 and secure-erasure entry points reuse
 `os/core/jce_sha256_internal.h`. SHA and volatile erasure have one Core owner;
 HMAC construction, key derivation, ChaCha20 and archive formats stay here. Do
@@ -25,6 +39,7 @@ and additionally constrains the RFC 4231 long-key hashing path.
 | `jce_asset.h` / `jce_asset_format.h` | `jce_asset_manager.c` / `jce_asset_registry.c` / `jce_asset_reader.c` / `jce_asset_loaders.c` (+ headers) | Generic asset registry, loader plug-ins, cooked-format reader |
 | `jce_numeric_texture.h` | `jce_numeric_texture.c` + internal `jce_asset_writer_internal.c` | Deterministic floating-point texture assets (`R/RG/RGBA 16F/32F`) with tight-row validation, canonical little-endian pixel payloads, non-finite policy, decoded xxHash, and ordinary `.jceasset` compression/upload. The shared writer is also the sole container writer used by `jce_asset_cooker.c`. |
 | `jce_bundle_format.h` / `jce_bundle_loader.h` / `jce_bundle_pack.h` / `jce_bundle_deps.h` | `jce_bundle_loader.c` / `jce_bundle_pack.c` / `jce_bundle_deps.c` | Bundle (asset group) format + dependency resolution + pack |
+| `jce_project_identity.h` | `jce_project_identity.c` | Length-aware authored identity metadata admission and exact declaration comparison; File/Catalog and pack owners provide carrier copies without generation/storage |
 | `jce_image_decode.h` | `jce_image_decode.c` (uses stb_image via `engine/src/renderer/jce_stb_image_impl.c`) | PNG/JPEG/TGA decode for runtime |
 | `jce_model_importer.h` | `jce_model_importer.cpp` | Editor-time mesh import (assimp). Runtime mesh uses glTF in renderer. Also exposes **per-part extraction** (`jce_model_importer_load_parts_*`): walks the node hierarchy WITHOUT `aiProcess_PreTransformVertices`, keeping separated objects distinct (one `JceModelPart` per node with world transform) — the input side of the compound-collider cook. |
 | `jce_scene_contract.h` / `jce_scene_serial.h` | `jce_scene_serial.c` | Scene serialization contract + JSON IO |
@@ -36,7 +51,33 @@ and additionally constrains the RFC 4231 long-key hashing path.
 | (internal) `jce_tex_compress.h` | — | Texture compression dispatch (BC/ASTC) |
 | (internal) `jce_shader_manager.h/.c` | — | Shader binary cache lookup (renderer-facing) |
 
+HEIC/HEIF stills use the shared engine image decoder during texture cooking.
+Cooking HEVC stills requires a host build with JCE's patented codecs enabled.
+A dist target can consume the resulting texture. LUT strips require lossless PNG.
+
+Batch and Bundle cooking keep original Standard MIDI Files by default. Compact cooking validates
+the score with the shared media module's sequence reader. An import sidecar can request rendered
+PCM through the same miniaudio adapter used for playback. Only the rendered representation includes
+the PCM revision from `media/midi/jce_midi_format.h` in its cache identity.
+
 ## Rules
+
+Project identity uses the shared strict Core JSON facade, with a 1 MiB input
+bound before parsing and raw/active decoded-NUL refusal before C-string access.
+Exactly one decoded root project_id may select a nonzero 32-byte lowercase-hex
+identity. Unknown ordinary fields are read-only; a single escaped key is ordinary
+JSON equivalence. Absence is not agreement or a fallback authorization. This
+byte owner does not choose roots, generate IDs or create stores. The Bundle
+pack owner admits only its explicit project manifest, hashes the authored ID and
+copies it into embedded metadata/sidecars. File and live mounted Catalog owners
+retain copied status/ID; their getters never discover a source project. See contracts/project-identity.md and the
+complete-owner controls under tests/resource/project_identity. Existing resource
+source discovery registers the C99 owner without a second explicit source list.
+Parsing inherits Core JSON's shared global-state constraints: serialize with
+other Core JSON parsing. Any allocator-hook or process-locale configuration
+must finish before JSON use and remain fixed. Independent buffers are not an
+independent-thread safety guarantee. This owner adds no local mutex or upstream parser change; the pure
+byte comparison has no JSON/allocation state.
 
 1. **All disk I/O via PhysFS** (`jce_filesystem.h`). Tools-only paths may use `jce_filesystem_host.h`. **No `fopen`/`<filesystem>`.**
 2. **Async loads via `jce_async_pool` + `jce_jobs`.** No raw threads.
@@ -255,3 +296,17 @@ the index before this hash; no NULL input contract is needed. Nonempty regions
 retain identical hashing and bytes. The format version, strict reader and
 secure authentication policy are unchanged. The existing public Archive fixture
 covers empty-only strict verify-on-open, empty entry CRC and index/debug modes.
+
+## Authored project identity carriers
+
+The optional identity remains separate from catalog-local Bundle IDs. Packing
+rejects invalid explicit declarations and over-budget generated identity
+manifests, includes the admitted ID in cache identity, and proves a reused
+carrier's identity. Legacy ordinary loader validation remains unchanged:
+oversized/invalid identity metadata reports unavailable while otherwise valid
+assets can still load. File state ends at close; Catalog identity is exposed
+only for an exact mounted entry and is cleared when its archive is retired.
+No public descriptor/vtable grows, and no save service or ID generator lives
+here. `tests/resource/project_identity/carriers` builds complete current owners
+against an explicit existing SDK for CPU controls; those controls are not an
+installed SDK refresh, graphical acceptance or cross-platform certification.

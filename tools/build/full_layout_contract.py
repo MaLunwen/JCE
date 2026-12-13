@@ -158,7 +158,7 @@ def check_sources(root: Path) -> list[str]:
         ),
         "tools/build/jce.py": (
             'ROOT / "build" / "web" / "wasm" / "conan" / "sdk"',
-            'ROOT / "build/web/wasm/obj/sdk" / kind',
+            'return ROOT / "build" / "web" / "wasm" / "obj" / "sdk" / kind',
             'ROOT / "build" / family / t["key"] / "smoke"',
         ),
     }

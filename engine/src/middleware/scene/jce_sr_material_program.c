@@ -13,12 +13,36 @@
  */
 
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
+#include "jce_sr_ribbon.h"
 
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/renderer/jce_pbr_material.h>
 
 #include <stdint.h>
 #include <string.h>
+
+int jce_scene_renderer_set_opaque_tile_sort(
+    JceSceneRenderer *sr, const JceScene *scene, const char *material_path,
+    const char *mesh_root)
+{
+    if (!sr) return 0;
+    if (!material_path && !mesh_root) {
+        sr->tile_scene = 0;
+        return 1;
+    }
+    if (!scene || !material_path || !mesh_root) return 0;
+    const size_t n = strlen(material_path);
+    const size_t m = strlen(mesh_root);
+    const uint64_t id = jce_scene_internal_instance_id(scene);
+    if (!id || !n || n >= sizeof(sr->tile_material) ||
+        !m || m >= sizeof(sr->tile_root) || mesh_root[m - 1] != '/') return 0;
+    memcpy(sr->tile_material, material_path, n + 1);
+    memcpy(sr->tile_root, mesh_root, m + 1);
+    sr->tile_root_len = m;
+    sr->tile_scene = id;
+    return 1;
+}
 
 /* ".mat.json", case-insensitively.
  *
@@ -88,22 +112,25 @@ JceShaderHandle sr_resolve_custom_program(JceSceneRenderer *sr,
     }
 
     /* Parse the material file; the loader links any persisted graph shader
-     * into custom_program for us.  Only the program handle is kept here. */
+     * into custom_program for us. Keep the base-colour image from the same parse. */
     JceShaderHandle prog = none;
+    char albedo[256] = {0};
     JceFileSystem *fs = jce_fs_get_active();
     if (fs ? jce_fs_exists(fs,material_path) : jce_fs_host_exists_file(material_path)) {
         JcePbrMaterial m;
         char tex_paths[5][256];
         if ((fs ? jce_pbr_material_load_json_vfs(fs,material_path,&m,tex_paths)
-                : jce_pbr_material_load_json(material_path,&m,tex_paths)) &&
-            m.custom_program != UINT16_MAX)
+                : jce_pbr_material_load_json(material_path,&m,tex_paths))) {
             prog.idx = m.custom_program;
+            sr_material_anchor_texture(material_path, tex_paths[0], albedo, sizeof(albedo));
+        }
     }
 
     if (sr->prog_cache_count < SR_MAT_PROG_CACHE_MAX) {
         int idx = sr->prog_cache_count++;
         snprintf(sr->prog_cache[idx].path, sizeof(sr->prog_cache[idx].path),
                  "%s", material_path);
+        snprintf(sr->prog_cache[idx].albedo, sizeof(sr->prog_cache[idx].albedo), "%s", albedo);
         sr->prog_cache[idx].program  = prog;
         sr->prog_cache[idx].used     = true;
         sr->prog_cache[idx].resolved = true;

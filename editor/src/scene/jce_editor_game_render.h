@@ -89,6 +89,11 @@ bool jce_editor_game_render_init(JceRenderer *renderer, struct JceWindow *window
 /* Tear down. Safe to call even if init failed. */
 void jce_editor_game_render_shutdown(void);
 
+/* Owner-thread, idempotent document retirement. Call before destroying its
+ * scene or unmounting/destroying its borrowed content FS. Does not detach the
+ * Play runtime, change cameras or replace the remaining viewport resources. */
+void jce_editor_game_render_release_document_context(void);
+
 /* Drop the game-view occlusion culler's per-entity slots.  Call when the
  * ECS world is destroyed+recreated (Play-stop snapshot restore). */
 void jce_editor_game_render_reset_occlusion(void);

@@ -19,6 +19,7 @@
 #include "core/jce_editor_lan_discovery.h"
 #include "core/jce_editor_defaults.h"
 #include "core/jce_editor_i18n.h"
+#include "ui/jce_editor_imgui_locale.h"
 #include "core/jce_editor_state.h"
 #include "core/jce_editor_toast.h"
 #include "jce_editor_style.h"
@@ -405,6 +406,7 @@ static void settings_restore_locale_and_theme(void)
     /* Language — derived from the persisted stable code (handles any
        number of locales without index-magic). */
     jce_editor_i18n_set_locale(jce_editor_i18n_locale_from_code(ecfg.language));
+    ed_apply_imgui_locale();
 
     /* Theme — shared canonical parser (accepts legacy "SSMS" for Blue). */
     jce_editor_apply_theme(jce_editor_theme_from_string(ecfg.theme));
@@ -567,7 +569,7 @@ void jce_editor_about_dialog(bool *p_open)
 
         auto build_row = [](const char *key, const char *val) {
             ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(key);
+            ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("%s", key);
             ImGui::TableSetColumnIndex(1); ImGui::TextUnformatted(val);
         };
 
@@ -590,11 +592,10 @@ void jce_editor_about_dialog(bool *p_open)
         build_row("Profiling (Tracy)", "Enabled");
 #endif
 #if defined(JCE_ENABLE_PATENTED_CODECS) && JCE_ENABLE_PATENTED_CODECS
-        build_row("Patented Codecs", "AAC \xc2\xb7 H.264 \xc2\xb7 H.265");
+        build_row(jce_editor_i18n("about.codecLabel"), "AAC \xc2\xb7 H.264 \xc2\xb7 H.265 \xc2\xb7 HEIC");
 #else
-        build_row("Patented Codecs", "Off (patent-free only)");
+        build_row(jce_editor_i18n("about.codecLabel"), jce_editor_i18n("about.codecExcluded"));
 #endif
-
         ImGui::EndTable();
     }
     ImGui::PopStyleColor();

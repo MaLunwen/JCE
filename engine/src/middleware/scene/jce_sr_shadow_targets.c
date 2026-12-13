@@ -1,6 +1,7 @@
 /* Shadow target ownership, separate from shadow draw submission. */
 #include "jce_sr_internal.h"
 #include "jce_sr_shadow_targets.h"
+#include "jce_scene_internal.h"
 
 static uint16_t depth_texture_create(uint16_t size, uint16_t format, void *user)
 {
@@ -77,14 +78,55 @@ void sr_shadow_depth_target_destroy(uint16_t *texture, uint16_t *frame_buffer,
     }
 }
 
+/* A model or authored texture can become resident while a view is gathering
+ * casters. That draw is useful, but it cannot establish a reusable snapshot
+ * until a subsequent renderer frame sees the published resources throughout. */
+void sr_local_shadow_resource_published(JceSceneRenderer *sr)
+{
+    if (!sr->local_revision_count) return;
+    sr->local_history_valid = 0;
+    sr->local_publication_pending = true;
+    sr->local_publication_frame = jce_renderer_get_frame_index(sr->renderer);
+}
+
+void sr_local_shadow_finish_pass(JceSceneRenderer *sr, uint32_t frame)
+{
+    if (sr->local_publication_pending && sr->local_publication_frame != frame)
+        sr->local_publication_pending = false;
+    sr->local_history_valid = sr->local_publication_pending ? 0 : sr->local_history_visited;
+}
+
+bool jce_scene_renderer_set_local_shadow_revisions(
+    JceSceneRenderer *sr, const JceScene *scene,
+    const JceLocalShadowRevision *lights, uint32_t count)
+{
+    if (!sr || count > JCE_LOCAL_SHADOW_REVISION_LIMIT || (count && (!scene || !lights)))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!lights[i].entity || !lights[i].revision) return false;
+        for (uint32_t j = 0; j < i; ++j)
+            if (lights[i].entity == lights[j].entity) return false;
+    }
+    const uint64_t owner = count ? jce_scene_internal_instance_id(scene) : 0;
+    if (owner != sr->local_revision_scene) sr->local_history_valid = 0;
+    if (count) memcpy(sr->local_revisions, lights, count * sizeof(*lights));
+    sr->local_revision_count = count;
+    sr->local_revision_scene = owner;
+    return true;
+}
+
 void sr_destroy_shadow_targets(JceSceneRenderer *sr)
 {
     if (!sr) return;
     sr_shadow_depth_target_destroy(&sr->shadow_tex.idx, &sr->shadow_fbo.idx,
                                    &depth_provider);
+    sr->shadow_single_map_size = 0;
     sr_shadow_depth_target_destroy(&sr->local_atlas_tex.idx,
                                    &sr->local_atlas_fbo.idx, &depth_provider);
+    sr->local_history_valid = 0;
     sr->local_atlas_valid = false;
+    sr->local_atlas_size = 0;
+    sr->local_atlas_request = 0;
     for (uint32_t i = 0; i < JCE_CSM_MAX_CASCADES; ++i) {
         sr_shadow_depth_target_destroy(&sr->csm_tex[i].idx, &sr->csm_fbo[i].idx,
                                        &depth_provider);
@@ -165,16 +207,50 @@ bool sr_ensure_dyn_csm_atlas(JceSceneRenderer *sr, bool dual_requested,
 bool sr_ensure_shadow_map(JceSceneRenderer *sr)
 {
     if (!sr) return false;
-    /* shadow_valid gates the entire pass, not this lazily allocated map. */
-    return sr_make_depth_target(sr, &sr->shadow_tex, &sr->shadow_fbo);
+    const uint16_t wanted = sr->fixed_directional_shadow.map_size
+        ? sr->fixed_directional_shadow.map_size : sr->shadow_map_size;
+    if (sr->shadow_single_map_size != wanted)
+        sr_shadow_depth_target_destroy(&sr->shadow_tex.idx, &sr->shadow_fbo.idx,
+                                       &depth_provider);
+    const bool ready = sr_shadow_depth_target_ensure(&sr->shadow_tex.idx,
+        &sr->shadow_fbo.idx, wanted, (uint16_t)sr->shadow_depth_fmt, &depth_provider);
+    sr->shadow_single_map_size = ready ? wanted : 0;
+    return ready;
 }
 
-bool sr_ensure_local_atlas(JceSceneRenderer *sr)
+bool sr_ensure_local_atlas(JceSceneRenderer *sr, uint16_t size)
 {
-    if (!sr) return false;
-    sr->local_atlas_valid = sr_make_depth_target(sr, &sr->local_atlas_tex,
-                                                 &sr->local_atlas_fbo);
-    return sr->local_atlas_valid;
+    if (sr->local_atlas_valid &&
+        (sr->local_atlas_size == size || sr->local_atlas_request == size)) {
+        sr->local_atlas_request = size;
+        return true;
+    }
+
+    bgfx_texture_handle_t texture = {UINT16_MAX};
+    bgfx_frame_buffer_handle_t frame_buffer = {UINT16_MAX};
+    const uint16_t format = (uint16_t)sr->shadow_depth_fmt;
+    uint16_t actual_size = size;
+    if (!sr_shadow_depth_target_ensure(&texture.idx, &frame_buffer.idx, size,
+                                       format, &depth_provider)) {
+        if (size == sr->shadow_map_size) return false;
+        actual_size = sr->shadow_map_size;
+        if (sr->local_atlas_valid && sr->local_atlas_size == actual_size) {
+            sr->local_atlas_request = size;
+            return true;
+        }
+        if (!sr_shadow_depth_target_ensure(&texture.idx, &frame_buffer.idx,
+                                           actual_size, format, &depth_provider))
+            return false;
+    }
+    sr_shadow_depth_target_destroy(&sr->local_atlas_tex.idx,
+                                   &sr->local_atlas_fbo.idx, &depth_provider);
+    sr->local_history_valid = 0;
+    sr->local_atlas_tex = texture;
+    sr->local_atlas_fbo = frame_buffer;
+    sr->local_atlas_size = actual_size;
+    sr->local_atlas_request = size;
+    sr->local_atlas_valid = true;
+    return true;
 }
 
 void sr_ensure_shadow_map_size(JceSceneRenderer *sr, uint16_t size)

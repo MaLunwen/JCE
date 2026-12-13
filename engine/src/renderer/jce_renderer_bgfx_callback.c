@@ -217,6 +217,7 @@ static int s_bgfx_trace_enabled = -1;
 static void jce_bgfx_trace_vargs(bgfx_callback_interface_t *_this, const char *_filePath,
                                  uint16_t _line, const char *_format, va_list _argList)
 {
+    static const char device_prefix[] = "JCE device: ";
     bool api_version_line;
 
     (void)_this;
@@ -228,7 +229,10 @@ static void jce_bgfx_trace_vargs(bgfx_callback_interface_t *_this, const char *_
         return;
     api_version_line = strstr(_format, "JCE runtime API version:") != NULL ||
                        strstr(_format, "JCE runtime shader version:") != NULL;
-    if (!s_bgfx_trace_enabled && !api_version_line)
+    /* The Windows provider emits its observation on the render thread once
+     * the selected device is initialized, even with debug logging disabled. */
+    const bool device_line = strncmp(_format, device_prefix, sizeof(device_prefix) - 1) == 0;
+    if (!s_bgfx_trace_enabled && !api_version_line && !device_line)
         return;
 
     char buf[1024];
@@ -244,8 +248,12 @@ static void jce_bgfx_trace_vargs(bgfx_callback_interface_t *_this, const char *_
     if (n == 0 && !truncated)
         return;
 
-    if (api_version_line)
+    if (device_line) {
+        if (!truncated && (size_t)n > sizeof(device_prefix) - 1)
+            jce_renderer_caps_record_device(buf + sizeof(device_prefix) - 1);
+    } else if (api_version_line) {
         jce_renderer_caps_api_capture_trace(buf);
+    }
     if (!s_bgfx_trace_enabled)
         return;
 

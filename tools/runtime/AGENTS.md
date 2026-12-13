@@ -1,5 +1,11 @@
 # tools/runtime - compilerless application stock consumer
 
+The stock descriptor installs the shared app_prepare_exit barrier. This actual
+descriptor capability is required before the shared default host opens an
+asynchronous Store; ordinary app.exit remains responsible for the envelope
+after Runtime/Store borrowers retire. A source assignment alone does not update
+an installed SDK/stock executable or prove final SDL cleanup retry completion.
+
 This Windows x64 Release/dist/embedded SDK consumer owns the Lua/JavaScript
 stock executable and its version-2 appended secure project PAK reader. It uses only public
 SDK interfaces and the shared default runtime callbacks; platform self-path

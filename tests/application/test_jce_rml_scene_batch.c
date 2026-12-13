@@ -118,6 +118,54 @@ static void untagged_and_failure(void)
     jce_rml_scene_overlay_close(&o);s_tags_initialized=0;
 }
 
+static void legacy_optional_targets(void)
+{
+    JceRmlSceneOverlay o;JceScene s;JceInput input;
+    reset_ports();memset(&s,0,sizeof s);memset(&input,0,sizeof input);
+    snprintf(s.tags[3],64,"value");snprintf(s.tags[4],64,"commands");
+    CHECK(open_overlay(&o,"text|value|value\nkey|12|commands\nkey|16|commands\n"));
+    /* Declarative I/M mailboxes must not activate missing legacy pages. */
+    const int keys[]={JCE_KEY_F1,JCE_KEY_M,JCE_KEY_I};
+    const char *commands[]={"","key:16","key:12"};
+    for (int i=0;i<3;++i) {
+        input.keys[keys[i]]=true;
+        jce_rml_scene_overlay_prepare_input(&o,&s,&input);
+        CHECK(!strcmp(s.text[4].text,commands[i]));
+        jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+        CHECK(!o.open_page&&!o.help_visible);
+        s.text[4].text[0]=0;memset(&input,0,sizeof input);
+        jce_rml_scene_overlay_prepare_input(&o,&s,&input);
+        CHECK(!jce_rml_scene_overlay_wants_input(&o,&s));
+    }
+    jce_rml_scene_overlay_close(&o);
+
+    /* The same hotkeys retain legacy help, pages, toggles and dismissal. */
+    reset_ports();memset(&s,0,sizeof s);
+    const char *legacy[]={"rml_overlay_panel","rml_help_panel","rml_help_button",
+        "rml_help_close","rml_page_journal","rml_page_map","rml_page_pack"};
+    for (int i=0;i<7;++i) snprintf(port_ids[port_element_count++],64,"%s",legacy[i]);
+    CHECK(open_overlay(&o,"text|value|value\n"));
+    input.keys[JCE_KEY_F1]=true;
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(o.help_visible&&jce_rml_scene_overlay_wants_input(&o,&s));
+    memset(&input,0,sizeof input);input.keys[JCE_KEY_ESCAPE]=true;
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(!o.help_visible&&!jce_rml_scene_overlay_wants_input(&o,&s));
+    memset(&input,0,sizeof input);input.keys[JCE_KEY_M]=true;
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(o.open_page==2&&!strcmp(port_display[o.pages[1].idx],"block"));
+    CHECK(jce_rml_scene_overlay_wants_input(&o,&s));
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(!o.open_page&&!jce_rml_scene_overlay_wants_input(&o,&s));
+    memset(&input,0,sizeof input);input.keys[JCE_KEY_I]=true;
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(o.open_page==3&&!strcmp(port_display[o.pages[2].idx],"block"));
+    memset(&input,0,sizeof input);input.keys[JCE_KEY_ESCAPE]=true;
+    jce_rml_scene_overlay_frame(&o,&s,250,1280,720,.016f,false,0,0,false,&input);
+    CHECK(!o.open_page&&!jce_rml_scene_overlay_wants_input(&o,&s));
+    jce_rml_scene_overlay_close(&o);
+}
+
 static void profiling(void)
 {
     JceRmlSceneOverlay o;JceScene s;setup(&o,&s);
@@ -130,11 +178,83 @@ static void profiling(void)
     jce_rml_scene_overlay_close(&o);
 }
 
+static void explicit_content_source(void)
+{
+    JceRmlSceneOverlay o;JceFileSystem fs={0};JcePakArchive shader_pak={0};
+    const char *markup="<rml><head><link href=\"styles/hud.rcss\"/></head><body><img src=\"map.png\"/></body></rml>";
+    const char *bindings="text|value|value\n";
+    reset_ports();memset(&o,0,sizeof o);
+    port_create_count=port_create_fs_count=port_destroy_count=0;port_fail_document=false;
+    port_doc_url[0]=port_doc_markup[0]=0;
+    CHECK(jce_rml_scene_overlay_open(&o,&renderer,&shader_pak,markup,strlen(markup),
+        bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==1&&port_create_fs_count==0);
+    CHECK(port_content_fs==NULL&&port_shader_pak==&shader_pak);
+    CHECK(!strcmp(port_doc_name,"scene-hud")&&!strcmp(port_doc_url,"ui/hud.rml"));
+    CHECK(!strcmp(port_doc_markup,markup));
+    jce_rml_scene_overlay_close(&o);CHECK(port_destroy_count==1);
+    CHECK(jce_rml_scene_overlay_open_with_fs(&o,&renderer,&shader_pak,&fs,JCE_UI_CONTENT_PAK_ONLY,
+        markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_fs_count==1&&port_content_fs==&fs&&port_content_policy==JCE_UI_CONTENT_PAK_ONLY);
+    CHECK(port_shader_pak==&shader_pak&&!strcmp(port_doc_url,"ui/hud.rml"));
+    CHECK(!strcmp(port_doc_markup,markup));
+    jce_rml_scene_overlay_close(&o);CHECK(port_destroy_count==2);
+    CHECK(!jce_rml_scene_overlay_open_with_fs(&o,&renderer,&shader_pak,NULL,JCE_UI_CONTENT_PAK_ONLY,
+        markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==2&&!o.ui);
+    CHECK(!jce_rml_scene_overlay_open_with_fs(&o,&renderer,&shader_pak,&fs,2u,
+        markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==2&&!o.ui);
+    CHECK(!jce_rml_scene_overlay_open_with_fs(&o,&renderer,&shader_pak,&fs,JCE_UI_CONTENT_PAK_ONLY,
+        markup,strlen(markup),"bad-binding",11,1280,720));
+    CHECK(port_create_count==2&&!o.ui);
+    port_fail_document=true;
+    CHECK(!jce_rml_scene_overlay_open_with_fs(&o,&renderer,&shader_pak,&fs,JCE_UI_CONTENT_PAK_ONLY,
+        markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==3&&port_destroy_count==3&&!o.ui);
+    port_fail_document=false;
+}
+
+static void explicit_host_content_source(void)
+{
+    JceRmlSceneOverlay o;JcePakArchive shader_pak={0};
+    const char *markup="<rml><body><span id=\"value\"/></body></rml>";
+    const char *bindings="text|value|value\n";
+    reset_ports();memset(&o,0,sizeof o);
+    port_create_count=port_create_host_count=port_destroy_count=0;
+    port_fail_document=false;port_fail_host_create=false;
+    port_content_host_root[0]=0;
+    CHECK(jce_rml_scene_overlay_open_with_host_root(&o,&renderer,&shader_pak,
+        "/admitted/assets",markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_host_count==1&&port_create_count==1);
+    CHECK(!strcmp(port_content_host_root,"/admitted/assets"));
+    CHECK(port_content_fs==NULL&&port_shader_pak==&shader_pak);
+    CHECK(!strcmp(port_doc_url,"ui/hud.rml"));
+    CHECK(!strcmp(port_doc_markup,markup));
+    jce_rml_scene_overlay_close(&o);CHECK(port_destroy_count==1);
+    CHECK(!jce_rml_scene_overlay_open_with_host_root(&o,&renderer,&shader_pak,
+        NULL,markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(!jce_rml_scene_overlay_open_with_host_root(&o,&renderer,&shader_pak,
+        "",markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==1&&port_create_host_count==1&&!o.ui);
+    port_fail_host_create=true;
+    CHECK(!jce_rml_scene_overlay_open_with_host_root(&o,&renderer,&shader_pak,
+        "/refused",markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==1&&port_create_host_count==2&&!o.ui);
+    port_fail_host_create=false;port_fail_document=true;
+    CHECK(!jce_rml_scene_overlay_open_with_host_root(&o,&renderer,&shader_pak,
+        "/admitted/assets",markup,strlen(markup),bindings,strlen(bindings),1280,720));
+    CHECK(port_create_count==2&&port_create_host_count==3&&port_destroy_count==2&&!o.ui);
+    port_fail_document=false;
+}
+
 int main(int argc,char **argv)
 {
     if (argc>1&&!strcmp(argv[1],"--budget-only")) { budget_and_input();return failures?1:0; }
+    if (argc>1&&!strcmp(argv[1],"--source-only")) { explicit_content_source();return failures?1:0; }
+    if (argc>1&&!strcmp(argv[1],"--host-source-only")) { explicit_host_content_source();return failures?1:0; }
     CHECK(legacy_semantics()==0);budget_and_input();dynamic_first_match();
-    untagged_and_failure();profiling();
+    untagged_and_failure();legacy_optional_targets();profiling();explicit_content_source();explicit_host_content_source();
     if (failures) { fprintf(stderr,"RML_BATCH_CPU_FAIL failures=%u\n",failures);return 1; }
     puts("RML_BATCH_CPU_OK: complete C header; counted dependency ports; no native UI/FPS claim");
     return 0;

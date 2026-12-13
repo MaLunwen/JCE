@@ -345,9 +345,35 @@ static void test_new_manifest_is_created_without_inventing_unknown_metadata(void
     jce_project_free(p);
 }
 
+
+static void authored_identity_and_unknown_extensions_survive_project_save(void)
+{
+    const char json[] = "{\"schema\":3,\"name\":\"identity\","
+        "\"project_id\":\"0123456789abcdef0123456789abcdef\","
+        "\"future_extension\":{\"nested\":[1,true,\"kept\"]}}";
+    jce_test_write_file(TEST_DIR "/jce_project.json",json);
+    char cwd[4096], absolute[4096];
+    TEST_ASSERT_TRUE(jce_fs_host_get_current_dir(cwd,sizeof(cwd)));
+    snprintf(absolute,sizeof(absolute),"%s/%s",cwd,TEST_DIR);
+    JceProject *p=jce_project_load(absolute);TEST_ASSERT_NOT_NULL(p);
+    char id[33];TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_VALID,
+        jce_project_read_identity(p,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("0123456789abcdef0123456789abcdef",id);
+    TEST_ASSERT_TRUE(jce_project_set_field(p,"name","renamed"));
+    TEST_ASSERT_TRUE(jce_project_save(p));
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_VALID,
+        jce_project_read_identity(p,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("0123456789abcdef0123456789abcdef",id);
+    JceJson *root=jce_json_parse_file(p->manifest_path);TEST_ASSERT_NOT_NULL(root);
+    JceJson *future=jce_json_get(root,"future_extension");TEST_ASSERT_NOT_NULL(future);
+    JceJson *nested=jce_json_get(future,"nested");TEST_ASSERT_EQUAL_INT(3,jce_json_array_size(nested));
+    jce_json_free(root);jce_project_free(p);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(authored_identity_and_unknown_extensions_survive_project_save);
     RUN_TEST(test_script_modules_are_parsed_in_order);
     RUN_TEST(test_saving_after_an_unrelated_edit_keeps_script_modules);
     RUN_TEST(test_a_manifest_without_the_key_declares_no_modules);

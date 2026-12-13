@@ -21,6 +21,7 @@
 #include <jce/renderer/jce_views.h>
 
 #include "jce_ui_backend.h"
+#include "jce_ui_content.h"
 #include "os/core/jce_memory.h"
 #include "renderer/jce_renderer_internal.h"
 
@@ -125,10 +126,35 @@ private:
 
 class JceRmlFileInterface : public Rml::FileInterface {
 public:
-    explicit JceRmlFileInterface(JcePakArchive *pak) : pak_(pak) {}
+    JceRmlFileInterface(JcePakArchive *pak, const JceUIContentSource *content)
+        : pak_(pak), content_(content) {}
+    ~JceRmlFileInterface() override
+    {
+        for (auto *file : files_) { JCE_FREE(file->data); jce_cxx_delete(file); }
+    }
 
     Rml::FileHandle Open(const Rml::String &path) override
     {
+        if (jce_ui_content_bound(content_)) {
+            if (files_.size() >= 128u) return 0;
+            void *data = nullptr; uint64_t bytes = 0;
+            const size_t dot = path.find_last_of('.');
+            const std::string extension = dot == std::string::npos ? "" : path.substr(dot);
+            const uint64_t limit = extension == ".ttf" || extension == ".otf" || extension == ".ttc"
+                ? JCE_UI_CONTENT_FONT_BYTES : JCE_UI_CONTENT_DOCUMENT_BYTES;
+            const auto result = jce_ui_content_read(content_, path.c_str(), limit, &data, &bytes);
+            if (result != JCE_FS_PAK_READ_OK) {
+                LOG_WARN(LOG_TAG, "content file refused result=%d policy=%u path=%s",
+                         (int)result, content_->policy, path.c_str());
+                return 0;
+            }
+            auto *file = jce_cxx_new<FileState>();
+            if (!file) { jce_fs_buffer_free(data); return 0; }
+            file->data = (uint8_t *)data; file->size = (size_t)bytes;
+            try { files_.push_back(file); }
+            catch (const std::bad_alloc &) { jce_fs_buffer_free(data); jce_cxx_delete(file); return 0; }
+            return reinterpret_cast<Rml::FileHandle>(file);
+        }
         if (!pak_) return 0;
 
         const JcePakAsset *asset = jce_pak_find(pak_, path.c_str());
@@ -156,15 +182,20 @@ public:
         }
 
         f->pos = 0;
+        try { files_.push_back(f); }
+        catch (const std::bad_alloc &) { JCE_FREE(f->data); jce_cxx_delete(f); return 0; }
         return reinterpret_cast<Rml::FileHandle>(f);
     }
 
     void Close(Rml::FileHandle file) override
     {
         auto *f = reinterpret_cast<FileState *>(file);
-        if (f) {
+        for (auto it = files_.begin(); it != files_.end(); ++it) {
+            if (*it != f) continue;
             JCE_FREE(f->data);
             jce_cxx_delete(f);
+            files_.erase(it);
+            return;
         }
     }
 
@@ -212,12 +243,14 @@ public:
 
 private:
     JcePakArchive *pak_;
+    const JceUIContentSource *content_;
 
     struct FileState {
         uint8_t *data = nullptr;
         size_t   size = 0;
         size_t   pos  = 0;
     };
+    std::vector<FileState *> files_;
 };
 
 /* ================================================================== */
@@ -244,8 +277,13 @@ public:
         auto *geo = jce_cxx_new<JceRmlCompiledGeometry>();
         if (!geo) return 0;
         /* Store a COPY: the spans are only valid for the duration of the call. */
-        geo->vertices.assign(vertices.data(), vertices.data() + vertices.size());
-        geo->indices.assign(indices.data(), indices.data() + indices.size());
+        try {
+            geo->vertices.assign(vertices.data(), vertices.data() + vertices.size());
+            geo->indices.assign(indices.data(), indices.data() + indices.size());
+        } catch (const std::bad_alloc &) {
+            jce_cxx_delete(geo);
+            return 0;
+        }
         jce_trace_counter(JCE_TRACE_CATEGORY_RENDER, "ui.rml.geometry.compile", (int64_t)vertices.size());
         return reinterpret_cast<Rml::CompiledGeometryHandle>(geo);
     }
@@ -264,7 +302,9 @@ public:
         const Rml::Vertex *vertices = geo->vertices.data();
         const int         *indices  = geo->indices.data();
 
-        bool textured = (texture != 0);
+        const bool textured = (texture != 0);
+        JceTexture tex_handle = {UINT16_MAX};
+        if (textured && !decode_texture_handle(texture, tex_handle)) return;
         const bgfx_vertex_layout_t *layout = textured
             ? jce_renderer_get_layout_textured(renderer_)
             : jce_renderer_get_layout(renderer_);
@@ -317,8 +357,6 @@ public:
         bgfx_set_transient_index_buffer(&tib, 0, (uint32_t)num_indices);
 
         if (textured) {
-            JceTexture tex_handle;
-            tex_handle.idx = (uint16_t)(texture & 0xFFFF);
             bgfx_texture_handle_t bgfx_tex = { tex_handle.idx };
             JceUniformHandle uh = jce_renderer_get_tex_uniform(renderer_);
             bgfx_uniform_handle_t sampler = { uh.idx };
@@ -373,9 +411,24 @@ public:
         /* RmlUI calls this for <img src="..."> in documents.
            We load from PAK via the engine's texture loader.
            RmlUi 6.x returns the handle (0 on failure) rather than an out-param. */
-        if (!pak_) return 0;
-
-        JceTexture tex = jce_texture_load(pak_, source.c_str());
+        JceTexture tex = {UINT16_MAX};
+        if (jce_ui_content_bound(content_)) {
+            void *data = nullptr; uint64_t bytes = 0;
+            const auto result = jce_ui_content_read(content_, source.c_str(),
+                JCE_UI_CONTENT_IMAGE_BYTES, &data, &bytes);
+            if (result != JCE_FS_PAK_READ_OK) {
+                LOG_WARN(LOG_TAG, "content image refused result=%d policy=%u path=%s",
+                         (int)result, content_->policy, source.c_str());
+                return 0;
+            }
+            JceTextureCpu *cpu = jce_texture_decode_cpu_mem_bounded(data, (size_t)bytes,
+                JCE_TEX_CLAMP, JCE_UI_CONTENT_IMAGE_DIMENSION, JCE_UI_CONTENT_IMAGE_PIXELS);
+            jce_fs_buffer_free(data);
+            tex = jce_texture_upload_cpu(cpu);
+        } else {
+            if (!pak_) return 0;
+            tex = jce_texture_load(pak_, source.c_str());
+        }
         if (!jce_texture_valid(tex)) {
             LOG_WARN(LOG_TAG, "LoadTexture failed: %s", source.c_str());
             return 0;
@@ -385,8 +438,9 @@ public:
         jce_texture_get_size(tex, &w, &h);
         texture_dimensions = Rml::Vector2i((int)w, (int)h);
 
-        generated_textures_.push_back(tex);
-        return (Rml::TextureHandle)tex.idx;
+        try { generated_textures_.push_back(tex); }
+        catch (const std::bad_alloc &) { jce_texture_destroy(tex); return 0; }
+        return encode_texture_handle(tex);
     }
 
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source,
@@ -423,15 +477,16 @@ public:
         tex.idx = handle.idx;
         if (!jce_texture_valid(tex)) return 0;
 
-        generated_textures_.push_back(tex);
+        try { generated_textures_.push_back(tex); }
+        catch (const std::bad_alloc &) { jce_texture_destroy(tex); return 0; }
         jce_trace_counter(JCE_TRACE_CATEGORY_RENDER, "ui.rml.texture.generated", (int64_t)width * height);
-        return (Rml::TextureHandle)tex.idx;
+        return encode_texture_handle(tex);
     }
 
     void ReleaseTexture(Rml::TextureHandle texture) override
     {
-        JceTexture tex;
-        tex.idx = (uint16_t)(texture & 0xFFFF);
+        JceTexture tex = {UINT16_MAX};
+        if (!decode_texture_handle(texture, tex)) return;
         for (auto it = generated_textures_.begin();
              it != generated_textures_.end(); ++it) {
             if (it->idx == tex.idx) {
@@ -443,12 +498,27 @@ public:
     }
 
     void SetPak(JcePakArchive *pak) { pak_ = pak; }
+    void SetContent(const JceUIContentSource *content) { content_ = content; }
     void SetView(uint16_t view_id) { view_id_ = view_id; }
 
 private:
+    /* Rml reserves zero for no texture; bgfx index zero is a valid resource.
+     * Internal ownership keeps the real index. Only the Rml boundary is encoded. */
+    static Rml::TextureHandle encode_texture_handle(JceTexture tex)
+    {
+        return static_cast<Rml::TextureHandle>(tex.idx) + 1u;
+    }
+    static bool decode_texture_handle(Rml::TextureHandle texture, JceTexture &tex)
+    {
+        if (!texture || texture > static_cast<Rml::TextureHandle>(UINT16_MAX)) return false;
+        tex.idx = static_cast<uint16_t>(texture - 1u);
+        return true;
+    }
+
     JceRenderer *renderer_ = nullptr;
     uint16_t view_id_ = JCE_VIEW_UI;
     JcePakArchive  *pak_      = nullptr;
+    const JceUIContentSource *content_ = nullptr;
 
     bool     scissor_enabled_ = false;
     uint16_t scissor_x_ = 0, scissor_y_ = 0;
@@ -491,6 +561,7 @@ struct JceRmlBackend {
 
     JceRenderer            *renderer         = nullptr;
     JcePakArchive             *pak              = nullptr;
+    JceUIContentSource        content          = {};
 
     std::vector<Rml::ElementDocument *> documents;
     std::vector<Rml::Element *>         elements;
@@ -529,8 +600,8 @@ static float compute_dp_ratio(uint32_t h)
     return r;
 }
 
-JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
-                              JceRenderer *renderer, JcePakArchive *pak)
+static JceRmlBackend *rml_create_context(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *fs, uint32_t policy, const char *host_root)
 {
     /* The bridge owns one fixed-name global Rml context. Reject a second
      * owner before replacing borrowed global interfaces/font resources. */
@@ -548,10 +619,16 @@ JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
     b->height   = height;
     b->renderer = renderer;
     b->pak      = pak;
+    if ((fs && !jce_ui_content_init(&b->content, fs, policy)) ||
+        (host_root && !jce_ui_content_init_host_root(&b->content, host_root))) {
+        LOG_WARN(LOG_TAG, "content source refused kind=%s",
+                 host_root ? "host_root" : "filesystem");
+        jce_cxx_delete(b); return nullptr;
+    }
 
     b->sys_interface    = jce_cxx_new<JceRmlSystemInterface>();
     b->render_interface = jce_cxx_new<JceRmlRenderInterface>(renderer);
-    b->file_interface   = jce_cxx_new<JceRmlFileInterface>(pak);
+    b->file_interface   = jce_cxx_new<JceRmlFileInterface>(pak, &b->content);
     if (!b->sys_interface || !b->render_interface || !b->file_interface) {
         LOG_ERROR(LOG_TAG, "failed to allocate RmlUi interfaces");
         jce_cxx_delete(b->file_interface);
@@ -561,6 +638,7 @@ JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
         return nullptr;
     }
     b->render_interface->SetPak(pak);
+    b->render_interface->SetContent(&b->content);
 
     Rml::SetSystemInterface(b->sys_interface);
     Rml::SetRenderInterface(b->render_interface);
@@ -601,6 +679,26 @@ JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
     LOG_SUCCESS(LOG_TAG, "RmlUi backend created (%ux%u, dp=%.2f)",
                 width, height, dp);
     return b;
+}
+
+JceRmlBackend *jce_rml_create(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak)
+{
+    return rml_create_context(width, height, renderer, pak, nullptr, 0, nullptr);
+}
+JceRmlBackend *jce_rml_create_with_fs(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *fs, uint32_t policy)
+{
+    if (!fs) return nullptr;
+    return rml_create_context(width, height, renderer, pak, fs, policy, nullptr);
+}
+
+JceRmlBackend *jce_rml_create_with_host_root(uint32_t width, uint32_t height,
+    JceRenderer *renderer, JcePakArchive *pak, const char *absolute_asset_root)
+{
+    if (!absolute_asset_root) return nullptr;
+    return rml_create_context(width, height, renderer, pak, nullptr, 0,
+                              absolute_asset_root);
 }
 
 void jce_rml_destroy(JceRmlBackend *b)
@@ -646,30 +744,55 @@ void jce_rml_destroy(JceRmlBackend *b)
 /* Documents                                                           */
 /* ================================================================== */
 
-uint32_t jce_rml_doc_load(JceRmlBackend *b, const char *name,
-                          const char *markup, uint32_t len)
+static uint32_t rml_doc_load_memory(JceRmlBackend *b, const char *name,
+    const char *markup, uint32_t len, const char *source_url)
 {
     if (!b || !b->context || !markup) return UINT32_MAX;
-    (void)name;
-
-    Rml::ElementDocument *doc =
-        b->context->LoadDocumentFromMemory(std::string(markup, len));
-    if (!doc) {
-        LOG_ERROR(LOG_TAG, "LoadDocumentFromMemory failed for '%s'",
-                  name ? name : "<null>");
+    char canonical[JCE_UI_CONTENT_PATH_CAP];
+    if (source_url && (!len || len > JCE_UI_CONTENT_DOCUMENT_BYTES ||
+        !jce_ui_content_path(source_url, canonical))) return UINT32_MAX;
+    Rml::ElementDocument *doc = nullptr;
+    try {
+        doc = source_url ?
+            b->context->LoadDocumentFromMemory(std::string(markup, len), canonical) :
+            b->context->LoadDocumentFromMemory(std::string(markup, len));
+    } catch (const std::bad_alloc &) {
         return UINT32_MAX;
     }
-
-    uint32_t idx = (uint32_t)b->documents.size();
-    b->documents.push_back(doc);
+    if (!doc) {
+        LOG_ERROR(LOG_TAG, "LoadDocumentFromMemory failed for '%s'", name ? name : "<null>");
+        return UINT32_MAX;
+    }
+    const uint32_t idx = (uint32_t)b->documents.size();
+    try { b->documents.push_back(doc); }
+    catch (const std::bad_alloc &) {
+        b->context->UnloadDocument(doc);
+        return UINT32_MAX;
+    }
     LOG_INFO(LOG_TAG, "document '%s' loaded (idx=%u)", name ? name : "?", idx);
     return idx;
+}
+uint32_t jce_rml_doc_load(JceRmlBackend *b, const char *name,
+    const char *markup, uint32_t len)
+{
+    return rml_doc_load_memory(b, name, markup, len, nullptr);
+}
+uint32_t jce_rml_doc_load_with_url(JceRmlBackend *b, const char *name,
+    const char *markup, uint32_t len, const char *source_url)
+{
+    if (!source_url) return UINT32_MAX;
+    return rml_doc_load_memory(b, name, markup, len, source_url);
 }
 
 uint32_t jce_rml_doc_load_file(JceRmlBackend *b, const char *path)
 {
     if (!b || !b->context || !path) return UINT32_MAX;
 
+    char canonical[JCE_UI_CONTENT_PATH_CAP];
+    if (jce_ui_content_bound(&b->content)) {
+        if (!jce_ui_content_path(path, canonical)) return UINT32_MAX;
+        path = canonical;
+    }
     Rml::ElementDocument *doc = b->context->LoadDocument(path);
     if (!doc) {
         LOG_ERROR(LOG_TAG, "LoadDocument failed for '%s'", path);
@@ -719,7 +842,8 @@ uint32_t jce_rml_find_element(JceRmlBackend *b, uint32_t doc_idx,
 
     Rml::Element *elem = doc->GetElementById(id);
     if (!elem) {
-        LOG_WARN(LOG_TAG, "element '%s' not found in doc %u", id, doc_idx);
+        /* Optional document controls may be absent; required owners validate. */
+        LOG_DEBUG(LOG_TAG, "element '%s' not found in doc %u", id, doc_idx);
         return UINT32_MAX;
     }
 
@@ -928,6 +1052,20 @@ static bool rml_load_pak_face(JceRmlBackend *b, const char *path,
 {
     JceTraceScope trace = jce_trace_scope_begin("ui.rml.font.load");
     bool loaded = false;
+    if (jce_ui_content_bound(&b->content) && std::strcmp(source, "explicit_project") == 0) {
+        void *data = nullptr; uint64_t bytes = 0;
+        const auto result = jce_ui_content_read(&b->content, path, RML_FONT_MAX_BYTES, &data, &bytes);
+        if (result == JCE_FS_PAK_READ_OK && bytes) {
+            loaded = rml_retain_font(b, data, (size_t)bytes, family, fallback,
+                                    jce_fs_buffer_free, b->content.host_root[0]
+                                        ? "explicit_project_host" : "explicit_project_fs");
+        } else {
+            if (data) jce_fs_buffer_free(data);
+            LOG_WARN(LOG_TAG, "font phase=content_refused result=%d path=%s", (int)result, path);
+        }
+        jce_trace_scope_end(trace, loaded ? JCE_TRACE_TASK_SUCCEEDED : JCE_TRACE_TASK_FAILED);
+        return loaded;
+    }
     do {
         const JcePakAsset *asset = b->pak ? jce_pak_find(b->pak, path) : nullptr;
         if (!asset || !asset->original_size || asset->original_size > RML_FONT_MAX_BYTES
@@ -995,7 +1133,7 @@ static bool rml_preload_default_fonts(JceRmlBackend *b)
 }
 bool jce_rml_load_font(JceRmlBackend *b, const char *pak_path)
 {
-    if (!b || !pak_path || !b->pak) return false;
+    if (!b || !pak_path || (!b->pak && !jce_ui_content_bound(&b->content))) return false;
     /* Keep the explicit project-family contract: filename stem, Normal,
      * not an automatically selected global fallback. */
     std::string path(pak_path);

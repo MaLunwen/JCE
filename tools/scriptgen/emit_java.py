@@ -1465,6 +1465,17 @@ def _mock_member(m: HostMember, header_text: str) -> str:
     return f"static {m.ret} mk_{m.name}({ps})\n{{\n" + "\n".join(body) + "\n}\n"
 
 
+def _mock_releaser(m: HostMember) -> str:
+    """Owned-string release callback: trace content and retire mk_strdup data."""
+    if m.ret != "void" or len(m.params) != 2 or m.params[1].c_type != "char" or m.params[1].arity != -1:
+        raise ValueError(f"owned-string release member {m.name} must accept one char pointer")
+    value = m.params[1].name
+    return (f"static void mk_{m.name}(void *user, char *{value})\n{{\n"
+            "    (void)user;\n"
+            f'    jce_java_diff_tracef("{m.name}|%s\\n", {value} ? {value} : "(null)");\n'
+            f"    free({value});\n}}\n")
+
+
 _DIFF_HOST_H = """\
 /* jce_java_diff_host.gen.h -- GENERATED. DO NOT EDIT.
  *
@@ -1585,8 +1596,11 @@ static char *mk_strdup(const char *s)
 }
 ''']
     by = {m.name: m for m in members}
+    releasers = {e["release"] for e in man["expose"]
+                 if e["shape"] == "owned_string_release"}
     for m in members:
-        L.append(_HAND_MOCKS.get(m.name) or _mock_member(m, header_text))
+        L.append(_HAND_MOCKS.get(m.name) or
+                 (_mock_releaser(m) if m.name in releasers else _mock_member(m, header_text)))
     L.append("static JceScriptHost g_full;\nstatic JceScriptHost g_partial;\n"
              "static int g_ready;\n")
     L.append("static void build(void)\n{\n"

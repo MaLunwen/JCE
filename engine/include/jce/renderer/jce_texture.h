@@ -108,6 +108,16 @@ JCE_API JceTextureCpu *jce_texture_decode_cpu_mem(const void *encoded,
                                                   size_t size,
                                                   int sampler_mode);
 
+/* Additive memory decode with pre-allocation dimension/base-pixel admission.
+ * Raw formats must pass the existing image metadata probe; unprobeable formats
+ * refuse without changing the legacy decoder. Cooked texture metadata is checked
+ * before pixel decompression. Positive limits are required. The owned result is
+ * consumed by upload_cpu or cpu_free exactly as above. Base RGBA pixel limits do
+ * not describe total peak memory; cooked metadata and payload are separately
+ * bounded to 4 KiB and max_pixels*8 bytes (including the stored mip chain). */
+JCE_API JceTextureCpu *jce_texture_decode_cpu_mem_bounded(const void *encoded,
+    size_t size, int sampler_mode, uint32_t max_dimension, uint64_t max_pixels);
+
 /* Decode the BASE MIP of a cooked .jceasset texture (block-compressed or
  * RGBA8) to a freshly-allocated RGBA8 buffer.  For consumers that want CPU
  * RGBA8 rather than a GPU block upload — e.g. the editor previewing a scene

@@ -34,6 +34,67 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/JCESDKTarget.cmake")
 
+# The SDK and engine share the same optional linker-map layout. A target
+# index pairs artifacts with their actual CMake targets even when OUTPUT_NAME,
+# the target directory, or a multi-configuration generator changes the path.
+option(JCE_EMIT_LINK_MAP "Emit target linker maps and a binary inventory index" OFF)
+function(jce_emit_link_map tgt)
+    if(NOT JCE_EMIT_LINK_MAP AND NOT "${ARGV1}" STREQUAL "REQUIRED")
+        return()
+    endif()
+    get_target_property(_map "${tgt}" JCE_BINARY_MAP)
+    if(_map)
+        return()
+    endif()
+    set(_dir "${CMAKE_BINARY_DIR}/reports")
+    if(CMAKE_CONFIGURATION_TYPES)
+        foreach(_cfg IN LISTS CMAKE_CONFIGURATION_TYPES)
+            file(MAKE_DIRECTORY "${_dir}/${_cfg}")
+        endforeach()
+        string(APPEND _dir "/$<CONFIG>")
+    else()
+        file(MAKE_DIRECTORY "${_dir}")
+    endif()
+    set(_map "${_dir}/${tgt}.map")
+    if(MSVC)
+        target_link_options("${tgt}" PRIVATE "/MAP:${_map}")
+    elseif(APPLE)
+        target_link_options("${tgt}" PRIVATE "LINKER:-map,${_map}")
+    else()
+        target_link_options("${tgt}" PRIVATE "LINKER:-Map=${_map}")
+    endif()
+    set_property(TARGET "${tgt}" PROPERTY JCE_BINARY_MAP "${_map}")
+endfunction()
+
+function(_jce_list_size_targets dir)
+    get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type "${_target}" TYPE)
+        if(_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY|STATIC_LIBRARY)$")
+            set(_map "")
+            if(NOT _type STREQUAL "STATIC_LIBRARY")
+                jce_emit_link_map("${_target}")
+                get_target_property(_map "${_target}" JCE_BINARY_MAP)
+            endif()
+            set_property(GLOBAL APPEND_STRING PROPERTY JCE_BINARY_INDEX_ROWS
+                "${_target}\t${_type}\t$<TARGET_FILE:${_target}>\t${_map}\n")
+        endif()
+    endforeach()
+    get_property(_children DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_child IN LISTS _children)
+        _jce_list_size_targets("${_child}")
+    endforeach()
+endfunction()
+
+function(_jce_write_size_index)
+    _jce_list_size_targets("${CMAKE_SOURCE_DIR}")
+    get_property(_rows GLOBAL PROPERTY JCE_BINARY_INDEX_ROWS)
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/reports/size-targets-$<CONFIG>.tsv" CONTENT "${_rows}")
+endfunction()
+if(JCE_EMIT_LINK_MAP)
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _jce_write_size_index)
+endif()
+
 # Language activation belongs to directory scope, never a helper function.
 # Prebuilt assembly and generated PAK/bundle wrappers share this requirement.
 if(NOT MSVC AND NOT EMSCRIPTEN)
@@ -64,6 +125,8 @@ function(_jce_target_embed_binary TARGET INPUT SYMBOL OUTPUT)
 	set_source_files_properties("${OUTPUT}" PROPERTIES GENERATED TRUE)
 	if(MSVC)
 		set_source_files_properties("${OUTPUT}" PROPERTIES EXTERNAL_OBJECT TRUE)
+	else()
+		set_source_files_properties("${OUTPUT}" PROPERTIES OBJECT_DEPENDS "${INPUT}")
 	endif()
 	target_sources(${TARGET} PRIVATE "${OUTPUT}")
 endfunction()
@@ -90,8 +153,10 @@ endfunction()
 function(jce_shader_profiles OUT_VAR)
 	if(JCE_PLATFORM_WINDOWS)
 		set(_plat windows)
-	elseif(JCE_PLATFORM_MACOS OR JCE_PLATFORM_IOS)
-		set(_plat apple)
+	elseif(JCE_PLATFORM_IOS)
+		set(_plat ios)
+	elseif(JCE_PLATFORM_MACOS)
+		set(_plat macos)
 	elseif(JCE_PLATFORM_ANDROID)
 		set(_plat android)
 	elseif(JCE_PLATFORM_WEB)
@@ -102,10 +167,12 @@ function(jce_shader_profiles OUT_VAR)
 		set(_plat web)
 	elseif(ANDROID)
 		set(_plat android)
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+		set(_plat ios)
+	elseif(APPLE)
+		set(_plat macos)
 	elseif(WIN32)
 		set(_plat windows)
-	elseif(APPLE)
-		set(_plat apple)
 	elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		set(_plat linux)
 	else()
@@ -114,11 +181,26 @@ function(jce_shader_profiles OUT_VAR)
 
 	if(_plat STREQUAL "windows")
 		set(_profiles dx11 spv glsl)
-	elseif(_plat STREQUAL "apple")
-		# Apple deprecated desktop OpenGL and bgfx no longer reports
-		# BGFX_RENDERER_TYPE_OPENGL on Apple platforms, so the `glsl`
-		# profile would only bloat the .pak with unreachable binaries.
-		set(_profiles mtl spv)
+	elseif(_plat STREQUAL "macos" OR _plat STREQUAL "ios")
+		if(_plat STREQUAL "ios")
+			set(_profiles mtl spv essl)
+		else()
+			set(_profiles mtl spv glsl)
+		endif()
+		# A consumer cannot add a fallback absent from the producer's stock.
+		# SDKs predating profile metadata shipped only Metal and SPIR-V.
+		if(DEFINED JCE_SDK_SHADER_PROFILES)
+			foreach(_profile IN LISTS _profiles)
+				if(NOT _profile IN_LIST JCE_SDK_SHADER_PROFILES)
+					list(REMOVE_ITEM _profiles "${_profile}")
+				endif()
+			endforeach()
+			if(NOT _profiles)
+				message(FATAL_ERROR "No matching Apple shader profiles in this JCE SDK")
+			endif()
+		elseif(DEFINED JCE_SDK_TARGET_SYSTEM OR TARGET JCE::JCE)
+			set(_profiles mtl spv)
+		endif()
 	elseif(_plat STREQUAL "android")
 		# NOTE: no essl1 — the runtime shader loader (jce_shaders.c
 		# shader_suffix) maps BGFX_RENDERER_TYPE_OPENGLES to "essl"
@@ -129,6 +211,9 @@ function(jce_shader_profiles OUT_VAR)
 	elseif(_plat STREQUAL "web")
 		# NOTE: no essl1 — see the Android note above (never loaded).
 		set(_profiles essl)
+		if(JCE_WEBGPU_BROWSER OR JCE_SDK_WEBGPU_BROWSER)
+			list(APPEND _profiles wgsl)
+		endif()
 	elseif(_plat STREQUAL "linux")
 		set(_profiles spv glsl)
 	else()
@@ -153,7 +238,7 @@ function(jce_shader_pak_exclude_flags OUT_VAR)
 	cmake_parse_arguments(SX "" "" "PROFILES" ${ARGN})
 
 	# Every suffix jce_compile_shaders can emit (tools/compile_shaders.cmake).
-	set(_all_profiles dx11 spv glsl essl essl1 mtl)
+	set(_all_profiles dx11 spv glsl essl essl1 mtl wgsl)
 
 	# An explicitly passed but EMPTY profile list means "exclude every
 	# backend"; only an absent PROFILES keyword falls back to the matrix.
@@ -280,10 +365,28 @@ function(_jce_configure_web_target TARGET)
 		message(FATAL_ERROR "JCE Web query bridge unavailable; refresh the SDK")
 	endif()
 	target_link_options(${TARGET} PRIVATE
-		-sSINGLE_FILE=1 -sSINGLE_FILE_BINARY_ENCODE=0
+		# The linked JS/WASM is optimized already. Re-minifying the complete
+		# shell also parses the multi-megabyte base64 payload a second time.
+		-sSINGLE_FILE=1 -sSINGLE_FILE_BINARY_ENCODE=0 -sMINIFY_HTML=0
 		-Wl,--wrap=emscripten_glGetInternalformativ
 		"SHELL:--js-library \"${_jce_web_bridge}\"")
-	set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${_jce_web_bridge}")
+	set(_jce_web_lifetime "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/jce_web_single_file.js")
+	target_link_options(${TARGET} PRIVATE "SHELL:--js-library \"${_jce_web_lifetime}\"")
+	set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${_jce_web_bridge}" "${_jce_web_lifetime}")
+	option(JCE_WEB_COMPACT_MODULE "Losslessly pack the embedded WebAssembly module in standalone HTML" OFF)
+	if(JCE_WEB_COMPACT_MODULE)
+		find_program(JCE_WEB_PACK_NODE NAMES node nodejs NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+		set(_packer "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/jce_compact_web.cjs")
+		set(_codec "${EMSCRIPTEN_ROOT_PATH}/third_party/mini-lz4.js")
+		if(NOT EXISTS "${_codec}")
+			message(FATAL_ERROR "Compact Web delivery requires MiniLZ4 from the Emscripten toolchain")
+		endif()
+		add_custom_command(TARGET ${TARGET} POST_BUILD
+			COMMAND "${JCE_WEB_PACK_NODE}" "${_packer}" "$<TARGET_FILE:${TARGET}>"
+				"$<TARGET_FILE:${TARGET}>" "${EMSCRIPTEN_ROOT_PATH}"
+			VERBATIM)
+		set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${_packer}" "${_codec}")
+	endif()
 endfunction()
 
 # CheckIPOSupported rebuilds its scratch project on every call. Cache only an
@@ -521,6 +624,54 @@ function(_jce_check_ipo_cached OUT_RESULT OUT_ERROR)
     set(${OUT_ERROR} "${_error}" PARENT_SCOPE)
 endfunction()
 
+# Cache only LLVM's content-addressed ThinLTO objects. The final wasm-opt
+# passes, the application archive and HTML packing still run for a changed link.
+function(_jce_web_thinlto_cache TARGET)
+    if(NOT EMSCRIPTEN OR (DEFINED JCE_WEB_THINLTO_CACHE AND NOT JCE_WEB_THINLTO_CACHE))
+        return()
+    endif()
+    if(NOT "-flto=thin" IN_LIST CMAKE_C_COMPILE_OPTIONS_IPO AND
+       NOT "-flto=thin" IN_LIST CMAKE_CXX_COMPILE_OPTIONS_IPO)
+        return()
+    endif()
+    get_target_property(_opts ${TARGET} LINK_OPTIONS)
+    if("${_opts};${CMAKE_EXE_LINKER_FLAGS};${CMAKE_EXE_LINKER_FLAGS_RELEASE};${CMAKE_EXE_LINKER_FLAGS_MINSIZEREL}"
+       MATCHES "thinlto-cache-" OR CMAKE_BINARY_DIR MATCHES "[,;]")
+        return()
+    endif()
+
+    # Toolchains vary. Check the real emcc link rather than the host CMAKE_LINKER.
+    set(_lang C)
+    if(NOT CMAKE_C_COMPILER_LOADED)
+        set(_lang CXX)
+    endif()
+    set(_dir "-Wl,--thinlto-cache-dir=${CMAKE_BINARY_DIR}/CMakeFiles/jce-thinlto")
+    set(_limits "-Wl,--thinlto-cache-policy=cache_size_bytes=256m:prune_after=168h:prune_interval=0s")
+    # A static-library try_compile never invokes wasm-ld. Keep the probe
+    # executable-only and scope successful checks to this toolchain.
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    set(_driver "${CMAKE_${_lang}_COMPILER}")
+    set(_identity "${_driver};${CMAKE_${_lang}_COMPILER_VERSION};${EMSCRIPTEN_VERSION};${_dir};${_limits}")
+    foreach(_tool IN ITEMS "${_driver}" "${EMSCRIPTEN_ROOT_PATH}/emcc.py"
+            "${EMSCRIPTEN_ROOT_PATH}/../bin/wasm-ld" "${EMSCRIPTEN_ROOT_PATH}/../bin/wasm-ld.exe")
+        if(EXISTS "${_tool}")
+            file(TIMESTAMP "${_tool}" _stamp "%s.%f" UTC)
+            string(APPEND _identity ";${_tool}=${_stamp}")
+        endif()
+    endforeach()
+    string(SHA256 _key "${_identity}")
+    set(_test "_JCE_WEB_THINLTO_${_key}")
+    include(CheckLinkerFlag)
+    check_linker_flag(${_lang} "${_dir};${_limits}" ${_test})
+    if(${_test})
+        target_link_options(${TARGET} PRIVATE
+            "$<$<CONFIG:Release,MinSizeRel>:${_dir}>"
+            "$<$<CONFIG:Release,MinSizeRel>:${_limits}>")
+    else()
+        unset(${_test} CACHE)
+    endif()
+endfunction()
+
 function(jce_configure_application_target TARGET)
 	if(NOT TARGET ${TARGET})
 		message(FATAL_ERROR
@@ -551,6 +702,7 @@ function(jce_configure_application_target TARGET)
 		set_target_properties(${TARGET} PROPERTIES
 			INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
 			INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
+		_jce_web_thinlto_cache(${TARGET})
 	else()
 		message(WARNING
 			"JCE dist: IPO/LTO unavailable for ${TARGET}: ${_jce_ipo_error}")
@@ -627,10 +779,23 @@ endfunction()
 # narrow boot contract and, when authored, the runtime input map into #
 # reserved virtual paths under one generated resource root.           #
 # ------------------------------------------------------------------ #
+# A file list is also an input: deleting one path, or adding an old file,
+# may otherwise leave a newer cook/PAK output looking current.
+function(_jce_asset_membership FILE)
+    set(_members ${ARGN})
+    list(REMOVE_DUPLICATES _members)
+    list(SORT _members)
+    string(SHA256 _digest "${_members}")
+    file(CONFIGURE OUTPUT "${FILE}" CONTENT "@_digest@\n" @ONLY)
+endfunction()
+
 function(_jce_prepare_runtime_boot_manifest TARGET PROJECT_FILE OUT_DIR OUT_FILE)
 
 	set(${OUT_DIR} "" PARENT_SCOPE)
 	set(${OUT_FILE} "" PARENT_SCOPE)
+	get_filename_component(_project_dir "${PROJECT_FILE}" DIRECTORY)
+	file(GLOB _boot_sources CONFIGURE_DEPENDS "${PROJECT_FILE}"
+		"${_project_dir}/.jce/project-settings.json" "${_project_dir}/.jce/input_actions.json")
 	if(NOT EXISTS "${PROJECT_FILE}")
 		return()
 	endif()
@@ -658,17 +823,31 @@ function(_jce_prepare_runtime_boot_manifest TARGET PROJECT_FILE OUT_DIR OUT_FILE
 	string(REPLACE "\r" "\\r" _scene_json "${_scene_json}")
 	string(REPLACE "\n" "\\n" _scene_json "${_scene_json}")
 
+	set(_identity_json "")
+	string(JSON _project_id_type ERROR_VARIABLE _identity_error
+		TYPE "${_project_json}" project_id)
+	if(NOT _identity_error)
+		string(JSON _project_id GET "${_project_json}" project_id)
+		string(LENGTH "${_project_id}" _project_id_length)
+		if(NOT _project_id_type STREQUAL "STRING" OR NOT _project_id_length EQUAL 32
+			OR NOT _project_id MATCHES "^[0-9a-f]+$" OR _project_id MATCHES "^0+$")
+			message(FATAL_ERROR "Invalid project_id in ${PROJECT_FILE}")
+		endif()
+		set(_identity_json ",\n  \"project_id\": \"${_project_id}\"")
+	elseif(NOT _identity_error MATCHES "member.*not found")
+		message(FATAL_ERROR "Cannot read project_id in ${PROJECT_FILE}: ${_identity_error}")
+	endif()
+
 	set(_boot_dir "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_runtime_boot")
 	set(_boot_file "${_boot_dir}/jce/runtime_boot.json")
 	file(MAKE_DIRECTORY "${_boot_dir}/jce")
-	file(WRITE "${_boot_file}"
-		"{\n"
-		"  \"contract\": \"jce.runtime_boot\",\n"
-		"  \"schema\": 1,\n"
-		"  \"startup_scene\": \"${_scene_json}\"\n"
-		"}\n")
-
-	get_filename_component(_project_dir "${PROJECT_FILE}" DIRECTORY)
+	# Preserve timestamps on a no-op configure. Pack rules depend on this manifest.
+	file(CONFIGURE OUTPUT "${_boot_file}" CONTENT [=[{
+  "contract": "jce.runtime_boot",
+  "schema": 1,
+  "startup_scene": "@_scene_json@"@_identity_json@
+}
+]=] @ONLY)
 	# Runtime settings must survive relocation alongside the startup contract.
 	set(_project_settings "${_project_dir}/.jce/project-settings.json")
 	set(_project_settings_out "${_boot_dir}/settings/project-settings.json")
@@ -679,28 +858,42 @@ function(_jce_prepare_runtime_boot_manifest TARGET PROJECT_FILE OUT_DIR OUT_FILE
 		file(REMOVE "${_project_settings_out}")
 	endif()
 	set(_input_actions "${_project_dir}/.jce/input_actions.json")
+	set(_input_actions_out "${_boot_dir}/settings/input_actions.json")
 	if(EXISTS "${_input_actions}")
-		set(_input_actions_out
-			"${_boot_dir}/settings/input_actions.json")
 		file(MAKE_DIRECTORY "${_boot_dir}/settings")
 		configure_file("${_input_actions}" "${_input_actions_out}" COPYONLY)
+	else()
+		file(REMOVE "${_input_actions_out}")
 	endif()
 
 	set(${OUT_DIR} "${_boot_dir}" PARENT_SCOPE)
 	set(${OUT_FILE} "${_boot_file}" PARENT_SCOPE)
 endfunction()
 
-# Web boot reads the archive through MEMFS, for raw and authenticated PAKs.
+# Web projects can link the boot archive directly or expose it as a MEMFS file.
 function(_jce_embed_web_archive TARGET PAK SYMBOL)
 	_jce_configure_web_target(${TARGET})
 	file(TO_CMAKE_PATH "${PAK}" _web_pak)
+	if(JCE_WEB_LINK_PAK AND SYMBOL STREQUAL "assets_pak_data")
+		# Emscripten supports module-level assembly in a C translation unit.
+		# Keep the archive out of MEMFS so boot can borrow its linear-memory bytes.
+		string(REPLACE "\"" "\\\"" JCE_WEB_ARCHIVE_PATH "${_web_pak}")
+		set(_source "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_linked_pak.c")
+		configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/jce_web_linked_pak.c.in"
+			"${_source}" @ONLY)
+		# Emit a relocatable Wasm object: LLVM bitcode cannot describe the
+		# data symbols defined by module assembly to the ThinLTO linker.
+		set_source_files_properties("${_source}" PROPERTIES OBJECT_DEPENDS "${PAK}" COMPILE_OPTIONS "-fno-lto")
+		target_sources(${TARGET} PRIVATE "${_source}")
+		return()
+	endif()
 	target_link_options(${TARGET} PRIVATE
 		"SHELL:--embed-file \"${_web_pak}@/game_assets.pak\"")
 	set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${PAK}")
 	set(_stub "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_wasm_pak_stub.c")
-	file(WRITE "${_stub}"
-		"const unsigned char ${SYMBOL}[1] = {0};\n"
-		"const unsigned long ${SYMBOL}_size = 0;\n")
+	file(CONFIGURE OUTPUT "${_stub}" CONTENT [=[const unsigned char @SYMBOL@[1] = {0};
+const unsigned long @SYMBOL@_size = 0;
+]=] @ONLY)
 	target_sources(${TARGET} PRIVATE "${_stub}")
 endfunction()
 
@@ -718,7 +911,7 @@ function(jce_target_embed_pak TARGET)
 
 	set(_opts NO_ENGINE_RESOURCES STRIP_DEBUG_PATHS)
 	set(_one  PAK_FILE SYMBOL_PREFIX)
-	set(_multi RESOURCE_DIRS EXCLUDE_SEGMENTS EXTRA_DEPENDS)
+	set(_multi RESOURCE_DIRS EXCLUDE_SEGMENTS EXTRA_DEPENDS AUTHORITATIVE_SHADER_DIRS SUPERSEDED_SHADER_DIRS)
 	cmake_parse_arguments(EP "${_opts}" "${_one}" "${_multi}" ${ARGN})
 
 	if(NOT EP_SYMBOL_PREFIX)
@@ -844,6 +1037,15 @@ function(jce_target_embed_pak TARGET)
 		endif()
 	endif()
 
+	# The SDK's third-party notices accompany linked code, including when
+	# the application elects to omit the engine's stock resource trees.
+	if(JCE_THIRD_PARTY_LICENSES_FILE)
+		set(_notice_dir "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_notices")
+		configure_file("${JCE_THIRD_PARTY_LICENSES_FILE}"
+			"${_notice_dir}/licenses/THIRD_PARTY_LICENSES.md" COPYONLY)
+		list(APPEND EP_RESOURCE_DIRS "${_notice_dir}")
+	endif()
+
 	if(NOT EP_PAK_FILE)
 		set(EP_PAK_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_assets.pak")
 	endif()
@@ -857,6 +1059,56 @@ function(jce_target_embed_pak TARGET)
 		endif()
 		list(APPEND _res_flags --resource-dir "${_d}")
 		list(APPEND _res_dirs_abs "${_d}")
+	endforeach()
+
+	# JCE_AUTHORED_GENERATED_SHADER_OVERLAY_V1: a user project may declare
+	# generated shader roots as the authoritative version of its own stale
+	# precompiled .bin entries. This is opt-in; ordinary duplicate addresses
+	# remain fatal inside jce_pak. Never admit an external/source directory.
+	set(_authoritative_shader_flags)
+	foreach(_g IN LISTS EP_AUTHORITATIVE_SHADER_DIRS)
+		if(NOT IS_ABSOLUTE "${_g}")
+			set(_g "${CMAKE_CURRENT_SOURCE_DIR}/${_g}")
+		endif()
+		get_filename_component(_g "${_g}" ABSOLUTE)
+		get_filename_component(_build_root "${CMAKE_CURRENT_BINARY_DIR}" ABSOLUTE)
+		file(RELATIVE_PATH _relative_generated "${_build_root}" "${_g}")
+		if(_relative_generated STREQUAL ".." OR
+		   _relative_generated MATCHES "^\\.\\./" OR IS_ABSOLUTE "${_relative_generated}")
+			message(FATAL_ERROR "Authoritative Shader directory must be under this project's CMake build tree: ${_g}")
+		endif()
+		list(FIND _res_dirs_abs "${_g}" _g_idx)
+		if(_g_idx LESS 0)
+			message(FATAL_ERROR "Authoritative Shader directory must be listed in RESOURCE_DIRS: ${_g}")
+		endif()
+		if(NOT EP_EXTRA_DEPENDS)
+			message(FATAL_ERROR "Authoritative Shader directory requires generated files in EXTRA_DEPENDS")
+		endif()
+		list(APPEND _authoritative_shader_flags --authoritative-shader-dir "${_g}")
+	endforeach()
+	if(EP_AUTHORITATIVE_SHADER_DIRS AND NOT EP_SUPERSEDED_SHADER_DIRS)
+		message(FATAL_ERROR "Generated Shader authority requires SUPERSEDED_SHADER_DIRS")
+	endif()
+	foreach(_src IN LISTS EP_SUPERSEDED_SHADER_DIRS)
+		if(NOT IS_ABSOLUTE "${_src}")
+			set(_src "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
+		endif()
+		get_filename_component(_src "${_src}" ABSOLUTE)
+		list(FIND _res_dirs_abs "${_src}" _src_idx)
+		if(_src_idx LESS 0)
+			message(FATAL_ERROR "Superseded Shader directory must be in RESOURCE_DIRS: ${_src}")
+		endif()
+		list(APPEND _authoritative_shader_flags --superseded-shader-dir "${_src}")
+	endforeach()
+	# Generated roots must be visited after the project-authored stale copies.
+	foreach(_g IN LISTS EP_AUTHORITATIVE_SHADER_DIRS)
+		list(FIND _res_dirs_abs "${_g}" _g_idx)
+		foreach(_src IN LISTS EP_SUPERSEDED_SHADER_DIRS)
+			list(FIND _res_dirs_abs "${_src}" _src_idx)
+			if(NOT _src_idx LESS _g_idx)
+				message(FATAL_ERROR "Generated Shader resource roots must follow superseded roots")
+			endif()
+		endforeach()
 	endforeach()
 
 	set(_excl_flags)
@@ -894,9 +1146,17 @@ function(jce_target_embed_pak TARGET)
 	# lets callers add ordering files (jce_add_pak passes its cook stamp).
 	set(_pak_deps)
 	foreach(_d IN LISTS _res_dirs_abs)
+		# Its producer's cook stamp already covers this generated root. Globbing
+		# it would trigger a second configure and repack after each first cook.
+		if(_d STREQUAL _jce_owned_cooked_root)
+			continue()
+		endif()
 		file(GLOB_RECURSE _dir_files CONFIGURE_DEPENDS "${_d}/*")
 		list(APPEND _pak_deps ${_dir_files})
 	endforeach()
+	set(_pak_members "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${TARGET}_pak_inputs.sha256")
+	_jce_asset_membership("${_pak_members}" ${_pak_deps})
+	list(APPEND _pak_deps "${_pak_members}")
 	if(EP_EXTRA_DEPENDS)
 		list(APPEND _pak_deps ${EP_EXTRA_DEPENDS})
 	endif()
@@ -923,8 +1183,9 @@ function(jce_target_embed_pak TARGET)
 	if(EMSCRIPTEN)
 		add_custom_command(
 			OUTPUT  "${EP_PAK_FILE}" "${_bom_file}"
-			COMMAND "${JCE_PAK_EXECUTABLE}"
+			COMMAND "${CMAKE_COMMAND}" -E env JCE_PAK_INCREMENTAL=1 "${JCE_PAK_EXECUTABLE}"
 				${_res_flags}
+				${_authoritative_shader_flags}
 				${_excl_flags}
 				${_shader_exclude_flags}
 				${_debug_path_flags}
@@ -946,8 +1207,9 @@ function(jce_target_embed_pak TARGET)
 
 	add_custom_command(
 		OUTPUT  "${EP_PAK_FILE}" "${_header_file}" "${_manifest_file}" "${_bom_file}"
-		COMMAND "${JCE_PAK_EXECUTABLE}"
+		COMMAND "${CMAKE_COMMAND}" -E env JCE_PAK_INCREMENTAL=1 "${JCE_PAK_EXECUTABLE}"
 			${_res_flags}
+			${_authoritative_shader_flags}
 			${_excl_flags}
 			${_shader_exclude_flags}
 			${_debug_path_flags}
@@ -1190,7 +1452,16 @@ function(jce_add_pak TARGET)
 		list(APPEND _src_dirs "${_d}")
 	endforeach()
 
-	set(_cooked_dir "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_cooked")
+	# A removed root has no subsequent --batch to sweep its catalog. Keep
+	# the merged tree and its catalogs scoped to the ordered root list.
+	# The authored pipeline is staged outside the per-root catalogs and
+	# likewise changes ownership when its optional source appears/disappears.
+	set(_rp_asset "${CMAKE_CURRENT_SOURCE_DIR}/Settings/RenderPipeline.rp.json")
+	file(GLOB _rp_source CONFIGURE_DEPENDS "${_rp_asset}")
+	string(SHA256 _root_hash "${_src_dirs}|${_rp_source}")
+	string(SUBSTRING "${_root_hash}" 0 16 _root_hash)
+	set(_cook_owner "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${TARGET}_cook_${_root_hash}")
+	set(_cooked_dir "${_cook_owner}/${TARGET}_cooked")
 	set(_cook_stamp "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_cook.stamp")
 
 	# Track raw inputs so the cook re-runs when assets change.
@@ -1223,7 +1494,7 @@ function(jce_add_pak TARGET)
 	set(_cook_idx 0)
 	foreach(_d IN LISTS _src_dirs)
 		set(_cook_catalog
-			"${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_cook_catalog_${_cook_idx}.bin")
+			"${_cook_owner}/catalog_${_cook_idx}.bin")
 		list(APPEND _cook_cmds
 			COMMAND "${JCE_COOK_EXECUTABLE}"
 				--batch "${_d}" "${_cooked_dir}"
@@ -1254,8 +1525,7 @@ function(jce_add_pak TARGET)
 	# tree (PAK key settings/render_pipeline.rp.json) so shipped single-exe
 	# games get their authored quality settings — the runtime re-resolves it
 	# after bundle mount (jce_render_pipeline_apply_boot_mounted).
-	set(_rp_asset "${CMAKE_CURRENT_SOURCE_DIR}/Settings/RenderPipeline.rp.json")
-	if(EXISTS "${_rp_asset}")
+	if(_rp_source)
 		list(APPEND _cook_cmds
 			COMMAND "${CMAKE_COMMAND}" -E make_directory
 				"${_cooked_dir}/settings"
@@ -1264,6 +1534,9 @@ function(jce_add_pak TARGET)
 		list(APPEND _cook_inputs "${_rp_asset}")
 	endif()
 
+	set(_cook_members "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${TARGET}_cook_inputs.sha256")
+	_jce_asset_membership("${_cook_members}" "${_cook_owner}" ${_cook_inputs})
+	list(APPEND _cook_inputs "${_cook_members}")
 	add_custom_command(
 		OUTPUT  "${_cook_stamp}"
 		${_cook_cmds}
@@ -1293,6 +1566,7 @@ function(jce_add_pak TARGET)
 	if(AP_STRIP_DEBUG_PATHS)
 		list(APPEND _embed_args STRIP_DEBUG_PATHS)
 	endif()
+	set(_jce_owned_cooked_root "${_cooked_dir}")
 	jce_target_embed_pak(${TARGET} ${_embed_args})
 
 	# The pak command reads _cooked_dir (a directory input, not a tracked

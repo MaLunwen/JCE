@@ -50,6 +50,12 @@ extern "C" {
  *  TAB DATA
  * ══════════════════════════════════════════════════════════════════════ */
 
+/* Tab extensions are lowercased once when a file is opened. */
+inline bool fv_is_heif_ext(const char *ext)
+{
+    return strcmp(ext, ".heic") == 0 || strcmp(ext, ".heif") == 0;
+}
+
 struct FvTab {
     char  path[512];
     char  display_name[64];
@@ -64,6 +70,7 @@ struct FvTab {
     JceTexture gpu_tex;
     int   img_w;
     int   img_h;
+    int   image_quarter_turns;  /* Clockwise, relative to decoded orientation. */
     float zoom;
     float pan_x;            /* middle-click drag offset */
     float pan_y;
@@ -120,11 +127,13 @@ struct FvZoomable {
     bool       allow_double_click_toggle;
     /* Background color (BG behind the image inside the canvas). */
     uint32_t   matte_color;
+    int        quarter_turns;  /* Clockwise, 0..3; zero for video. */
 };
 
 void fv_render_zoomable(const FvZoomable *params);
 void fv_zoomable_fit(const FvZoomable *params, ImVec2 avail);
 void fv_zoomable_one_to_one(const FvZoomable *params);
+void fv_zoomable_rotate(FvZoomable *params, int step, ImVec2 avail);
 
 
 void fv_render_code(FvTab *tab);

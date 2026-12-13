@@ -349,6 +349,23 @@ public final class JceDifferential {
         case 228: c228(label); return;
         case 229: c229(label); return;
         case 230: c230(label); return;
+        case 231: c231(label); return;
+        case 232: c232(label); return;
+        case 233: c233(label); return;
+        case 234: c234(label); return;
+        case 235: c235(label); return;
+        case 236: c236(label); return;
+        case 237: c237(label); return;
+        case 238: c238(label); return;
+        case 239: c239(label); return;
+        case 240: c240(label); return;
+        case 241: c241(label); return;
+        case 242: c242(label); return;
+        case 243: c243(label); return;
+        case 244: c244(label); return;
+        case 245: c245(label); return;
+        case 246: c246(label); return;
+        case 247: c247(label); return;
         default:
             throw new IllegalStateException("no case " + index);
         }
@@ -2297,151 +2314,141 @@ public final class JceDifferential {
         }
     }
 
-    /* get_position [no host] */
+    /* save_available */
     private static void c122(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 122 " + label);
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getPosition(78L);
-            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            boolean v = s.saveAvailable();
+            String r = "1|" + b(v);
             emit(122, label, r);
         }
     }
 
-    /* set_position [no host] */
+    /* save_read */
     private static void c123(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 123 " + label);
                 line("R VMFAIL");
                 return;
             }
-            s.setPosition(80L, 106.375f, 1674.125f, 2181.125f);
-            String r = "0|";
+            String v = s.saveRead("save_read_key");
+            String r = v == null ? "1|nil" : "1|" + s(v);
             emit(123, label, r);
         }
     }
 
-    /* get_rotation [no host] */
+    /* save_write */
     private static void c124(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 124 " + label);
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getRotation(89L);
-            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            String v = s.saveWrite("save_write_key", "save_write_text", false);
+            String r = v == null ? "1|nil" : "1|" + s(v);
             emit(124, label, r);
         }
     }
 
-    /* set_rotation [no host] */
+    /* save_write [strict create_new] */
     private static void c125(String label) {
-        JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
-                JceDiffHost.hostSize())) {
-            if (s == null) {
-                line("CASE 125 " + label);
-                line("R VMFAIL");
-                return;
-            }
-            s.setRotation(91L, 761.75f, 2123.25f, 578.125f);
-            String r = "0|";
-            emit(125, label, r);
-        }
+        line("CASE 125 " + label);
+        line("R SKIPPED strict-create_new-is-a-compile-error-in-java");
     }
 
-    /* get_scale [no host] */
+    /* save_poll */
     private static void c126(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 126 " + label);
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getScale(29L);
-            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            String v = s.savePoll("save_poll_request");
+            String r = v == null ? "1|nil" : "1|" + s(v);
             emit(126, label, r);
         }
     }
 
-    /* get_world_position [no host] */
+    /* save_cancel */
     private static void c127(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 127 " + label);
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getWorldPosition(48L);
-            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            boolean v = s.saveCancel("save_cancel_request");
+            String r = "1|" + b(v);
             emit(127, label, r);
         }
     }
 
-    /* set_scale [no host] */
+    /* save_release */
     private static void c128(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 128 " + label);
                 line("R VMFAIL");
                 return;
             }
-            s.setScale(12L, 598.0f, 706.5f, 313.625f);
-            String r = "0|";
+            boolean v = s.saveRelease("save_release_request");
+            String r = "1|" + b(v);
             emit(128, label, r);
         }
     }
 
-    /* set_parent [no host] */
+    /* set_local_trs */
     private static void c129(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 129 " + label);
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.setParent(45L, 48L, true);
+            boolean v = s.setLocalTrs(13L, 1204.125f, 863.25f, 352.5f, 510.5f, 2375.0f, 1041.125f, 1736.5f, 1125.25f, 1235.5f);
             String r = "1|" + b(v);
             emit(129, label, r);
         }
     }
 
-    /* get_parent [no host] */
+    /* set_local_affine */
     private static void c130(String label) {
         JceDiffHost.reset();
-        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+        try (JceScript s = JceScript.open(JceDiffHost.fullHostPointer(),
                 JceDiffHost.hostSize())) {
             if (s == null) {
                 line("CASE 130 " + label);
                 line("R VMFAIL");
                 return;
             }
-            long v = s.getParent(6L);
-            String r = "1|" + i((long) v);
+            boolean v = s.setLocalAffine(52L, 1005.375f, 2055.125f, 2249.125f, 721.75f, 669.75f, 2473.0f, 1307.375f, 158.25f, 2243.25f, 510.125f, 368.5f, 1136.875f);
+            String r = "1|" + b(v);
             emit(130, label, r);
         }
     }
 
-    /* is_key_down [no host] */
+    /* get_position [no host] */
     private static void c131(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2451,13 +2458,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isKeyDown(48);
-            String r = "1|" + b(v);
+            float[] v = s.getPosition(78L);
+            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(131, label, r);
         }
     }
 
-    /* find_with_tag [no host] */
+    /* set_position [no host] */
     private static void c132(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2467,13 +2474,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long v = s.findWithTag("find_with_tag_tag");
-            String r = "1|" + i((long) v);
+            s.setPosition(80L, 106.375f, 1674.125f, 2181.125f);
+            String r = "0|";
             emit(132, label, r);
         }
     }
 
-    /* destroy [no host] */
+    /* get_rotation [no host] */
     private static void c133(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2483,13 +2490,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.destroy(77L);
-            String r = "0|";
+            float[] v = s.getRotation(89L);
+            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(133, label, r);
         }
     }
 
-    /* spawn [no host] */
+    /* set_rotation [no host] */
     private static void c134(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2499,13 +2506,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long v = s.spawn("spawn_prefab_path", 1196.375f, 1714.625f, 601.25f);
-            String r = "1|" + i((long) v);
+            s.setRotation(91L, 761.75f, 2123.25f, 578.125f);
+            String r = "0|";
             emit(134, label, r);
         }
     }
 
-    /* move_axis [no host] */
+    /* get_scale [no host] */
     private static void c135(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2515,13 +2522,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.moveAxis();
-            String r = "2|" + f((double) v[0]) + "|" + f((double) v[1]);
+            float[] v = s.getScale(29L);
+            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(135, label, r);
         }
     }
 
-    /* jump_pressed [no host] */
+    /* get_world_position [no host] */
     private static void c136(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2531,13 +2538,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.jumpPressed();
-            String r = "1|" + b(v);
+            float[] v = s.getWorldPosition(48L);
+            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(136, label, r);
         }
     }
 
-    /* sprint [no host] */
+    /* set_scale [no host] */
     private static void c137(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2547,13 +2554,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.sprint();
-            String r = "1|" + b(v);
+            s.setScale(12L, 598.0f, 706.5f, 313.625f);
+            String r = "0|";
             emit(137, label, r);
         }
     }
 
-    /* attack_pressed [no host] */
+    /* set_parent [no host] */
     private static void c138(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2563,13 +2570,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.attackPressed();
+            boolean v = s.setParent(45L, 48L, true);
             String r = "1|" + b(v);
             emit(138, label, r);
         }
     }
 
-    /* set_time_scale [no host] */
+    /* get_parent [no host] */
     private static void c139(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2579,13 +2586,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.setTimeScale(254.5f);
-            String r = "0|";
+            long v = s.getParent(6L);
+            String r = "1|" + i((long) v);
             emit(139, label, r);
         }
     }
 
-    /* pause [no host] */
+    /* is_key_down [no host] */
     private static void c140(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2595,13 +2602,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.pause(true);
-            String r = "0|";
+            boolean v = s.isKeyDown(48);
+            String r = "1|" + b(v);
             emit(140, label, r);
         }
     }
 
-    /* shake_camera [no host] */
+    /* find_with_tag [no host] */
     private static void c141(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2611,13 +2618,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.shakeCamera(1814.625f);
-            String r = "0|";
+            long v = s.findWithTag("find_with_tag_tag");
+            String r = "1|" + i((long) v);
             emit(141, label, r);
         }
     }
 
-    /* music_set_intensity [no host] */
+    /* destroy [no host] */
     private static void c142(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2627,13 +2634,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.musicSetIntensity(2273.5f);
+            s.destroy(77L);
             String r = "0|";
             emit(142, label, r);
         }
     }
 
-    /* music_get_intensity [no host] */
+    /* spawn [no host] */
     private static void c143(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2643,13 +2650,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.musicGetIntensity();
-            String r = "1|" + f((double) v);
+            long v = s.spawn("spawn_prefab_path", 1196.375f, 1714.625f, 601.25f);
+            String r = "1|" + i((long) v);
             emit(143, label, r);
         }
     }
 
-    /* music_request_transition [no host] */
+    /* move_axis [no host] */
     private static void c144(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2659,13 +2666,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.musicRequestTransition(13);
-            String r = "1|" + f((double) v);
+            float[] v = s.moveAxis();
+            String r = "2|" + f((double) v[0]) + "|" + f((double) v[1]);
             emit(144, label, r);
         }
     }
 
-    /* gas_activate [no host] */
+    /* jump_pressed [no host] */
     private static void c145(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2675,13 +2682,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.gasActivate(64L, 81);
+            boolean v = s.jumpPressed();
             String r = "1|" + b(v);
             emit(145, label, r);
         }
     }
 
-    /* gas_get [no host] */
+    /* sprint [no host] */
     private static void c146(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2691,13 +2698,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Float v = s.gasGet(24L, "gas_get_attr_name");
-            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
+            boolean v = s.sprint();
+            String r = "1|" + b(v);
             emit(146, label, r);
         }
     }
 
-    /* gas_apply [no host] */
+    /* attack_pressed [no host] */
     private static void c147(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2707,13 +2714,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.gasApply(2L, "gas_apply_attr_name", 52, 2178.75f, 833.75f);
+            boolean v = s.attackPressed();
             String r = "1|" + b(v);
             emit(147, label, r);
         }
     }
 
-    /* raycast [no host] */
+    /* set_time_scale [no host] */
     private static void c148(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2723,13 +2730,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            JceScript.RaycastResult v = s.raycast(new float[] {2443.375f, 2492.875f, 311.5f}, new float[] {1408.625f, 2363.5f, 295.375f}, 1438.5f);
-            String r = v == null ? "1|" + i(0) : "8|" + i((long) v.entity) + "|" + f((double) v.point[0]) + "|" + f((double) v.point[1]) + "|" + f((double) v.point[2]) + "|" + f((double) v.normal[0]) + "|" + f((double) v.normal[1]) + "|" + f((double) v.normal[2]) + "|" + f((double) v.distance);
+            s.setTimeScale(254.5f);
+            String r = "0|";
             emit(148, label, r);
         }
     }
 
-    /* raycast_filtered [no host] */
+    /* pause [no host] */
     private static void c149(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2739,13 +2746,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            JceScript.RaycastFilteredResult v = s.raycastFiltered(new float[] {2080.5f, 1822.5f, 1165.25f}, new float[] {2419.875f, 1239.875f, 2342.375f}, 245.25f, 71, false);
-            String r = v == null ? "1|" + i(0) : "8|" + i((long) v.entity) + "|" + f((double) v.point[0]) + "|" + f((double) v.point[1]) + "|" + f((double) v.point[2]) + "|" + f((double) v.normal[0]) + "|" + f((double) v.normal[1]) + "|" + f((double) v.normal[2]) + "|" + f((double) v.distance);
+            s.pause(true);
+            String r = "0|";
             emit(149, label, r);
         }
     }
 
-    /* raycast_all [no host] */
+    /* shake_camera [no host] */
     private static void c150(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2755,13 +2762,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long[] v = s.raycastAll(new float[] {724.875f, 90.5f, 1886.25f}, new float[] {2205.0f, 1525.625f, 1440.625f}, 2482.0f, 31, false);
-            String r = "1|" + t(v);
+            s.shakeCamera(1814.625f);
+            String r = "0|";
             emit(150, label, r);
         }
     }
 
-    /* apply_impulse [no host] */
+    /* music_set_intensity [no host] */
     private static void c151(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2771,13 +2778,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.applyImpulse(88L, 583.25f, 1706.75f, 1721.25f);
+            s.musicSetIntensity(2273.5f);
             String r = "0|";
             emit(151, label, r);
         }
     }
 
-    /* set_velocity [no host] */
+    /* music_get_intensity [no host] */
     private static void c152(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2787,13 +2794,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.setVelocity(46L, 2132.75f, 881.375f, 1655.125f);
-            String r = "0|";
+            float v = s.musicGetIntensity();
+            String r = "1|" + f((double) v);
             emit(152, label, r);
         }
     }
 
-    /* anim_set_float [no host] */
+    /* music_request_transition [no host] */
     private static void c153(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2803,13 +2810,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.animSetFloat(79L, "anim_set_float_name", 2114.75f);
-            String r = "0|";
+            float v = s.musicRequestTransition(13);
+            String r = "1|" + f((double) v);
             emit(153, label, r);
         }
     }
 
-    /* anim_set_int [no host] */
+    /* gas_activate [no host] */
     private static void c154(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2819,13 +2826,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.animSetInt(49L, "anim_set_int_name", 78);
-            String r = "0|";
+            boolean v = s.gasActivate(64L, 81);
+            String r = "1|" + b(v);
             emit(154, label, r);
         }
     }
 
-    /* anim_set_bool [no host] */
+    /* gas_get [no host] */
     private static void c155(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2835,13 +2842,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.animSetBool(47L, "anim_set_bool_name", false);
-            String r = "0|";
+            Float v = s.gasGet(24L, "gas_get_attr_name");
+            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
             emit(155, label, r);
         }
     }
 
-    /* anim_set_trigger [no host] */
+    /* gas_apply [no host] */
     private static void c156(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2851,13 +2858,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.animSetTrigger(23L, "anim_set_trigger_name");
-            String r = "0|";
+            boolean v = s.gasApply(2L, "gas_apply_attr_name", 52, 2178.75f, 833.75f);
+            String r = "1|" + b(v);
             emit(156, label, r);
         }
     }
 
-    /* is_action_down [no host] */
+    /* raycast [no host] */
     private static void c157(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2867,13 +2874,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isActionDown("is_action_down_name");
-            String r = "1|" + b(v);
+            JceScript.RaycastResult v = s.raycast(new float[] {2443.375f, 2492.875f, 311.5f}, new float[] {1408.625f, 2363.5f, 295.375f}, 1438.5f);
+            String r = v == null ? "1|" + i(0) : "8|" + i((long) v.entity) + "|" + f((double) v.point[0]) + "|" + f((double) v.point[1]) + "|" + f((double) v.point[2]) + "|" + f((double) v.normal[0]) + "|" + f((double) v.normal[1]) + "|" + f((double) v.normal[2]) + "|" + f((double) v.distance);
             emit(157, label, r);
         }
     }
 
-    /* is_action_pressed [no host] */
+    /* raycast_filtered [no host] */
     private static void c158(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2883,13 +2890,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isActionPressed("is_action_pressed_name");
-            String r = "1|" + b(v);
+            JceScript.RaycastFilteredResult v = s.raycastFiltered(new float[] {2080.5f, 1822.5f, 1165.25f}, new float[] {2419.875f, 1239.875f, 2342.375f}, 245.25f, 71, false);
+            String r = v == null ? "1|" + i(0) : "8|" + i((long) v.entity) + "|" + f((double) v.point[0]) + "|" + f((double) v.point[1]) + "|" + f((double) v.point[2]) + "|" + f((double) v.normal[0]) + "|" + f((double) v.normal[1]) + "|" + f((double) v.normal[2]) + "|" + f((double) v.distance);
             emit(158, label, r);
         }
     }
 
-    /* get_axis [no host] */
+    /* raycast_all [no host] */
     private static void c159(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2899,13 +2906,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.getAxis("get_axis_name");
-            String r = "1|" + f((double) v);
+            long[] v = s.raycastAll(new float[] {724.875f, 90.5f, 1886.25f}, new float[] {2205.0f, 1525.625f, 1440.625f}, 2482.0f, 31, false);
+            String r = "1|" + t(v);
             emit(159, label, r);
         }
     }
 
-    /* get_pointer_delta [no host] */
+    /* apply_impulse [no host] */
     private static void c160(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2915,13 +2922,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getPointerDelta();
-            String r = "2|" + f((double) v[0]) + "|" + f((double) v[1]);
+            s.applyImpulse(88L, 583.25f, 1706.75f, 1721.25f);
+            String r = "0|";
             emit(160, label, r);
         }
     }
 
-    /* get_pointer_position [no host] */
+    /* set_velocity [no host] */
     private static void c161(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2931,13 +2938,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getPointerPosition();
-            String r = "4|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]) + "|" + f((double) v[3]);
+            s.setVelocity(46L, 2132.75f, 881.375f, 1655.125f);
+            String r = "0|";
             emit(161, label, r);
         }
     }
 
-    /* get_pointer_wheel [no host] */
+    /* anim_set_float [no host] */
     private static void c162(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2947,13 +2954,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.getPointerWheel();
-            String r = "1|" + f((double) v);
+            s.animSetFloat(79L, "anim_set_float_name", 2114.75f);
+            String r = "0|";
             emit(162, label, r);
         }
     }
 
-    /* is_pointer_down [no host] */
+    /* anim_set_int [no host] */
     private static void c163(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2963,13 +2970,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isPointerDown(1);
-            String r = "1|" + b(v);
+            s.animSetInt(49L, "anim_set_int_name", 78);
+            String r = "0|";
             emit(163, label, r);
         }
     }
 
-    /* get_touch_count [no host] */
+    /* anim_set_bool [no host] */
     private static void c164(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2979,13 +2986,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            int v = s.getTouchCount();
-            String r = "1|" + i((long) v);
+            s.animSetBool(47L, "anim_set_bool_name", false);
+            String r = "0|";
             emit(164, label, r);
         }
     }
 
-    /* get_touch [no host] */
+    /* anim_set_trigger [no host] */
     private static void c165(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -2995,13 +3002,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            JceScript.GetTouchResult v = s.getTouch(1);
-            String r = v == null ? "1|nil" : "4|" + i((long) v.id) + "|" + f((double) v.x) + "|" + f((double) v.y) + "|" + f((double) v.pressure);
+            s.animSetTrigger(23L, "anim_set_trigger_name");
+            String r = "0|";
             emit(165, label, r);
         }
     }
 
-    /* tr [no host] */
+    /* is_action_down [no host] */
     private static void c166(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3011,13 +3018,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.tr("tr_key");
-            String r = "1|" + s(v);
+            boolean v = s.isActionDown("is_action_down_name");
+            String r = "1|" + b(v);
             emit(166, label, r);
         }
     }
 
-    /* get_locale [no host] */
+    /* is_action_pressed [no host] */
     private static void c167(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3027,13 +3034,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.getLocale();
-            String r = "1|" + s(v);
+            boolean v = s.isActionPressed("is_action_pressed_name");
+            String r = "1|" + b(v);
             emit(167, label, r);
         }
     }
 
-    /* set_locale [no host] */
+    /* get_axis [no host] */
     private static void c168(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3043,13 +3050,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.setLocale("set_locale_locale");
-            String r = "0|";
+            float v = s.getAxis("get_axis_name");
+            String r = "1|" + f((double) v);
             emit(168, label, r);
         }
     }
 
-    /* get_velocity [no host] */
+    /* get_pointer_delta [no host] */
     private static void c169(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3059,13 +3066,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getVelocity(44L);
-            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            float[] v = s.getPointerDelta();
+            String r = "2|" + f((double) v[0]) + "|" + f((double) v[1]);
             emit(169, label, r);
         }
     }
 
-    /* vehicle_set_input [no host] */
+    /* get_pointer_position [no host] */
     private static void c170(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3075,13 +3082,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.vehicleSetInput(13L, 2206.0f, 2181.875f, 914.5f);
-            String r = "0|";
+            float[] v = s.getPointerPosition();
+            String r = "4|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]) + "|" + f((double) v[3]);
             emit(170, label, r);
         }
     }
 
-    /* vehicle_get_speed [no host] */
+    /* get_pointer_wheel [no host] */
     private static void c171(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3091,13 +3098,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.vehicleGetSpeed(51L);
+            float v = s.getPointerWheel();
             String r = "1|" + f((double) v);
             emit(171, label, r);
         }
     }
 
-    /* get_move [no host] */
+    /* is_pointer_down [no host] */
     private static void c172(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3107,13 +3114,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.getMove();
-            String r = "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
+            boolean v = s.isPointerDown(1);
+            String r = "1|" + b(v);
             emit(172, label, r);
         }
     }
 
-    /* ui_get_slider [no host] */
+    /* get_touch_count [no host] */
     private static void c173(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3123,13 +3130,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Float v = s.uiGetSlider(74L);
-            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
+            int v = s.getTouchCount();
+            String r = "1|" + i((long) v);
             emit(173, label, r);
         }
     }
 
-    /* ui_set_slider [no host] */
+    /* get_touch [no host] */
     private static void c174(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3139,13 +3146,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetSlider(16L, 2225.5f);
-            String r = "0|";
+            JceScript.GetTouchResult v = s.getTouch(1);
+            String r = v == null ? "1|nil" : "4|" + i((long) v.id) + "|" + f((double) v.x) + "|" + f((double) v.y) + "|" + f((double) v.pressure);
             emit(174, label, r);
         }
     }
 
-    /* ui_get_progress [no host] */
+    /* tr [no host] */
     private static void c175(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3155,13 +3162,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Float v = s.uiGetProgress(9L);
-            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
+            String v = s.tr("tr_key");
+            String r = "1|" + s(v);
             emit(175, label, r);
         }
     }
 
-    /* ui_set_progress [no host] */
+    /* get_locale [no host] */
     private static void c176(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3171,13 +3178,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetProgress(10L, 198.5f);
-            String r = "0|";
+            String v = s.getLocale();
+            String r = "1|" + s(v);
             emit(176, label, r);
         }
     }
 
-    /* ui_get_toggle [no host] */
+    /* set_locale [no host] */
     private static void c177(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3187,13 +3194,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Boolean v = s.uiGetToggle(75L);
-            String r = v == null ? "1|nil" : "1|" + b(v.booleanValue());
+            s.setLocale("set_locale_locale");
+            String r = "0|";
             emit(177, label, r);
         }
     }
 
-    /* ui_set_toggle [no host] */
+    /* get_velocity [no host] */
     private static void c178(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3203,13 +3210,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetToggle(17L, false);
-            String r = "0|";
+            float[] v = s.getVelocity(44L);
+            String r = v == null ? "1|nil" : "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(178, label, r);
         }
     }
 
-    /* ui_set_text [no host] */
+    /* vehicle_set_input [no host] */
     private static void c179(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3219,13 +3226,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetText(84L, "ui_set_text_txt");
+            s.vehicleSetInput(13L, 2206.0f, 2181.875f, 914.5f);
             String r = "0|";
             emit(179, label, r);
         }
     }
 
-    /* send_message [no host] */
+    /* vehicle_get_speed [no host] */
     private static void c180(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3235,13 +3242,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.sendMessage(8L, "send_message_msg", 776.875, "send_message_str_arg");
-            String r = "0|";
+            float v = s.vehicleGetSpeed(51L);
+            String r = "1|" + f((double) v);
             emit(180, label, r);
         }
     }
 
-    /* broadcast [no host] */
+    /* get_move [no host] */
     private static void c181(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3251,13 +3258,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.broadcast("broadcast_msg", 1055.625, "broadcast_str_arg");
-            String r = "0|";
+            float[] v = s.getMove();
+            String r = "3|" + f((double) v[0]) + "|" + f((double) v[1]) + "|" + f((double) v[2]);
             emit(181, label, r);
         }
     }
 
-    /* has_component [no host] */
+    /* ui_get_slider [no host] */
     private static void c182(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3267,13 +3274,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.hasComponent(40L, "has_component_comp_name");
-            String r = "1|" + b(v);
+            Float v = s.uiGetSlider(74L);
+            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
             emit(182, label, r);
         }
     }
 
-    /* is_component_enabled [no host] */
+    /* ui_set_slider [no host] */
     private static void c183(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3283,13 +3290,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isComponentEnabled(41L, "is_component_enabled_comp_name");
-            String r = "1|" + b(v);
+            s.uiSetSlider(16L, 2225.5f);
+            String r = "0|";
             emit(183, label, r);
         }
     }
 
-    /* set_component_enabled [no host] */
+    /* ui_get_progress [no host] */
     private static void c184(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3299,13 +3306,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.setComponentEnabled(48L, "set_component_enabled_comp_name", true);
-            String r = "0|";
+            Float v = s.uiGetProgress(9L);
+            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
             emit(184, label, r);
         }
     }
 
-    /* net_is_server [no host] */
+    /* ui_set_progress [no host] */
     private static void c185(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3315,13 +3322,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.netIsServer();
-            String r = "1|" + b(v);
+            s.uiSetProgress(10L, 198.5f);
+            String r = "0|";
             emit(185, label, r);
         }
     }
 
-    /* net_is_client [no host] */
+    /* ui_get_toggle [no host] */
     private static void c186(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3331,13 +3338,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.netIsClient();
-            String r = "1|" + b(v);
+            Boolean v = s.uiGetToggle(75L);
+            String r = v == null ? "1|nil" : "1|" + b(v.booleanValue());
             emit(186, label, r);
         }
     }
 
-    /* net_spawn [no host] */
+    /* ui_set_toggle [no host] */
     private static void c187(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3347,13 +3354,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long v = s.netSpawn("net_spawn_prefab_path", 301.375f, 1501.625f, 1861.125f);
-            String r = "1|" + i((long) v);
+            s.uiSetToggle(17L, false);
+            String r = "0|";
             emit(187, label, r);
         }
     }
 
-    /* rpc_send [no host] */
+    /* ui_set_text [no host] */
     private static void c188(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3363,13 +3370,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.rpcSend(23L, "rpc_send_event", 39, "rpc_send_payload");
-            String r = "1|" + b(v);
+            s.uiSetText(84L, "ui_set_text_txt");
+            String r = "0|";
             emit(188, label, r);
         }
     }
 
-    /* particle_burst [no host] */
+    /* send_message [no host] */
     private static void c189(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3379,13 +3386,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.particleBurst(36L, 53);
+            s.sendMessage(8L, "send_message_msg", 776.875, "send_message_str_arg");
             String r = "0|";
             emit(189, label, r);
         }
     }
 
-    /* particle_set_emitting [no host] */
+    /* broadcast [no host] */
     private static void c190(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3395,13 +3402,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.particleSetEmitting(41L, true);
+            s.broadcast("broadcast_msg", 1055.625, "broadcast_str_arg");
             String r = "0|";
             emit(190, label, r);
         }
     }
 
-    /* particle_set_color [no host] */
+    /* has_component [no host] */
     private static void c191(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3411,13 +3418,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.particleSetColor(76L, 1588.75f, 2102.125f, 1560.25f);
-            String r = "0|";
+            boolean v = s.hasComponent(40L, "has_component_comp_name");
+            String r = "1|" + b(v);
             emit(191, label, r);
         }
     }
 
-    /* find_by_name [no host] */
+    /* is_component_enabled [no host] */
     private static void c192(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3427,14 +3434,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            JceScript.FindByNameResult v = s.findByName("find_by_name_name");
-            String first = v.first == null ? "nil" : i(v.first.longValue());
-            String r = "2|" + first + "|" + i(v.count);
+            boolean v = s.isComponentEnabled(41L, "is_component_enabled_comp_name");
+            String r = "1|" + b(v);
             emit(192, label, r);
         }
     }
 
-    /* find_by_prefix [no host] */
+    /* set_component_enabled [no host] */
     private static void c193(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3444,13 +3450,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long[] v = s.findByPrefix("find_by_prefix_prefix");
-            String r = "1|" + t(v);
+            s.setComponentEnabled(48L, "set_component_enabled_comp_name", true);
+            String r = "0|";
             emit(193, label, r);
         }
     }
 
-    /* comp_get [no host] */
+    /* net_is_server [no host] */
     private static void c194(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3460,13 +3466,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.compGet(26L, "comp_get_type");
-            String r = v == null ? "1|nil" : "1|" + s(v);
+            boolean v = s.netIsServer();
+            String r = "1|" + b(v);
             emit(194, label, r);
         }
     }
 
-    /* comp_set [no host] */
+    /* net_is_client [no host] */
     private static void c195(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3476,13 +3482,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.compSet(97L, "comp_set_type", "comp_set_json");
+            boolean v = s.netIsClient();
             String r = "1|" + b(v);
             emit(195, label, r);
         }
     }
 
-    /* render_get [no host] */
+    /* net_spawn [no host] */
     private static void c196(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3492,13 +3498,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.renderGet();
-            String r = v == null ? "1|nil" : "1|" + s(v);
+            long v = s.netSpawn("net_spawn_prefab_path", 301.375f, 1501.625f, 1861.125f);
+            String r = "1|" + i((long) v);
             emit(196, label, r);
         }
     }
 
-    /* render_set [no host] */
+    /* rpc_send [no host] */
     private static void c197(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3508,13 +3514,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.renderSet("render_set_json");
+            boolean v = s.rpcSend(23L, "rpc_send_event", 39, "rpc_send_payload");
             String r = "1|" + b(v);
             emit(197, label, r);
         }
     }
 
-    /* audio_set_volume [no host] */
+    /* particle_burst [no host] */
     private static void c198(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3524,13 +3530,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.audioSetVolume(55L, 966.25f);
+            s.particleBurst(36L, 53);
             String r = "0|";
             emit(198, label, r);
         }
     }
 
-    /* ui_get_dropdown [no host] */
+    /* particle_set_emitting [no host] */
     private static void c199(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3540,13 +3546,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Integer v = s.uiGetDropdown(37L);
-            String r = v == null ? "1|nil" : "1|" + i(v.longValue());
+            s.particleSetEmitting(41L, true);
+            String r = "0|";
             emit(199, label, r);
         }
     }
 
-    /* ui_set_dropdown [no host] */
+    /* particle_set_color [no host] */
     private static void c200(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3556,13 +3562,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetDropdown(39L, 22);
+            s.particleSetColor(76L, 1588.75f, 2102.125f, 1560.25f);
             String r = "0|";
             emit(200, label, r);
         }
     }
 
-    /* ui_get_input_text [no host] */
+    /* find_by_name [no host] */
     private static void c201(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3572,13 +3578,14 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.uiGetInputText(47L);
-            String r = "1|" + s(v);
+            JceScript.FindByNameResult v = s.findByName("find_by_name_name");
+            String first = v.first == null ? "nil" : i(v.first.longValue());
+            String r = "2|" + first + "|" + i(v.count);
             emit(201, label, r);
         }
     }
 
-    /* ui_set_input_text [no host] */
+    /* find_by_prefix [no host] */
     private static void c202(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3588,13 +3595,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetInputText(41L, "ui_set_input_text_text");
-            String r = "0|";
+            long[] v = s.findByPrefix("find_by_prefix_prefix");
+            String r = "1|" + t(v);
             emit(202, label, r);
         }
     }
 
-    /* ui_get_scroll [no host] */
+    /* comp_get [no host] */
     private static void c203(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3604,13 +3611,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float[] v = s.uiGetScroll(70L);
-            String r = v == null ? "1|nil" : "2|" + f((double) v[0]) + "|" + f((double) v[1]);
+            String v = s.compGet(26L, "comp_get_type");
+            String r = v == null ? "1|nil" : "1|" + s(v);
             emit(203, label, r);
         }
     }
 
-    /* ui_set_scroll [no host] */
+    /* comp_set [no host] */
     private static void c204(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3620,13 +3627,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.uiSetScroll(18L, 728.375f, 1564.75f);
-            String r = "0|";
+            boolean v = s.compSet(97L, "comp_set_type", "comp_set_json");
+            String r = "1|" + b(v);
             emit(204, label, r);
         }
     }
 
-    /* world_get_hour [no host] */
+    /* render_get [no host] */
     private static void c205(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3636,13 +3643,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.worldGetHour();
-            String r = "1|" + f((double) v);
+            String v = s.renderGet();
+            String r = v == null ? "1|nil" : "1|" + s(v);
             emit(205, label, r);
         }
     }
 
-    /* world_set_hour [no host] */
+    /* render_set [no host] */
     private static void c206(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3652,13 +3659,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            s.worldSetHour(1754.875f);
-            String r = "0|";
+            boolean v = s.renderSet("render_set_json");
+            String r = "1|" + b(v);
             emit(206, label, r);
         }
     }
 
-    /* world_is_daytime [no host] */
+    /* audio_set_volume [no host] */
     private static void c207(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3668,13 +3675,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.worldIsDaytime();
-            String r = "1|" + b(v);
+            s.audioSetVolume(55L, 966.25f);
+            String r = "0|";
             emit(207, label, r);
         }
     }
 
-    /* world_get_weather [no host] */
+    /* ui_get_dropdown [no host] */
     private static void c208(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3684,13 +3691,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            int v = s.worldGetWeather();
-            String r = "1|" + i((long) v);
+            Integer v = s.uiGetDropdown(37L);
+            String r = v == null ? "1|nil" : "1|" + i(v.longValue());
             emit(208, label, r);
         }
     }
 
-    /* world_get_weather_intensity [no host] */
+    /* ui_set_dropdown [no host] */
     private static void c209(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3700,13 +3707,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.worldGetWeatherIntensity();
-            String r = "1|" + f((double) v);
+            s.uiSetDropdown(39L, 22);
+            String r = "0|";
             emit(209, label, r);
         }
     }
 
-    /* world_get_wind_speed [no host] */
+    /* ui_get_input_text [no host] */
     private static void c210(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3716,13 +3723,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            float v = s.worldGetWindSpeed();
-            String r = "1|" + f((double) v);
+            String v = s.uiGetInputText(47L);
+            String r = "1|" + s(v);
             emit(210, label, r);
         }
     }
 
-    /* request_scene [no host] */
+    /* ui_set_input_text [no host] */
     private static void c211(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3732,13 +3739,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.requestScene("request_scene_scene_path");
-            String r = "1|" + b(v);
+            s.uiSetInputText(41L, "ui_set_input_text_text");
+            String r = "0|";
             emit(211, label, r);
         }
     }
 
-    /* is_transitioning [no host] */
+    /* ui_get_scroll [no host] */
     private static void c212(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3748,13 +3755,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.isTransitioning();
-            String r = "1|" + b(v);
+            float[] v = s.uiGetScroll(70L);
+            String r = v == null ? "1|nil" : "2|" + f((double) v[0]) + "|" + f((double) v[1]);
             emit(212, label, r);
         }
     }
 
-    /* audio_play [no host] */
+    /* ui_set_scroll [no host] */
     private static void c213(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3764,13 +3771,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.audioPlay(72L);
-            String r = "1|" + b(v);
+            s.uiSetScroll(18L, 728.375f, 1564.75f);
+            String r = "0|";
             emit(213, label, r);
         }
     }
 
-    /* audio_stop [no host] */
+    /* world_get_hour [no host] */
     private static void c214(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3780,13 +3787,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.audioStop(79L);
-            String r = "1|" + b(v);
+            float v = s.worldGetHour();
+            String r = "1|" + f((double) v);
             emit(214, label, r);
         }
     }
 
-    /* audio_is_playing [no host] */
+    /* world_set_hour [no host] */
     private static void c215(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3796,13 +3803,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.audioIsPlaying(86L);
-            String r = "1|" + b(v);
+            s.worldSetHour(1754.875f);
+            String r = "0|";
             emit(215, label, r);
         }
     }
 
-    /* save_game [no host] */
+    /* world_is_daytime [no host] */
     private static void c216(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3812,13 +3819,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.saveGame("save_game_path");
+            boolean v = s.worldIsDaytime();
             String r = "1|" + b(v);
             emit(216, label, r);
         }
     }
 
-    /* load_game [no host] */
+    /* world_get_weather [no host] */
     private static void c217(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3828,13 +3835,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.loadGame("load_game_path");
-            String r = "1|" + b(v);
+            int v = s.worldGetWeather();
+            String r = "1|" + i((long) v);
             emit(217, label, r);
         }
     }
 
-    /* overlap_sphere [no host] */
+    /* world_get_weather_intensity [no host] */
     private static void c218(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3844,13 +3851,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long[] v = s.overlapSphere(1035.5f, 207.625f, 1063.125f, 2067.5f, 32);
-            String r = "1|" + t(v);
+            float v = s.worldGetWeatherIntensity();
+            String r = "1|" + f((double) v);
             emit(218, label, r);
         }
     }
 
-    /* overlap_box [no host] */
+    /* world_get_wind_speed [no host] */
     private static void c219(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3860,13 +3867,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            long[] v = s.overlapBox(1952.625f, 352.875f, 352.875f, 2421.625f, 209.5f, 1736.125f, 38);
-            String r = "1|" + t(v);
+            float v = s.worldGetWindSpeed();
+            String r = "1|" + f((double) v);
             emit(219, label, r);
         }
     }
 
-    /* get_param [no host] */
+    /* request_scene [no host] */
     private static void c220(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3876,13 +3883,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            JceScript.GetParamResult v = s.getParam(85L, "get_param_name");
-            String r = v == null ? "1|nil" : "3|" + i((long) v.outKind) + "|" + f((double) v.outNumber) + "|" + i((long) v.outEntity);
+            boolean v = s.requestScene("request_scene_scene_path");
+            String r = "1|" + b(v);
             emit(220, label, r);
         }
     }
 
-    /* get_param_text [no host] */
+    /* is_transitioning [no host] */
     private static void c221(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3892,13 +3899,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            String v = s.getParamText(86L, "get_param_text_name");
-            String r = "1|" + s(v);
+            boolean v = s.isTransitioning();
+            String r = "1|" + b(v);
             emit(221, label, r);
         }
     }
 
-    /* curve_eval [no host] */
+    /* audio_play [no host] */
     private static void c222(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3908,13 +3915,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            Double v = s.curveEval("curve_eval_path", "curve_eval_channel", 2253.625);
-            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
+            boolean v = s.audioPlay(72L);
+            String r = "1|" + b(v);
             emit(222, label, r);
         }
     }
 
-    /* vcam_activate [no host] */
+    /* audio_stop [no host] */
     private static void c223(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3924,13 +3931,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            int v = s.vcamActivate("vcam_activate_name");
-            String r = "1|" + i((long) v);
+            boolean v = s.audioStop(79L);
+            String r = "1|" + b(v);
             emit(223, label, r);
         }
     }
 
-    /* set_cursor [no host] */
+    /* audio_is_playing [no host] */
     private static void c224(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3940,13 +3947,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.setCursor("set_cursor_asset_path", 43, 93);
+            boolean v = s.audioIsPlaying(86L);
             String r = "1|" + b(v);
             emit(224, label, r);
         }
     }
 
-    /* request_quit [no host] */
+    /* save_game [no host] */
     private static void c225(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3956,13 +3963,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.requestQuit();
+            boolean v = s.saveGame("save_game_path");
             String r = "1|" + b(v);
             emit(225, label, r);
         }
     }
 
-    /* stat_available [no host] */
+    /* load_game [no host] */
     private static void c226(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3972,13 +3979,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.statAvailable();
+            boolean v = s.loadGame("load_game_path");
             String r = "1|" + b(v);
             emit(226, label, r);
         }
     }
 
-    /* stat_set [no host] */
+    /* overlap_sphere [no host] */
     private static void c227(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -3988,13 +3995,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.statSet("stat_set_id", 669.25);
-            String r = "1|" + b(v);
+            long[] v = s.overlapSphere(1035.5f, 207.625f, 1063.125f, 2067.5f, 32);
+            String r = "1|" + t(v);
             emit(227, label, r);
         }
     }
 
-    /* stat_get [no host] */
+    /* overlap_box [no host] */
     private static void c228(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -4004,13 +4011,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            int v = s.statGet("stat_get_id", 1784.25);
-            String r = "1|" + i((long) v);
+            long[] v = s.overlapBox(1952.625f, 352.875f, 352.875f, 2421.625f, 209.5f, 1736.125f, 38);
+            String r = "1|" + t(v);
             emit(228, label, r);
         }
     }
 
-    /* stat_flush [no host] */
+    /* get_param [no host] */
     private static void c229(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -4020,13 +4027,13 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
-            boolean v = s.statFlush();
-            String r = "1|" + b(v);
+            JceScript.GetParamResult v = s.getParam(85L, "get_param_name");
+            String r = v == null ? "1|nil" : "3|" + i((long) v.outKind) + "|" + f((double) v.outNumber) + "|" + i((long) v.outEntity);
             emit(229, label, r);
         }
     }
 
-    /* get_viewport_size [no host] */
+    /* get_param_text [no host] */
     private static void c230(String label) {
         JceDiffHost.reset();
         try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
@@ -4036,9 +4043,281 @@ public final class JceDifferential {
                 line("R VMFAIL");
                 return;
             }
+            String v = s.getParamText(86L, "get_param_text_name");
+            String r = "1|" + s(v);
+            emit(230, label, r);
+        }
+    }
+
+    /* curve_eval [no host] */
+    private static void c231(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 231 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            Double v = s.curveEval("curve_eval_path", "curve_eval_channel", 2253.625);
+            String r = v == null ? "1|nil" : "1|" + f(v.doubleValue());
+            emit(231, label, r);
+        }
+    }
+
+    /* vcam_activate [no host] */
+    private static void c232(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 232 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            int v = s.vcamActivate("vcam_activate_name");
+            String r = "1|" + i((long) v);
+            emit(232, label, r);
+        }
+    }
+
+    /* set_cursor [no host] */
+    private static void c233(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 233 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.setCursor("set_cursor_asset_path", 43, 93);
+            String r = "1|" + b(v);
+            emit(233, label, r);
+        }
+    }
+
+    /* request_quit [no host] */
+    private static void c234(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 234 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.requestQuit();
+            String r = "1|" + b(v);
+            emit(234, label, r);
+        }
+    }
+
+    /* stat_available [no host] */
+    private static void c235(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 235 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.statAvailable();
+            String r = "1|" + b(v);
+            emit(235, label, r);
+        }
+    }
+
+    /* stat_set [no host] */
+    private static void c236(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 236 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.statSet("stat_set_id", 669.25);
+            String r = "1|" + b(v);
+            emit(236, label, r);
+        }
+    }
+
+    /* stat_get [no host] */
+    private static void c237(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 237 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            int v = s.statGet("stat_get_id", 1784.25);
+            String r = "1|" + i((long) v);
+            emit(237, label, r);
+        }
+    }
+
+    /* stat_flush [no host] */
+    private static void c238(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 238 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.statFlush();
+            String r = "1|" + b(v);
+            emit(238, label, r);
+        }
+    }
+
+    /* get_viewport_size [no host] */
+    private static void c239(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 239 " + label);
+                line("R VMFAIL");
+                return;
+            }
             float[] v = s.getViewportSize();
             String r = "2|" + f((double) v[0]) + "|" + f((double) v[1]);
-            emit(230, label, r);
+            emit(239, label, r);
+        }
+    }
+
+    /* save_available [no host] */
+    private static void c240(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 240 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.saveAvailable();
+            String r = "1|" + b(v);
+            emit(240, label, r);
+        }
+    }
+
+    /* save_read [no host] */
+    private static void c241(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 241 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            String v = s.saveRead("save_read_key");
+            String r = v == null ? "1|nil" : "1|" + s(v);
+            emit(241, label, r);
+        }
+    }
+
+    /* save_write [no host] */
+    private static void c242(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 242 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            String v = s.saveWrite("save_write_key", "save_write_text", false);
+            String r = v == null ? "1|nil" : "1|" + s(v);
+            emit(242, label, r);
+        }
+    }
+
+    /* save_poll [no host] */
+    private static void c243(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 243 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            String v = s.savePoll("save_poll_request");
+            String r = v == null ? "1|nil" : "1|" + s(v);
+            emit(243, label, r);
+        }
+    }
+
+    /* save_cancel [no host] */
+    private static void c244(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 244 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.saveCancel("save_cancel_request");
+            String r = "1|" + b(v);
+            emit(244, label, r);
+        }
+    }
+
+    /* save_release [no host] */
+    private static void c245(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 245 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.saveRelease("save_release_request");
+            String r = "1|" + b(v);
+            emit(245, label, r);
+        }
+    }
+
+    /* set_local_trs [no host] */
+    private static void c246(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 246 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.setLocalTrs(13L, 1204.125f, 863.25f, 352.5f, 510.5f, 2375.0f, 1041.125f, 1736.5f, 1125.25f, 1235.5f);
+            String r = "1|" + b(v);
+            emit(246, label, r);
+        }
+    }
+
+    /* set_local_affine [no host] */
+    private static void c247(String label) {
+        JceDiffHost.reset();
+        try (JceScript s = JceScript.open(JceDiffHost.partialHostPointer(),
+                JceDiffHost.hostSize())) {
+            if (s == null) {
+                line("CASE 247 " + label);
+                line("R VMFAIL");
+                return;
+            }
+            boolean v = s.setLocalAffine(52L, 1005.375f, 2055.125f, 2249.125f, 721.75f, 669.75f, 2473.0f, 1307.375f, 158.25f, 2243.25f, 510.125f, 368.5f, 1136.875f);
+            String r = "1|" + b(v);
+            emit(247, label, r);
         }
     }
 

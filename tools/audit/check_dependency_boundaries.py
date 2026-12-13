@@ -3,7 +3,7 @@
 check_dependency_boundaries.py — enforce the machine-readable dependency
 ownership matrix (contracts/dependency-ownership.yml).
 
-Two checks, both driven by the same data file:
+Four checks share the existing dependency gate:
 
   1. INCLUDE boundaries — every first-party TU that `#include`s a
      third-party header must live under one of that capability's
@@ -25,6 +25,13 @@ Two checks, both driven by the same data file:
      compile — but only because no engine target carries scripting's include
      directory, which is one `target_include_directories` away from being
      false, and at that moment the layering inverts silently.
+
+  4. JSON PARSER OWNERSHIP -- direct cJSON_Parse* calls belong only to
+     engine/src/os/core/jce_json.c. Sanctioned cJSON node-surgery bridges keep
+     their include permissions but must consume the shared Core parse entry.
+     This check, like direction, does not depend on an ownership matrix.
+     It is a finite lexical guard: comments and strings are ignored, while
+     macro expansion, conditional compilation and indirect calls are not evaluated.
 
 Scope: engine/src, engine/include, engine/tools_include, editor/src,
 tools/, scripting/ (C/C++ only).  User projects are OUT -- see the note
@@ -128,6 +135,7 @@ INCLUDE_SIGNATURES: dict[str, list[re.Pattern[str]]] = {
                 re.compile(r"^BulletSoftBody/")],
     "physics-2d": [re.compile(r"^box2d/")],
     "audio-device-mixer": [re.compile(r"^miniaudio\.h$")],
+    "midi-channel-messages": [re.compile(r"^choc/audio/choc_MIDI")],
     "codec-opus": [re.compile(r"^opus/"), re.compile(r"^opus\.h$"), re.compile(r"^opus_multistream\.h$")],
     "container-ogg": [re.compile(r"^ogg/")],
     "codec-av1": [re.compile(r"^dav1d/")],
@@ -169,6 +177,7 @@ CMAKE_PACKAGE_OWNERS: dict[str, str] = {
     "Bullet::Bullet": "bullet3",
     "box2d::box2d": "box2d",
     "miniaudio::miniaudio": "miniaudio",
+    "choc::choc": "choc",
     "Opus::opus": "opus",
     "Ogg::ogg": "ogg",
     "dav1d::dav1d": "dav1d",
@@ -310,9 +319,8 @@ def build_rules(data: dict):
     return rules
 
 
-def check_includes(rules: dict) -> list[dict]:
-    violations: list[dict] = []
-    sigs = [(name, pats) for name, pats in INCLUDE_SIGNATURES.items()]
+def _first_party_source_texts():
+    """Reuse the gate's source surface and vendor exclusions for call checks."""
     for root in SCAN_ROOTS:
         base = REPO_ROOT / root
         if not base.is_dir():
@@ -325,35 +333,71 @@ def check_includes(rules: dict) -> list[dict]:
             for fn in filenames:
                 if not fn.endswith(SOURCE_EXTS):
                     continue
-                rel = (Path(dirpath) / fn).relative_to(REPO_ROOT).as_posix()
+                path = Path(dirpath) / fn
+                rel = path.relative_to(REPO_ROOT).as_posix()
                 if any(x in "/" + rel for x in GLOBAL_EXCLUDES):
                     continue
                 try:
-                    lines = (Path(dirpath) / fn).read_text(
-                        encoding="utf-8", errors="replace").splitlines()
+                    yield rel, path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                for lineno, line in enumerate(lines, 1):
-                    m = INCLUDE_RE.match(line)
-                    if not m:
-                        continue
-                    inc = m.group(1)
-                    for cap_name, pats in sigs:
-                        if not any(p.search(inc) for p in pats):
-                            continue
-                        rule = rules.get(cap_name)
-                        wl = rule["include_whitelist"] if rule else []
-                        if not any(rel.startswith(w.rstrip("/") + "/") or rel == w.rstrip("/")
-                                   for w in wl):
-                            violations.append({
-                                "kind": "include",
-                                "dep": rule["owner"] if rule else cap_name,
-                                "capability": cap_name,
-                                "file": rel,
-                                "line": lineno,
-                                "detail": line.strip(),
-                            })
-                        break
+
+
+def check_includes(rules: dict) -> list[dict]:
+    violations: list[dict] = []
+    sigs = [(name, pats) for name, pats in INCLUDE_SIGNATURES.items()]
+    for rel, source in _first_party_source_texts():
+        for lineno, line in enumerate(source.splitlines(), 1):
+            m = INCLUDE_RE.match(line)
+            if not m:
+                continue
+            inc = m.group(1)
+            for cap_name, pats in sigs:
+                if not any(p.search(inc) for p in pats):
+                    continue
+                rule = rules.get(cap_name)
+                wl = rule["include_whitelist"] if rule else []
+                if not any(rel.startswith(w.rstrip("/") + "/") or rel == w.rstrip("/")
+                           for w in wl):
+                    violations.append({
+                        "kind": "include",
+                        "dep": rule["owner"] if rule else cap_name,
+                        "capability": cap_name,
+                        "file": rel,
+                        "line": lineno,
+                        "detail": line.strip(),
+                    })
+                break
+    return violations
+
+
+_JSON_PARSE_OWNER = "engine/src/os/core/jce_json.c"
+_JSON_PARSE_CALL = re.compile(r"\b(cJSON_Parse[A-Za-z0-9_]*)\s*\(")
+# Same finite lexical approach as the source gates; preserve offsets/line numbers.
+_C_PROSE = re.compile(
+    r'(?:u8|u|U|L)?R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=delimiter)"'
+    r'|(?:u8|u|U|L)?"(?:\\.|[^"\\])*"'
+    r"|(?:u|U|L)?'(?:\\.|[^'\\])*'"
+    r'|//(?:\\\r?\n|[^\r\n])*|/\*.*?(?:\*/|\Z)', re.S)
+
+
+def check_json_parsers() -> list[dict]:
+    """Only the exact Core owner may invoke process-shared vendor parsers."""
+    violations: list[dict] = []
+    for rel, source in _first_party_source_texts():
+        if rel == _JSON_PARSE_OWNER:
+            continue
+        code = _C_PROSE.sub(lambda match: re.sub(r"[^\r\n]", " ", match.group()), source)
+        for match in _JSON_PARSE_CALL.finditer(code):
+            violations.append({
+                "kind": "json-parse",
+                "dep": "cjson",
+                "capability": "json",
+                "file": rel,
+                "line": source.count("\n", 0, match.start()) + 1,
+                "detail": (f"{match.group(1)} bypasses shared Core parsing; "
+                           f"only {_JSON_PARSE_OWNER} owns vendor parse calls"),
+            })
     return violations
 
 
@@ -529,9 +573,9 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args()
 
-    # Runs before the ownership-matrix gate below, because it needs no matrix:
-    # a fresh clone with no docs/ still gets the layering direction enforced.
-    direction = check_direction()
+    # Both structural ownership checks run without the optional matrix.
+    # A fresh clone still enforces layer direction and the one parser owner.
+    independent = check_direction() + check_json_parsers()
 
     if not OWNERSHIP_FILE.is_file():
         # SKIP, not fail.  The matrix lives under docs/, which .gitignore
@@ -545,20 +589,20 @@ def main() -> int:
         # docs/ stays untracked — track the file and the gate arms itself
         # again with no change here.
         #
-        # Check 3 is NOT skipped here: it reads the tree, not the matrix, and
+        # Checks 3 and 4 are NOT skipped: they read the tree, not the matrix, and
         # a gate that reports "skipped" while holding violations it already
         # found would be the worst of both.
         msg = (f"dependency-boundaries: ownership matrix SKIPPED — none at "
                f"{OWNERSHIP_FILE.relative_to(REPO_ROOT).as_posix()} "
                f"(working-tree-only file; docs/ is gitignored); "
-               f"first-party direction still checked")
+               f"first-party direction and Core JSON parse ownership still checked")
         if args.json:
             print(json.dumps({"skipped": "ownership-matrix", "reason": msg,
-                              "violations": direction}, indent=1))
-            return 1 if direction else 0
+                              "violations": independent}, indent=1))
+            return 1 if independent else 0
         print(msg)
-        if direction:
-            _report(direction)
+        if independent:
+            _report(independent)
             return 1
         return 0
     try:
@@ -568,7 +612,7 @@ def main() -> int:
         print(f"error: cannot parse {OWNERSHIP_FILE.name}: {e}", file=sys.stderr)
         return 2
 
-    violations = direction + check_includes(rules) + check_links(rules)
+    violations = independent + check_includes(rules) + check_links(rules)
 
     if args.json:
         print(json.dumps(violations, indent=1))

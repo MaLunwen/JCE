@@ -48,3 +48,16 @@ The installed water smoke also exercises the public WaterCaustics component.
 
 The installed water smoke exercises WaterNearshore authoring and verifies the
 inert composite query leaves its outputs intact.
+
+The public-only json_identity.c smoke links the installed parser lease and
+Resource identity APIs. It retains two independent leases, clears/releases
+one twice, parses with the other alive and checks valid/conflicting/absent
+metadata without creating storage. Its cleanup runs on every return. This is
+installed C99 linkage/CPU behavior, not a persistence or race-sanitizer gate.
+
+The same json_identity.c consumer links all six additive identity carriers from
+Project, Bundle/File/Catalog, packed boot and Runtime. It executes their invalid
+owner/output-clear boundaries and a NULL-descriptor constructor refusal, without
+creating storage or a graphical runtime. Positive metadata ownership and actual
+before-on_start copying remain the separate carrier native fixtures; installed
+linkage does not replace native App/Editor/Bundle qualification.

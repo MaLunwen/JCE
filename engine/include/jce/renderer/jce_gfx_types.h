@@ -99,7 +99,8 @@ typedef enum {
     JCE_BLEND_NONE = 0,
     JCE_BLEND_ALPHA,       /* src*a + dst*(1-a) -- glass, foliage, UI */
     JCE_BLEND_ADD,         /* src*a + dst      -- fire, glow, energy */
-    JCE_BLEND_MULTIPLY     /* src*dst          -- shadow decals, tint */
+    JCE_BLEND_MULTIPLY,    /* src*dst          -- shadow decals, tint */
+    JCE_BLEND_PREMULTIPLIED_ALPHA /* src + dst*(1-a); shader premultiplies RGB */
 } JceBlendMode;
 
 typedef enum JceRenderFormat {

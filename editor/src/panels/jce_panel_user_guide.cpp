@@ -16,6 +16,8 @@
 #include "jce_panel_common.h"
 #include "jce_panel_hotkey_search.h"
 #include "ui/jce_editor_colors.h"
+#include "ui/jce_editor_rtl_paragraph.h"
+#include "ui/jce_editor_short_label.h"
 #include "core/jce_editor_i18n.h"
 #include "ui/jce_editor_panels.h"
 #include "jce_panel_user_guide.h"
@@ -113,8 +115,16 @@ static void draw_open_panel_button(const JceGuideBlock *b)
     }
 }
 
+static void draw_guide_paragraph(const char *key)
+{
+    const char *logical = jce_editor_i18n(key);
+    if (!ed_draw_arabic_paragraph(logical))
+        ImGui::TextWrapped("%s", logical);
+}
+
 static void draw_topic_blocks(const JceGuideTopic *topic)
 {
+    char title_display[256];
     int step_no = 0;
     for (int i = 0; i < topic->block_count; i++) {
         const JceGuideBlock *b = &topic->blocks[i];
@@ -122,18 +132,18 @@ static void draw_topic_blocks(const JceGuideTopic *topic)
         case JCE_GB_H1:
             ImGui::Spacing();
             ImGui::TextColored(JCE_COLOR_ACCENT, "%s",
-                               jce_editor_i18n(b->text));
+                               ed_arabic_short_label(jce_editor_i18n(b->text), title_display, sizeof(title_display)));
             ImGui::Separator();
             step_no = 0;
             break;
         case JCE_GB_P:
-            ImGui::TextWrapped("%s", jce_editor_i18n(b->text));
+            draw_guide_paragraph(b->text);
             ImGui::Spacing();
             break;
         case JCE_GB_BULLET:
             ImGui::Bullet();
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", jce_editor_i18n(b->text));
+            draw_guide_paragraph(b->text);
             break;
         case JCE_GB_STEP: {
             step_no++;
@@ -141,20 +151,20 @@ static void draw_topic_blocks(const JceGuideTopic *topic)
             snprintf(num, sizeof(num), "%d.", step_no);
             ImGui::TextColored(JCE_COLOR_ACCENT, "%s", num);
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", jce_editor_i18n(b->text));
+            draw_guide_paragraph(b->text);
             break;
         }
         case JCE_GB_TIP:
             ImGui::TextColored(JCE_COLOR_TEXT_SUCCESS, "%s",
                                jce_editor_i18n("guide.ui.tip"));
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", jce_editor_i18n(b->text));
+            draw_guide_paragraph(b->text);
             break;
         case JCE_GB_WARN:
             ImGui::TextColored(JCE_COLOR_TEXT_WARNING, "%s",
                                jce_editor_i18n("guide.ui.warn"));
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", jce_editor_i18n(b->text));
+            draw_guide_paragraph(b->text);
             break;
         case JCE_GB_HOTKEY:
             ImGui::Bullet();
@@ -229,13 +239,14 @@ static void draw_hotkey_reference(void)
     ImGui::EndTable();
 
     ImGui::Spacing();
-    ImGui::TextWrapped("%s", jce_editor_i18n("guide.hotkeys.rebind"));
+    draw_guide_paragraph("guide.hotkeys.rebind");
 }
 
 /* ── Panel content ──────────────────────────────────────────────────── */
 
 extern "C" void jce_editor_panel_user_guide_content(void)
 {
+    char heading[384];
     /* Apply deep-link request (from Help menu / About / Welcome). */
     if (s_req_chapter >= 0) {
         if (s_req_chapter <= k_hotkey_chapter_index) {
@@ -270,7 +281,7 @@ extern "C" void jce_editor_panel_user_guide_content(void)
 
         ImGuiTreeNodeFlags tf = ImGuiTreeNodeFlags_SpanAvailWidth;
         if (c == s_sel_chapter || s_filter[0]) tf |= ImGuiTreeNodeFlags_DefaultOpen;
-        bool open = ImGui::TreeNodeEx(ch_title, tf);
+        bool open = ImGui::TreeNodeEx(ed_arabic_menu_label(ch_title, heading, sizeof(heading)), tf);
         if (!open) continue;
         for (int t = 0; t < ch->topic_count; t++) {
             const char *tt = jce_editor_i18n(ch->topics[t].title_key);
@@ -278,7 +289,7 @@ extern "C" void jce_editor_panel_user_guide_content(void)
                     ch->topics[t].title_key, nullptr, s_filter, nullptr))
                 continue;
             bool selected = (c == s_sel_chapter && t == s_sel_topic);
-            if (ImGui::Selectable(tt, selected)) {
+            if (ImGui::Selectable(ed_arabic_menu_label(tt, heading, sizeof(heading)), selected)) {
                 s_sel_chapter = c;
                 s_sel_topic   = t;
             }
@@ -292,7 +303,7 @@ extern "C" void jce_editor_panel_user_guide_content(void)
         if (jce_editor_i18n_search_match(
                 "guide.hotkeys.title", nullptr, s_filter, nullptr)) {
             bool selected = (s_sel_chapter == k_hotkey_chapter_index);
-            if (ImGui::Selectable(hk_title, selected)) {
+            if (ImGui::Selectable(ed_arabic_menu_label(hk_title, heading, sizeof(heading)), selected)) {
                 s_sel_chapter = k_hotkey_chapter_index;
                 s_sel_topic   = 0;
             }
@@ -313,8 +324,8 @@ extern "C" void jce_editor_panel_user_guide_content(void)
         if (ch->topic_count > 0) {
             const JceGuideTopic *topic = &ch->topics[s_sel_topic];
             ImGui::TextColored(JCE_COLOR_TEXT_PRIMARY, "%s",
-                               jce_editor_i18n(topic->title_key));
-            ImGui::TextDisabled("%s", jce_editor_i18n(ch->title_key));
+                               ed_arabic_short_label(jce_editor_i18n(topic->title_key), heading, sizeof(heading)));
+            ImGui::TextDisabled("%s", ed_arabic_short_label(jce_editor_i18n(ch->title_key), heading, sizeof(heading)));
             ImGui::Separator();
             ImGui::Spacing();
             draw_topic_blocks(topic);

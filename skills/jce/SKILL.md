@@ -27,7 +27,7 @@ Read only the reference relevant to the task.
 | Architecture and ownership | [Architecture and ownership](references/architecture-map.md) |
 | Code and text conventions | [Code and text conventions](references/code-style.md) |
 | Build and validation | [Build and validation](references/build-and-gate.md) |
-| SDK consumers and distribution | [SDK consumers and distribution](references/user-project-sdk.md) |
+| SDK consumers, Cinderwatch, Elemental Serenity and distribution | [SDK consumers and distribution](references/user-project-sdk.md) |
 | Editor integration | [Editor integration](references/editor-panel-workflow.md) |
 | Editor/runtime parity | [Editor/runtime parity](references/runtime-parity.md) |
 | Scripting and language bindings | [Scripting and language bindings](references/scripting-bindings.md) |
@@ -35,7 +35,7 @@ Read only the reference relevant to the task.
 | Visual and timing evidence | [Visual and timing evidence](references/evidence-verification.md) |
 | Capability liveness | [Capability liveness](references/capability-liveness.md) |
 | Authoring a consumer project | [Authoring a consumer project](references/authoring-and-inspection.md) |
-| Caged Kingdom consumer boundary | [Caged Kingdom consumer boundary](references/consumer-ck-production.md) |
+| Caged Kingdom (historical, separate local project) | [Caged Kingdom consumer boundary](references/consumer-ck-production.md) |
 | Git workflow | [Git workflow](references/git-and-worktrees.md) |
 | Toolchain discovery | [Toolchain discovery](references/toolchain-reference.md) |
 | Maintained repository state | [Maintained repository state](references/repository-state.md) |

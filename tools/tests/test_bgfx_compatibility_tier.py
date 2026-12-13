@@ -16,6 +16,7 @@ EXISTING = {"stable": dict(value=0, opengl=31, opengles=30),
             "modern": dict(value=1, opengl=43, opengles=31),
             "current": dict(value=2, opengl=46, opengles=32)}
 COMPATIBILITY = dict(value=3, opengl=21, opengles=20)
+WINDOWS_GL = {"value": "21", "cache": True, "type": "STRING", "force": True}
 
 
 class CompatibilityTierTests(unittest.TestCase):
@@ -48,7 +49,8 @@ class CompatibilityTierTests(unittest.TestCase):
                     self.assertEqual({key: value for key, value in owner.info.conf.values.items() if key not in (CONF, "user.jce:bgfx_gl_blit_config")},
                                      {key: value for key, value in stable.info.conf.values.items() if key not in (CONF, "user.jce:bgfx_gl_blit_config")})
                     variables = owner.conf.get("tools.cmake.cmaketoolchain:extra_variables")
-                    self.assertEqual((variables["BGFX_OPENGL_VERSION"], variables["BGFX_OPENGLES_VERSION"]), (21, 20))
+                    self.assertEqual(variables["BGFX_OPENGLES_VERSION"], 20)
+                    self.assertEqual(variables["BGFX_OPENGL_VERSION"], 21 if xp else WINDOWS_GL)
                     expected = {"JCE_GRAPHICS_API_TIER_VALUE=3", "JCE_BGFX_OPENGL_VERSION=21", "JCE_BGFX_OPENGLES_VERSION=20"}
                     for target in (owner.cpp_info, owner.cpp_info.components["bgfx"]):
                         self.assertTrue(expected <= set(target.defines))
@@ -90,6 +92,29 @@ class CompatibilityTierTests(unittest.TestCase):
         owner = self.selected("compatibility", os="Linux")
         self.assertIn("JCE_GRAPHICS_API_TIER_VALUE=3", owner.cpp_info.defines)
         self.assertNotIn("user.jce:bgfx_xp_backend", owner.info.conf.values)
+
+    def test_windows_provider_keeps_consumer_tier_and_other_platforms(self):
+        key = "tools.cmake.cmaketoolchain:extra_variables"
+        for name, tier in dict(EXISTING, compatibility=COMPATIBILITY).items():
+            for os_name, xp in (("Windows", False), ("Windows", True), ("Linux", False),
+                                ("Android", False), ("Emscripten", False)):
+                with self.subTest(tier=name, os=os_name, xp=xp):
+                    owner = self.selected(name, xp=xp, os=os_name)
+                    variables = owner.conf.get(key)
+                    expected = WINDOWS_GL if os_name == "Windows" and not xp else tier["opengl"]
+                    self.assertEqual(variables["BGFX_OPENGL_VERSION"], expected)
+                    self.assertEqual(variables["BGFX_OPENGLES_VERSION"], tier["opengles"])
+                    self.assertIn("JCE_BGFX_OPENGL_VERSION=%d" % tier["opengl"], owner.cpp_info.defines)
+
+    def test_windows_provider_rejects_conflicting_compiler_or_directory_floors(self):
+        for key, value in (("tools.build:cxxflags", ["/DBGFX_CONFIG_RENDERER_OPENGL_MIN_VERSION=43"]),
+                           ("tools.build:defines", ["BGFX_CONFIG_RENDERER_OPENGL=21"])):
+            for check in (self.hook.pre_generate, self.hook.post_package_id):
+                with self.subTest(channel=key, check=check.__name__):
+                    owner = bgfx_owner()
+                    owner.conf.define(key, value)
+                    with self.assertRaisesRegex(ValueError, "Windows GL provider"):
+                        check(owner)
 
     def test_unknown_tiers_and_old_xp_renderer_override_are_refused(self):
         for tier in ("", "legacy", "gl2.1", "3", "compatibility-extra"):

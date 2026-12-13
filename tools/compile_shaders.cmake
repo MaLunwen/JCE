@@ -78,7 +78,7 @@ function(jce_compile_shaders)
             endif()
         endforeach()
     endif()
-    if(NOT _shaderc OR NOT EXISTS "${_shaderc}")
+    if(NOT _shaderc OR NOT EXISTS "${_shaderc}" OR IS_DIRECTORY "${_shaderc}")
         if(ARG_REQUIRED)
             message(FATAL_ERROR
                 "shaderc not found; ${ARG_TARGET} requires project shader "
@@ -99,13 +99,26 @@ function(jce_compile_shaders)
         return()
     endif()
 
-    execute_process(
-        COMMAND "${_shaderc}" --version
-        RESULT_VARIABLE _shaderc_probe_result
-        OUTPUT_QUIET
-        ERROR_QUIET
-        TIMEOUT 30)
-    if(NOT _shaderc_probe_result EQUAL 0)
+    # Every built-in family selects the same native executable. Reuse a
+    # successful admission only inside this configure; never cache a failure.
+    get_filename_component(_shaderc_path "${_shaderc}" ABSOLUTE)
+    file(TIMESTAMP "${_shaderc_path}" _shaderc_mtime UTC)
+    file(SIZE "${_shaderc_path}" _shaderc_size)
+    string(SHA256 _probe_id "${_shaderc_path}|${_shaderc_mtime}|${_shaderc_size}|${CMAKE_CURRENT_BINARY_DIR}|$ENV{PATH}|$ENV{LD_LIBRARY_PATH}|$ENV{DYLD_LIBRARY_PATH}")
+    get_property(_shaderc_ok GLOBAL PROPERTY "JCE_SHADERC_RUNS_${_probe_id}")
+    set(_shaderc_probe_result 0)
+    if(NOT _shaderc_ok)
+        execute_process(
+            COMMAND "${_shaderc}" --version
+            RESULT_VARIABLE _shaderc_probe_result
+            OUTPUT_QUIET
+            ERROR_QUIET
+            TIMEOUT 30)
+        if(_shaderc_probe_result STREQUAL "0")
+            set_property(GLOBAL PROPERTY "JCE_SHADERC_RUNS_${_probe_id}" TRUE)
+        endif()
+    endif()
+    if(NOT _shaderc_probe_result STREQUAL "0")
         if(ARG_REQUIRED)
             message(FATAL_ERROR
                 "shaderc exists but cannot execute on this build host: ${_shaderc}. "
@@ -179,6 +192,8 @@ function(jce_compile_shaders)
             DEPENDS ${_lint_inputs} ${_include_inputs} "${_lint_script}"
             COMMENT "ShaderLint: ${ARG_TARGET}"
             VERBATIM)
+        set(_lint_target "${ARG_TARGET}_lint")
+        add_custom_target(${_lint_target} DEPENDS "${_lint_stamp}")
     else()
         message(WARNING
             "shader_lint skipped — no python interpreter found. "
@@ -186,23 +201,24 @@ function(jce_compile_shaders)
     endif()
 
     # ── enumerate shader sources ──────────────────────────────────
-    file(GLOB _sources
+    file(GLOB _sources CONFIGURE_DEPENDS
         "${ARG_SHADER_DIR}/vs_*.sc"
         "${ARG_SHADER_DIR}/fs_*.sc"
         "${ARG_SHADER_DIR}/cs_*.sc")
 
-    # Shared .sh includes are real inputs and were not listed as dependencies,
-    # so editing one rebuilt NOTHING.  That is the worst shape a build bug can
-    # take: fs_pbr_body.sh carries the entire lit path -- shadows, IBL, lights --
-    # and a fix landed there would build clean, run green, and ship the previous
-    # binary, with the source and the artefact disagreeing and no error anywhere.
-    #
-    # The dependency is deliberately coarse (every shader in a group depends on
-    # every .sh in that group) rather than parsed from #include lines.  Includes
-    # nest, so a parser has to be transitively correct to be correct at all,
-    # and its failure mode is silent staleness again.  Over-rebuilding a group
-    # of ~40 shaders costs seconds; under-rebuilding costs a wrong binary.
-    file(GLOB _shared_includes "${ARG_SHADER_DIR}/*.sh")
+    # CMake 3.20's IDE generators do not accept DEPFILE. Keep their
+    # dependency scheduling conservative; the per-shader cache remains precise.
+    set(_supports_depfile FALSE)
+    if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles" OR
+       (CMAKE_VERSION VERSION_GREATER_EQUAL 3.21 AND
+        CMAKE_GENERATOR MATCHES "Visual Studio|Xcode"))
+        set(_supports_depfile TRUE)
+    endif()
+    if(NOT _supports_depfile)
+        file(GLOB_RECURSE _fallback_inputs CONFIGURE_DEPENDS
+            "${ARG_SHADER_DIR}/*.sh" "${ARG_SHADER_DIR}/*.sc")
+        list(APPEND _fallback_inputs ${_include_inputs})
+    endif()
 
     if(NOT _sources)
         message(WARNING
@@ -218,8 +234,24 @@ function(jce_compile_shaders)
     # to a hand-vetted basic-rendering subset.  Other profiles continue
     # to compile every shader.
     set(_suffixes  dx11     spv    glsl  essl    essl1   mtl)
-    set(_platforms windows  linux  linux android android osx)
+    # shaderc defines BGFX_SHADER_LANGUAGE_SPIRV only on its SPIR-V ports.
+    # Use Apple's target macros for the native GL and Metal variants only.
+    if(JCE_PLATFORM_IOS OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        set(_platforms windows linux linux ios ios ios)
+    elseif(JCE_PLATFORM_MACOS OR APPLE)
+        set(_platforms windows linux osx android android osx)
+    else()
+        set(_platforms windows linux linux android android osx)
+    endif()
     set(_profiles  s_5_0    spirv  120   300_es  100_es  metal)
+
+    # WGSL remains opt-in while the WebGPU runtime is being integrated.
+    # shaderc's Windows platform macros select its HLSL-to-Tint input.
+    if("wgsl" IN_LIST JCE_SHADER_PROFILES)
+        list(APPEND _suffixes wgsl)
+        list(APPEND _platforms windows)
+        list(APPEND _profiles wgsl)
+    endif()
 
     list(LENGTH _suffixes _num_profiles)
     math(EXPR _max_idx "${_num_profiles} - 1")
@@ -250,7 +282,8 @@ function(jce_compile_shaders)
     endif()
 
     # Ensure output directory exists.
-    file(MAKE_DIRECTORY "${ARG_OUTPUT_DIR}")
+    set(_shader_work_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${ARG_TARGET}.shaderdeps")
+    file(MAKE_DIRECTORY "${ARG_OUTPUT_DIR}" "${_shader_work_dir}")
 
     # ── per-shader, per-profile custom commands ───────────────────
     set(_all_outputs "")
@@ -329,6 +362,12 @@ function(jce_compile_shaders)
             # Compatibility shader bodies must select a capability-qualified
             # palette; 128 mat4 exceeds the GL 2.1 minimum uniform budget.
             set(_shader_defines "BGFX_CONFIG_MAX_BONES=128")
+            # bgfx does not advertise 2D array textures on Emscripten.
+            # Leaving the cookie sampler active aliases sampler unit zero.
+            if(EMSCRIPTEN AND ARG_STOCK AND _suffix STREQUAL "essl" AND
+               _name MATCHES "^fs_(pbr($|_)|classic_lit$|material_unlit$|graph_template$)")
+                string(APPEND _shader_defines ";JCE_PBR_NO_COOKIE_ARRAY=1")
+            endif()
             if(JCE_SHADER_COMPATIBILITY AND NOT _type STREQUAL "compute" AND
                (_suffix STREQUAL "glsl" OR _suffix STREQUAL "essl" OR
                 _suffix STREQUAL "essl1"))
@@ -344,36 +383,53 @@ function(jce_compile_shaders)
                 endif()
             endif()
 
-            # Cache only a verified single shader blob, never a native build tree.
-            # The key includes compiler bytes, argv and every declared source input.
+            set(_depfile "${_shader_work_dir}/${_name}_${_suffix}.d")
+            set(_depfile_args)
+            set(_finish_depfile)
+            set(_extra_flags)
+            set(_compiler_output "${_out}")
+            set(_prepare_output)
             set(_shader_command "${_shaderc}")
             set(_cache_dependencies "${_shaderc}")
+            if(_supports_depfile)
+                set(_depfile_args DEPFILE "${_depfile}")
+            endif()
             if(JCE_SHADER_LINT_PYTHON)
                 set(_cache_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shader_cache.py")
                 set(_cache_lock "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/build/cache_lock.py")
                 if(NOT DEFINED JCE_SHADER_CACHE_DIR)
-                    set(JCE_SHADER_CACHE_DIR
-                        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../build/shader-cache"
+                    if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../engine/CMakeLists.txt")
+                        set(_cache_default "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../build/shader-cache")
+                    else()
+                        set(_cache_default "${CMAKE_BINARY_DIR}/shader-cache")
+                    endif()
+                    set(JCE_SHADER_CACHE_DIR "${_cache_default}"
                         CACHE PATH "First-party content-addressed shader cache")
                 endif()
-                set(_cache_inputs "${_src}" "${_varying}"
-                    ${_shared_includes} ${_include_inputs})
-                list(REMOVE_DUPLICATES _cache_inputs)
-                set(_cache_input_args)
-                foreach(_cache_input IN LISTS _cache_inputs)
-                    list(APPEND _cache_input_args --input "${_cache_input}")
-                endforeach()
                 set(_shader_command "${JCE_SHADER_LINT_PYTHON}" "${_cache_script}"
                     --compiler "${_shaderc}" --cache "${JCE_SHADER_CACHE_DIR}"
-                    ${_cache_input_args} --)
-                list(APPEND _cache_dependencies "${_cache_script}" "${_cache_lock}")
+                    --depfile "${_depfile}" --)
+                list(APPEND _cache_dependencies "${_cache_script}" "${_cache_lock}" "${_lint_script}")
+            else()
+                # Stage native output too: shaderc may truncate an existing file
+                # before reporting an error. Only publish after successful exit.
+                set(_normalizer "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shader_depfile.cmake")
+                list(APPEND _cache_dependencies "${_normalizer}")
+                set(_compiler_output "${_depfile}.bin")
+                set(_prepare_output COMMAND "${CMAKE_COMMAND}" -E rm -f
+                    "${_compiler_output}" "${_compiler_output}.d")
+                set(_extra_flags --depends)
+                set(_finish_depfile COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_out}"
+                    "-DSTAGED=${_compiler_output}" "-DDEPFILE_PATH=${_depfile}"
+                    "-DSOURCE=${_src}" "-DVARYING=${_varying}" -P "${_normalizer}")
             endif()
 
             add_custom_command(
                 OUTPUT  "${_out}"
+                ${_prepare_output}
                 COMMAND ${_shader_command}
                         -f "${_src}"
-                        -o "${_out}"
+                        -o "${_compiler_output}"
                         --type "${_type}"
                         --platform "${_platform}"
                         -p "${_profile}"
@@ -399,9 +455,11 @@ function(jce_compile_shaders)
                         #                seven interleaved samples each:
                         #                6.01 ms -> 5.50 ms, and the spread
                         #                narrows from 5.0-7.9 to 5.1-5.8
-                        -O 3
-                DEPENDS "${_src}" "${_varying}" ${_lint_stamp}
-                        ${_shared_includes} ${_include_inputs} ${_cache_dependencies}
+                        -O 3 ${_extra_flags}
+                ${_finish_depfile}
+                ${_depfile_args}
+                DEPENDS "${_src}" "${_varying}" ${_lint_target}
+                        ${_fallback_inputs} ${_cache_dependencies}
                 COMMENT "Shader: ${_name} (${_suffix})"
                 VERBATIM)
 
@@ -411,6 +469,7 @@ function(jce_compile_shaders)
 
     # ── custom target ─────────────────────────────────────────────
     add_custom_target(${ARG_TARGET} DEPENDS ${_all_outputs})
+    set_property(TARGET ${ARG_TARGET} PROPERTY JCE_SHADER_RULES_CONFIGURED TRUE)
 
     # ── return output list to caller ──────────────────────────────
     if(ARG_OUT_FILES_VAR)

@@ -19,6 +19,7 @@
 #include <jce/resource/jce_image_decode.h>  /* the one image-decode service */
 
 #include "jce_cook_policy.h"
+#include "jce_media_source.h"
 #include <jce/os/core/jce_json.h>  /* the .import.json colorSpace sidecar */
 #include "jce_tex_compress.h"
 #include "os/core/jce_memory.h"
@@ -47,6 +48,8 @@
 #ifdef JCE_BUILDING_ENGINE
 #define JCE_COOK_AUDIO_VIA_AUDIO_LAYER 1
 #include <jce/middleware/audio/jce_audio.h>
+#else
+#include "media/midi/jce_miniaudio_midi_backend.h"
 #endif
 /* miniaudio's DECLARATIONS in both configurations, not just the lean one.
  *
@@ -457,7 +460,10 @@ JceCookResult jce_cook_audio(const void *input, size_t input_size,
     pcm_size = (size_t)cpu_pcm_bytes;
 #else
     /* Decode via miniaudio. */
+    ma_decoding_backend_vtable *backends[] = { (ma_decoding_backend_vtable *)&g_jce_ma_midi_backend_vtable };
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+    cfg.ppCustomBackendVTables = backends;
+    cfg.customBackendCount = 1;
     ma_decoder decoder;
 
     if (ma_decoder_init_memory(input, input_size, &cfg, &decoder) != MA_SUCCESS) {
@@ -523,8 +529,7 @@ JceCookResult jce_cook_audio(const void *input, size_t input_size,
     /* Derive the frame count from the byte count so both backends agree even
      * on a short read.  `bits` is 16 for every encoded source; only a cooked
      * pass-through can carry 8. */
-    uint32_t bytes_per_frame = (uint32_t)channels * (uint32_t)(bits / 8u);
-    if (bytes_per_frame == 0) {
+    if (!channels || bits < 8u) {
 #ifdef JCE_COOK_AUDIO_VIA_AUDIO_LAYER
         jce_audio_cpu_free(cpu);
 #else
@@ -566,7 +571,7 @@ JceCookResult jce_cook_audio(const void *input, size_t input_size,
                 ma_uint64 out_frames = 0;
                 if (ma_data_converter_get_expected_output_frame_count(
                         &conv, in_frames, &out_frames) == MA_SUCCESS &&
-                    out_frames > 0) {
+                    out_frames > 0 && out_frames <= SIZE_MAX / want_ch / sizeof(int16_t)) {
                     const size_t out_bytes =
                         (size_t)out_frames * want_ch * sizeof(int16_t);
                     conv_pcm = JCE_MALLOC(out_bytes);
@@ -604,7 +609,7 @@ JceCookResult jce_cook_audio(const void *input, size_t input_size,
     info.sample_rate     = sample_rate;
     info.channels        = channels;
     info.bits_per_sample = bits;
-    info.total_frames    = (uint64_t)(pcm_size / bytes_per_frame);
+    info.total_frames    = (uint64_t)(pcm_size / ((size_t)channels * (bits / 8u)));
     info.format          = 0; /* PCM_S16 */
 
     uint64_t source_hash = XXH3_64bits(input, input_size);
@@ -671,7 +676,8 @@ static bool cook_can_encode(const char *ext, int type)
                SDL_strcasecmp(ext, "jpg") == 0 ||
                SDL_strcasecmp(ext, "jpeg") == 0 ||
                SDL_strcasecmp(ext, "bmp") == 0 ||
-               SDL_strcasecmp(ext, "tga") == 0;
+               SDL_strcasecmp(ext, "tga") == 0 ||
+               jce_media_source(ext) == JCE_MEDIA_HEIF;
     case JCEASSET_TYPE_MODEL:
         return SDL_strcasecmp(ext, "obj") == 0 ||
                SDL_strcasecmp(ext, "fbx") == 0 ||
@@ -738,6 +744,11 @@ JceCookResult jce_cook_file(const char *input_path,
      * Synthesise a successful result pointing at the original file bytes so
      * the cooked output is exactly the source PNG. */
     if (type == JCEASSET_TYPE_TEXTURE && jce_cook_path_is_lut(input_path)) {
+        if (jce_media_source(input_path) == JCE_MEDIA_HEIF) {
+            JCE_FREE(data);
+            snprintf(result.error, sizeof(result.error), "use a lossless PNG for a LUT strip");
+            return result;
+        }
         result.data    = (uint8_t *)data;   /* transfer ownership */
         result.size    = (size_t)nread;
         result.success = true;

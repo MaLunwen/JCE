@@ -20,7 +20,7 @@ MAX_BYTES = 3 * 1024 * 1024
 
 
 def locale_codepoints(directory):
-    paths = sorted(directory.glob("*.json"))
+    paths = sorted(directory.glob("*.json")) + sorted((directory / "preview").glob("*.json"))
     if not paths:
         raise ValueError("no editor translations found")
     return {
@@ -52,8 +52,15 @@ def rebuild(source, locales, output):
                 table.cmap[0x25B8] = table.cmap[0x25B6]
         cmap = font.getBestCmap()
         required = locale_codepoints(locales) | set(common_han()) | {0xFFFD}
-        if required - cmap.keys():
-            raise ValueError(f"upstream cmap is missing {sorted(required - cmap.keys())}")
+        # The stock CJK face owns the original corpus. Editor-only script
+        # fallbacks supply additional alphabets that upstream LXGW lacks.
+        missing = required - cmap.keys()
+        for face in sorted((locales.parent / "locale-fonts").glob("*.ttf")):
+            with TTFont(face, lazy=True) as fallback:
+                missing.difference_update(fallback.getBestCmap())
+        if missing:
+            raise ValueError(f"no stock face supplies {sorted(missing)}")
+        required.intersection_update(cmap)
         ranges = [(0x20, 0xFF), (0x2000, 0x26FF), (0x3000, 0x30FF), (0xFF00, 0xFFEF)]
         symbols = {cp for cp in cmap if any(lo <= cp <= hi for lo, hi in ranges)}
         names = {1: FAMILY, 3: FAMILY + ":1.0", 4: FAMILY, 6: FILE_NAME + "-Regular",

@@ -41,6 +41,20 @@ python scripts/jce.py sdk --arch x64 --variant dist --build-dir build/fixtures/s
 
 用户项目使用受支持的 cook、app、package、accept 子命令，并显式传入项目目录。CMake、清单、图标和专用工具随项目放置。选择参数前阅读各子命令的 --help。
 
+原生主机 embedded Release 可显式选择原始资产依赖闭包：
+
+```bash
+python scripts/jce.py app path/to/project --arch x64 --variant release --sdk path/to/sdk --asset-closure
+```
+
+复用现有消费端缓存和公共 typed Bundle/PAK 所有者，选择启动场景依赖图，认证并
+内嵌选中资源。不传入 `--cook-assets`，不新增模型转换、块压缩或纹理缩放。
+引擎 stock 资产仍单独标记为安全超集。省略开关保留原 Release SDK 打包路径；
+Dist 继续使用原有 cooked 闭包。此开关不选择 Dist SDK、GUI 子系统或 Dist 认证。
+带此开关的 Debug、authoring、Web 和跨目标请求在 SDK 探测及缓存所有权之前拒绝。
+它属于 `app`，不扩展编辑器的 `build-project` 流程。画面、迁移及运行时一致性
+仍需实际验证。
+
 公开头改动需要刷新请求覆盖的 SDK 并重建消费端。已安装头属于构建产物，不能手工修补。库、头、语言适配、图形层级和变体应来自同一配置。
 
 安装 SDK 和无需额外运行时即可启动的编辑器，并不提供零环境编译器。参见 [当前工具链发现与完整载荷要求](toolchain-reference.md)；目标/CRT 准入不证明已交付自带构建工具。
@@ -75,6 +89,16 @@ source -> resolver 优先级保留；prepared 规范回退先于项目 Settings/
 input 条目。核验实际 EXE 与 Bundle 中内嵌配置字节及依赖资源，编辑器重开 Bundle，
 并运行迁移后的应用；配置声明与 CPU 控制不能认证执行中的渲染/输入行为或本轮
 发布验收。
+
+内嵌 selected-app 的 loose admission 现在向既有公共 Bundle packer 传入
+project root，由已准入图持有 RP 字节；最终 PAK staging 不再读取 host/cooked
+RP 遮蔽已选配置。纯 declared-Bundle 请求由既有 boot owner 对
+`Settings/RenderPipeline.rp.json` 只取一次快照，并兼容 source canonical
+`<source_assets>/settings/render_pipeline.rp.json` 回退；不把 cooked RP 当创作源。
+已存在但不可读、无效 JSON 或非 object 的配置直接失败。同地址 Bundle/项目
+冲突继续由既有 PAK owner 拒绝，不镜像、迁移或静默覆盖文件。Editor Dist 与
+prepared adapter 的 RP authority 仍是独立未闭合项，前段 adapter 规则不能
+证明各入口 RP 一致。命令端口控制不代表原生归档、画面、画质或交付验收。
 
 DIST 引擎 stock 着色器 PAK 通过 `--strip-debug-paths` 去掉 debug 路径表并保留 hash
 寻址。Stock 归档仍公开；去除名称不加密其载荷，也不表示已选择最小闭包。实际
@@ -113,10 +137,25 @@ Windows DIST 应用默认使用 GUI 子系统，启动不得创建控制台窗�
 写出 `build/native-registry-proof/web-request.json`，必须在实际浏览器执行后通过
 `--registry-proof` 回填对应回执，才能通过准入。
 
-塔防 SDK 消费源及专用验证工具位于 `tests/consumers/td_lab`；
-`examples/td_lab` 仅保留 Bundle 目录、原作协议和来源。缓存和烘焙数据
-继续忽略，最终 GUI EXE/单 HTML 单独放在 `dist/apps/td_lab`。迁移时
-不得把历史产物或截图身份改写成最终源版本的证据。
+当前两个 GitHub 移植示例见 `examples/README.md`。在 JCE 仓库根目录
+先检查入口，再启动编辑器。
+
+```sh
+python -I examples/open_project.py cinderwatch --check
+python -I examples/open_project.py elemental_serenity --check
+python -I examples/open_project.py elemental_serenity --source --check
+```
+
+Cinderwatch 依赖本地 tests/consumers/cinderwatch 下的 JCE 创作工程。
+应用同时使用 JavaScript 与原生音频、HUD 和渲染代码。验证玩法时运行完整应用。
+Elemental Serenity 默认按来源记录核对已有便携 Lua Bundle 的大小和 SHA-256
+再打开它。仅 `--source` 模式需要本地 tests/consumers/elemental_serenity。
+两个本地工程都要配齐对应资产。上游 Three.js 仓库单独保留，供对照使用。
+
+移除 `--check` 可启动本地 Windows x64 编辑器，也可通过 `--editor` 指定
+可信的编辑器程序。构建命令及许可见 `examples/cinderwatch/README.md`
+和 `examples/elemental_serenity/README.md`。生成物留在本地。按实际输入分别
+记录编辑器 Play、Bundle 和应用验证结果。
 
 原生 build-project 与兼容入口 package game 都委托编辑器既有 headless
 构建/发布所有者。最终默认布局为项目自己的
@@ -171,3 +210,75 @@ Bundle 来源记录应以字节哈希绑定选定的创作场景、脚本、渲�
 源码配置。重新打开 Bundle 与迁移后的程序消费须分别验证，保留先前失败，
 区分手动退出和测试时限保护退出。创作清屏政策及抗锯齿变化属于内容决策，
 不能据此认证同画质性能提升。
+
+## 文档 UI 内容来源
+
+源项目文件使用 `jce_ui_create_with_host_root(&desc, absolute_asset_root, alloc)`。
+入口复制已规范化的本机绝对资产根；相对文档、样式、图片与显式字体共用该来源及相同
+字节/解码上限，不回退到 PAK、全局 VFS 或 CWD。根须已存在，根与内容地址合并后须在
+1023 字节内。本机路径规则由 `jce_path_normalize_host_absolute` 统一处理；Windows
+当前盘根相对路径不构成固定来源。该词法边界不是符号链接沙箱。切换根需销毁后重建；
+默认 OS 字体角色独立于显式内容来源。
+
+旧 UI descriptor/create ABI 不变。借用 Bundle/content FS 时使用
+`jce_ui_create_with_fs(&desc, fs, JCE_UI_CONTENT_PAK_ONLY, alloc)`。
+挂载 PAK（包括声明依赖）是唯一项目资源来源；缺失、解压失败或超限不能降级读取
+host/global PhysFS。它不为所有 stored 载荷开启读取时 CRC，仍需实际 Bundle 深检。
+VFS_COMPAT 是明确的 loose 开发策略；旧 create 保留原行为。
+
+通过 `jce_ui_doc_load_file` 加载 `ui/hud.rml`，保留相对 RCSS/图片 URL。
+对于已经准入的 markup，使用 `jce_ui_doc_load_with_url(ctx, "scene-hud", markup,
+length, "ui/hud.rml")`，显式逻辑 URL 保持相对资源地址，不重读文件或改变旧文档
+label 的含义。新入口在加载前拒绝空/超过 4 MiB 的 markup 和无效 URL，失败保留旧
+文档。直到 context 销毁，FS 挂载成员/顺序也必须固定，而不只是保持 FS 对象存活。
+文档、样式、PNG/其他已准入图片及显式 custom font 共用固定来源。默认 OS 字体角色
+仍是独立平台策略，不能当作缺失 custom font 路径的 host 回退。先销毁 UI，再卸载/
+关闭 FS 与其 PAK；换来源必须新建 context。不切全局 active FS，也不引入另一异步框架。
+
+新来源的路径上限 1023 字节，文档/样式 4 MiB，编码图片 16 MiB，显式字体 64 MiB。
+有界图片/纹理内存解码先探测原格式元数据，再允许大输出分配；cooked 在解压像素前
+检查元数据。不支持元数据探测的 raw 格式明确拒绝，旧解码器格式行为不变。
+UI 的 16384 单边/16 Mi 基础像素上限是绝对准入值，不是低端 tier，也不意味着总峰值
+64 MiB；已准入像素不缩放。CPU 来源/codec 控制和 C99/C++ 桥编译不能认证 Rml 布局、
+字体、GPU 画面或应用交付。新增公共符号后仍须刷新 SDK、重链消费方，并实际验证
+Editor/runtime/Bundle。
+
+
+## 显式项目身份元数据
+
+所选 SDK 实际提供这些函数时，可通过 `<jce/api_resource.h>` 调用长度明确的
+`jce_project_identity_parse_json` 和 `jce_project_identity_compare`。
+遵循[身份契约](../../../contracts/project-identity.md)：32位小写非全零十六进制、
+33字节复制输出和1MiB JSON上限。缺失不代表相等，也不授权推导身份。调用方负责
+有界读取及明确选择权威 carrier；名称、CWD和复制后的Bundle文件名都不是产品身份。
+解析使用Core JSON的统一串行机制，并在使用前固定hook/locale配置；纯字节比较
+没有JSON解析依赖。
+
+这些字节接纳接口不会生成ID、迁移项目、传递App或Bundle元数据、选择用户目录，
+也不会提供脚本持久存储。依赖相关能力前须核验实际安装的头文件/静态库及每条传递
+路径。不能把Session导出描述成已经完成的持久化保存。
+
+## JSON 解析器的宿主持有
+
+Core facade 统一串行执行底层解析。所选 SDK 实际提供
+`jce_json_parser_acquire` 和 `jce_json_parser_release` 时，批处理宿主可持有一个
+opaque lease，跨调用复用 mutex。Acquire 持有服务而非解析锁；release 清空调用方
+唯一 owner 槽。其他宿主和正在解析或等待的借用者各自保持生命周期。旧解析接口
+不需新增初始化，未持有 lease 时使用安全的临时 epoch。Engine 和交付的 JSON
+工具已有宿主持有者，不应为 Editor 再加一套。使用前固定 hook/locale，并单独
+保护可变文档节点。这不会消除 JSON 树自身分配器的分配。
+
+脚本 owned 结果须同时具备 producer/releaser；CString 输入按 VM 实际长度拒绝
+内嵌 NUL。Lua 复制失败必须先释放 host 字符串或资产树再重抛。不能据此认证所有
+VM 分配路径：当前 QuickJS 依赖的转换 OOM 分支仍有独立复现的内部引用残留，
+实际安装 SDK 与 VM 验证仍不可缺少。
+
+## 离线原生 SDK 工具
+
+带自有 `main` 的原生创作工具或单元测试链接公开 CMake 目标 `JCE::Core`。
+采用 SDK 启动入口的应用链接 `JCE::JCE`。两者均继承 SDK 依赖和 CRT 策略。
+在消费项目的 CMake 中选择目标，并复用匹配的构建缓存。
+
+离线 Python 资产创作除了进程数，还须限制库内部线程池。BLAS/OpenMP 工作线程
+可能使小任务超过内存预算；在该任务环境中显式限制其线程，并保留被拒绝的运行。
+这属于创作工具约束，不是成品运行依赖；编译 job 上限也不代表第三方线程已受限。

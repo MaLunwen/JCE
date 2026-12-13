@@ -21,7 +21,7 @@
  * The guard has TWO spellings and grepping for only the first will convince
  * you this file is broken when it is not:
  *
- *     s->have_host && s->host.<member>          108 functions
+ *     s->have_host && s->host.<member>          116 functions
  *     !s->have_host || !s->host.<member>        1 function (jce.get_touch),
  *                                               where an index_base binding
  *                                               folds the guard into its
@@ -192,7 +192,7 @@ static int l_jce_is_key_down(lua_State *L)
 static int l_jce_find_with_tag(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *tag = luaL_checkstring(L, 1);
+    const char *tag = jce_script_check_cstring(L, 1);
     JceScriptEntity v = (s->have_host && s->host.find_with_tag)
                 ? s->host.find_with_tag(s->host.user, tag) : 0;
     lua_pushinteger(L, (lua_Integer)v);
@@ -213,7 +213,7 @@ static int l_jce_destroy(lua_State *L)
 static int l_jce_spawn(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *prefab_path = luaL_checkstring(L, 1);
+    const char *prefab_path = jce_script_check_cstring(L, 1);
     float x = (float)luaL_optnumber(L, 2, 0.0);
     float y = (float)luaL_optnumber(L, 3, 0.0);
     float z = (float)luaL_optnumber(L, 4, 0.0);
@@ -345,7 +345,7 @@ static int l_jce_gas_get(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *attr_name = luaL_checkstring(L, 2);
+    const char *attr_name = jce_script_check_cstring(L, 2);
     float out_value = 0.0f;
     if (s->have_host && s->host.gas_get &&
         s->host.gas_get(s->host.user, e, attr_name, &out_value)) {
@@ -361,7 +361,7 @@ static int l_jce_gas_apply(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *attr_name = luaL_checkstring(L, 2);
+    const char *attr_name = jce_script_check_cstring(L, 2);
     int op = (int)luaL_optinteger(L, 3, 0);
     float magnitude = (float)luaL_checknumber(L, 4);
     float duration_seconds = (float)luaL_optnumber(L, 5, 0.0);
@@ -496,7 +496,7 @@ static int l_jce_anim_set_float(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     float v = (float)luaL_checknumber(L, 3);
     if (s->have_host && s->host.anim_set_float)
         s->host.anim_set_float(s->host.user, e, name, v);
@@ -508,7 +508,7 @@ static int l_jce_anim_set_int(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     int v = (int)luaL_checkinteger(L, 3);
     if (s->have_host && s->host.anim_set_int)
         s->host.anim_set_int(s->host.user, e, name, v);
@@ -520,7 +520,7 @@ static int l_jce_anim_set_bool(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     bool v = lua_toboolean(L, 3) != 0;
     if (s->have_host && s->host.anim_set_bool)
         s->host.anim_set_bool(s->host.user, e, name, v);
@@ -532,7 +532,7 @@ static int l_jce_anim_set_trigger(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     if (s->have_host && s->host.anim_set_trigger)
         s->host.anim_set_trigger(s->host.user, e, name);
     return 0;
@@ -542,7 +542,7 @@ static int l_jce_anim_set_trigger(lua_State *L)
 static int l_jce_is_action_down(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.action_down)
                 ? s->host.action_down(s->host.user, name) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -553,7 +553,7 @@ static int l_jce_is_action_down(lua_State *L)
 static int l_jce_is_action_pressed(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.action_pressed)
                 ? s->host.action_pressed(s->host.user, name) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -564,7 +564,7 @@ static int l_jce_is_action_pressed(lua_State *L)
 static int l_jce_get_axis(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = jce_script_check_cstring(L, 1);
     float v = (s->have_host && s->host.action_axis)
                 ? s->host.action_axis(s->host.user, name) : 0.0f;
     lua_pushnumber(L, (lua_Number)v);
@@ -659,7 +659,7 @@ static int l_jce_get_touch(lua_State *L)
 static int l_jce_tr(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *key = luaL_checkstring(L, 1);
+    const char *key = jce_script_check_cstring(L, 1);
     const char * v = (s->have_host && s->host.loc_translate)
                 ? s->host.loc_translate(s->host.user, key) : key;
     lua_pushstring(L, v ? v : key);
@@ -680,7 +680,7 @@ static int l_jce_get_locale(lua_State *L)
 static int l_jce_set_locale(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *locale = luaL_checkstring(L, 1);
+    const char *locale = jce_script_check_cstring(L, 1);
     if (s->have_host && s->host.loc_set_locale)
         s->host.loc_set_locale(s->host.user, locale);
     return 0;
@@ -823,7 +823,7 @@ static int l_jce_ui_set_text(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *txt = luaL_checkstring(L, 2);
+    const char *txt = jce_script_check_cstring(L, 2);
     if (s->have_host && s->host.ui_set_text)
         s->host.ui_set_text(s->host.user, e, txt);
     return 0;
@@ -834,9 +834,9 @@ static int l_jce_send_message(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity target = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *msg = luaL_checkstring(L, 2);
+    const char *msg = jce_script_check_cstring(L, 2);
     double number_arg = luaL_optnumber(L, 3, 0.0);
-    const char *str_arg = lua_isstring(L, 4) ? lua_tostring(L, 4) : NULL;
+    const char *str_arg = jce_script_nullable_cstring(L, 4);
     if (s->have_host && s->host.send_message)
         s->host.send_message(s->host.user, target, msg, number_arg, str_arg);
     return 0;
@@ -846,9 +846,9 @@ static int l_jce_send_message(lua_State *L)
 static int l_jce_broadcast(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *msg = luaL_checkstring(L, 1);
+    const char *msg = jce_script_check_cstring(L, 1);
     double number_arg = luaL_optnumber(L, 2, 0.0);
-    const char *str_arg = lua_isstring(L, 3) ? lua_tostring(L, 3) : NULL;
+    const char *str_arg = jce_script_nullable_cstring(L, 3);
     if (s->have_host && s->host.broadcast)
         s->host.broadcast(s->host.user, msg, number_arg, str_arg);
     return 0;
@@ -859,7 +859,7 @@ static int l_jce_has_component(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *comp_name = luaL_checkstring(L, 2);
+    const char *comp_name = jce_script_check_cstring(L, 2);
     bool v = (s->have_host && s->host.has_component)
                 ? s->host.has_component(s->host.user, e, comp_name) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -871,7 +871,7 @@ static int l_jce_is_component_enabled(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *comp_name = luaL_checkstring(L, 2);
+    const char *comp_name = jce_script_check_cstring(L, 2);
     bool v = (s->have_host && s->host.is_component_enabled)
                 ? s->host.is_component_enabled(s->host.user, e, comp_name) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -883,7 +883,7 @@ static int l_jce_set_component_enabled(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *comp_name = luaL_checkstring(L, 2);
+    const char *comp_name = jce_script_check_cstring(L, 2);
     bool on = lua_toboolean(L, 3) != 0;
     if (s->have_host && s->host.set_component_enabled)
         s->host.set_component_enabled(s->host.user, e, comp_name, on);
@@ -914,7 +914,7 @@ static int l_jce_net_is_client(lua_State *L)
 static int l_jce_net_spawn(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *prefab_path = luaL_checkstring(L, 1);
+    const char *prefab_path = jce_script_check_cstring(L, 1);
     float x = (float)luaL_checknumber(L, 2);
     float y = (float)luaL_checknumber(L, 3);
     float z = (float)luaL_checknumber(L, 4);
@@ -929,9 +929,9 @@ static int l_jce_rpc_send(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *event = luaL_checkstring(L, 2);
+    const char *event = jce_script_check_cstring(L, 2);
     int target = (int)luaL_optinteger(L, 3, 0);
-    const char *payload = lua_isstring(L, 4) ? lua_tostring(L, 4) : NULL;
+    const char *payload = jce_script_nullable_cstring(L, 4);
     bool v = (s->have_host && s->host.rpc_send)
                 ? s->host.rpc_send(s->host.user, e, event, target, payload) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -978,7 +978,7 @@ static int l_jce_particle_set_color(lua_State *L)
 static int l_jce_find_by_name(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = jce_script_check_cstring(L, 1);
     JceScriptEntity found[2];
     int n = 0;
     if (s->have_host && s->host.find_by_name)
@@ -996,7 +996,7 @@ static int l_jce_find_by_name(lua_State *L)
 static int l_jce_find_by_prefix(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *prefix = luaL_checkstring(L, 1);
+    const char *prefix = jce_script_check_cstring(L, 1);
     JceScriptEntity found[1024];
     int n = 0;
     if (s->have_host && s->host.find_by_prefix)
@@ -1014,16 +1014,16 @@ static int l_jce_comp_get(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *type = luaL_checkstring(L, 2);
+    const char *type = jce_script_check_cstring(L, 2);
     char *json = NULL;
-    if (s->have_host && s->host.comp_get_json)
+    if (s->have_host && s->host.comp_get_json && s->host.json_free) {
+        jce_script_reserve_owned_operation(L);
         json = s->host.comp_get_json(s->host.user, e, type);
-    if (json) {
-        lua_pushstring(L, json);
-        if (s->host.json_free) s->host.json_free(s->host.user, json);
-    } else {
-        lua_pushnil(L);
     }
+    if (json)
+        return jce_script_push_owned_text(L, json, strlen(json),
+                                          s->host.json_free, s->host.user);
+    lua_pushnil(L);
     return 1;
 }
 
@@ -1032,8 +1032,8 @@ static int l_jce_comp_set(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *type = luaL_checkstring(L, 2);
-    const char *json = luaL_checkstring(L, 3);
+    const char *type = jce_script_check_cstring(L, 2);
+    const char *json = jce_script_check_cstring(L, 3);
     bool v = (s->have_host && s->host.comp_set_json)
                 ? s->host.comp_set_json(s->host.user, e, type, json) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -1045,14 +1045,14 @@ static int l_jce_render_get(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     char *json = NULL;
-    if (s->have_host && s->host.render_get_json)
+    if (s->have_host && s->host.render_get_json && s->host.json_free) {
+        jce_script_reserve_owned_operation(L);
         json = s->host.render_get_json(s->host.user);
-    if (json) {
-        lua_pushstring(L, json);
-        if (s->host.json_free) s->host.json_free(s->host.user, json);
-    } else {
-        lua_pushnil(L);
     }
+    if (json)
+        return jce_script_push_owned_text(L, json, strlen(json),
+                                          s->host.json_free, s->host.user);
+    lua_pushnil(L);
     return 1;
 }
 
@@ -1060,7 +1060,7 @@ static int l_jce_render_get(lua_State *L)
 static int l_jce_render_set(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *json = luaL_checkstring(L, 1);
+    const char *json = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.render_set_json)
                 ? s->host.render_set_json(s->host.user, json) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -1124,7 +1124,7 @@ static int l_jce_ui_set_input_text(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *text = luaL_checkstring(L, 2);
+    const char *text = jce_script_check_cstring(L, 2);
     if (s->have_host && s->host.ui_set_input_text)
         s->host.ui_set_input_text(s->host.user, e, text);
     return 0;
@@ -1230,7 +1230,7 @@ static int l_jce_world_get_wind_speed(lua_State *L)
 static int l_jce_request_scene(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *scene_path = luaL_checkstring(L, 1);
+    const char *scene_path = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.request_scene)
                 ? s->host.request_scene(s->host.user, scene_path) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -1284,7 +1284,7 @@ static int l_jce_audio_is_playing(lua_State *L)
 static int l_jce_save_game(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
+    const char *path = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.save_game)
                 ? s->host.save_game(s->host.user, path) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -1295,7 +1295,7 @@ static int l_jce_save_game(lua_State *L)
 static int l_jce_load_game(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
+    const char *path = jce_script_check_cstring(L, 1);
     bool v = (s->have_host && s->host.load_game)
                 ? s->host.load_game(s->host.user, path) : false;
     lua_pushboolean(L, v ? 1 : 0);
@@ -1354,7 +1354,7 @@ static int l_jce_get_param(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     int out_kind = 0;
     double out_number = 0.0;
     JceScriptEntity out_entity = 0;
@@ -1375,7 +1375,7 @@ static int l_jce_get_param_text(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
     JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
-    const char *name = luaL_checkstring(L, 2);
+    const char *name = jce_script_check_cstring(L, 2);
     const char * v = (s->have_host && s->host.get_script_param_text)
                 ? s->host.get_script_param_text(s->host.user, e, name) : "";
     lua_pushstring(L, v ? v : "");
@@ -1387,8 +1387,8 @@ static int l_jce_get_param_text(lua_State *L)
 static int l_jce_curve_eval(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *path = luaL_checkstring(L, 1);
-    const char *channel = luaL_checkstring(L, 2);
+    const char *path = jce_script_check_cstring(L, 1);
+    const char *channel = jce_script_check_cstring(L, 2);
     double t = luaL_checknumber(L, 3);
     double out_value = 0.0;
     if (s->have_host && s->host.curve_eval &&
@@ -1405,7 +1405,7 @@ static int l_jce_curve_eval(lua_State *L)
 static int l_jce_vcam_activate(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = jce_script_check_cstring(L, 1);
     int v = (s->have_host && s->host.vcam_activate)
                 ? s->host.vcam_activate(s->host.user, name) : 0;
     lua_pushinteger(L, (lua_Integer)v);
@@ -1417,7 +1417,7 @@ static int l_jce_vcam_activate(lua_State *L)
 static int l_jce_set_cursor(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *asset_path = luaL_checkstring(L, 1);
+    const char *asset_path = jce_script_check_cstring(L, 1);
     int hotspot_x = (int)luaL_checkinteger(L, 2);
     int hotspot_y = (int)luaL_checkinteger(L, 3);
     bool v = (s->have_host && s->host.cursor_set)
@@ -1451,7 +1451,7 @@ static int l_jce_stat_available(lua_State *L)
 static int l_jce_stat_set(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *id = luaL_checkstring(L, 1);
+    const char *id = jce_script_check_cstring(L, 1);
     double value = luaL_checknumber(L, 2);
     bool v = (s->have_host && s->host.stat_set)
                 ? s->host.stat_set(s->host.user, id, value) : false;
@@ -1464,7 +1464,7 @@ static int l_jce_stat_set(lua_State *L)
 static int l_jce_stat_get(lua_State *L)
 {
     JceScript *s = jce_script_self_from_upvalue(L);
-    const char *id = luaL_checkstring(L, 1);
+    const char *id = jce_script_check_cstring(L, 1);
     double fallback = luaL_checknumber(L, 2);
     int v = (s->have_host && s->host.stat_get)
                 ? s->host.stat_get(s->host.user, id, fallback) : 0;
@@ -1493,6 +1493,139 @@ static int l_jce_get_viewport_size(lua_State *L)
     lua_pushnumber(L, (lua_Number)out_wh[0]);
     lua_pushnumber(L, (lua_Number)out_wh[1]);
     return 2;
+}
+
+/* jce.save_available — shape: value_return */
+static int l_jce_save_available(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    bool v = (s->have_host && s->host.save_available)
+                ? s->host.save_available(s->host.user) : false;
+    lua_pushboolean(L, v ? 1 : 0);
+    return 1;
+}
+
+/* jce.save_read — shape: owned_string_release */
+static int l_jce_save_read(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    const char *key = jce_script_check_cstring(L, 1);
+    char *json = NULL;
+    if (s->have_host && s->host.save_read && s->host.save_text_free) {
+        jce_script_reserve_owned_operation(L);
+        json = s->host.save_read(s->host.user, key);
+    }
+    if (json)
+        return jce_script_push_owned_text(L, json, strlen(json),
+                                          s->host.save_text_free, s->host.user);
+    lua_pushnil(L);
+    return 1;
+}
+
+/* jce.save_write — shape: owned_string_release
+ * Asynchronous UTF8 text write. Explicit create_new boolean chooses refusal on existing key versus atomic replacement; accepted is not committed. */
+static int l_jce_save_write(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    const char *key = jce_script_check_cstring(L, 1);
+    const char *text = jce_script_check_cstring(L, 2);
+    luaL_checktype(L, 3, LUA_TBOOLEAN);
+    bool create_new = lua_toboolean(L, 3) != 0;
+    char *json = NULL;
+    if (s->have_host && s->host.save_write && s->host.save_text_free) {
+        jce_script_reserve_owned_operation(L);
+        json = s->host.save_write(s->host.user, key, text, create_new);
+    }
+    if (json)
+        return jce_script_push_owned_text(L, json, strlen(json),
+                                          s->host.save_text_free, s->host.user);
+    lua_pushnil(L);
+    return 1;
+}
+
+/* jce.save_poll — shape: owned_string_release
+ * Nonblocking JSON envelope for a fixed16lowerhex request token; pending/completed/cancelled/invalid. Completed includes actual Core result and optional text; poll never consumes. Encoded JSON may exceed raw1MiB text size. */
+static int l_jce_save_poll(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    const char *request = jce_script_check_cstring(L, 1);
+    char *json = NULL;
+    if (s->have_host && s->host.save_poll && s->host.save_text_free) {
+        jce_script_reserve_owned_operation(L);
+        json = s->host.save_poll(s->host.user, request);
+    }
+    if (json)
+        return jce_script_push_owned_text(L, json, strlen(json),
+                                          s->host.save_text_free, s->host.user);
+    lua_pushnil(L);
+    return 1;
+}
+
+/* jce.save_cancel — shape: value_return */
+static int l_jce_save_cancel(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    const char *request = jce_script_check_cstring(L, 1);
+    bool v = (s->have_host && s->host.save_cancel)
+                ? s->host.save_cancel(s->host.user, request) : false;
+    lua_pushboolean(L, v ? 1 : 0);
+    return 1;
+}
+
+/* jce.save_release — shape: value_return */
+static int l_jce_save_release(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    const char *request = jce_script_check_cstring(L, 1);
+    bool v = (s->have_host && s->host.save_release)
+                ? s->host.save_release(s->host.user, request) : false;
+    lua_pushboolean(L, v ? 1 : 0);
+    return 1;
+}
+
+/* jce.set_local_trs — shape: value_return
+ * Set local position, degree Euler rotation, and scale with one transform write. Returns false when the entity has no transform or the host lacks this operation. */
+static int l_jce_set_local_trs(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
+    float px = (float)luaL_checknumber(L, 2);
+    float py = (float)luaL_checknumber(L, 3);
+    float pz = (float)luaL_checknumber(L, 4);
+    float rx = (float)luaL_checknumber(L, 5);
+    float ry = (float)luaL_checknumber(L, 6);
+    float rz = (float)luaL_checknumber(L, 7);
+    float sx = (float)luaL_checknumber(L, 8);
+    float sy = (float)luaL_checknumber(L, 9);
+    float sz = (float)luaL_checknumber(L, 10);
+    bool v = (s->have_host && s->host.set_local_trs)
+                ? s->host.set_local_trs(s->host.user, e, px, py, pz, rx, ry, rz, sx, sy, sz) : false;
+    lua_pushboolean(L, v ? 1 : 0);
+    return 1;
+}
+
+/* jce.set_local_affine — shape: value_return
+ * Set a local TRS transform from its X, Y, Z basis columns and translation. Preserves reflections. Returns false without changing the entity for shear, non-finite or singular inputs, missing transforms, or unavailable hosts. */
+static int l_jce_set_local_affine(lua_State *L)
+{
+    JceScript *s = jce_script_self_from_upvalue(L);
+    JceScriptEntity e = (JceScriptEntity)luaL_checkinteger(L, 1);
+    float xx = (float)luaL_checknumber(L, 2);
+    float xy = (float)luaL_checknumber(L, 3);
+    float xz = (float)luaL_checknumber(L, 4);
+    float yx = (float)luaL_checknumber(L, 5);
+    float yy = (float)luaL_checknumber(L, 6);
+    float yz = (float)luaL_checknumber(L, 7);
+    float zx = (float)luaL_checknumber(L, 8);
+    float zy = (float)luaL_checknumber(L, 9);
+    float zz = (float)luaL_checknumber(L, 10);
+    float px = (float)luaL_checknumber(L, 11);
+    float py = (float)luaL_checknumber(L, 12);
+    float pz = (float)luaL_checknumber(L, 13);
+    bool v = (s->have_host && s->host.set_local_affine)
+                ? s->host.set_local_affine(s->host.user, e, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz) : false;
+    lua_pushboolean(L, v ? 1 : 0);
+    return 1;
 }
 
 const char *const JCE_SCRIPT_GENERATED_BINDING_NAMES[] = {
@@ -1605,6 +1738,14 @@ const char *const JCE_SCRIPT_GENERATED_BINDING_NAMES[] = {
     "stat_get",
     "stat_flush",
     "get_viewport_size",
+    "save_available",
+    "save_read",
+    "save_write",
+    "save_poll",
+    "save_cancel",
+    "save_release",
+    "set_local_trs",
+    "set_local_affine",
 };
 
 void jce_script_install_generated_bindings(JceScript *s)
@@ -1719,6 +1860,14 @@ void jce_script_install_generated_bindings(JceScript *s)
     jce_script_register_binding(L, s, "stat_get", l_jce_stat_get);
     jce_script_register_binding(L, s, "stat_flush", l_jce_stat_flush);
     jce_script_register_binding(L, s, "get_viewport_size", l_jce_get_viewport_size);
+    jce_script_register_binding(L, s, "save_available", l_jce_save_available);
+    jce_script_register_binding(L, s, "save_read", l_jce_save_read);
+    jce_script_register_binding(L, s, "save_write", l_jce_save_write);
+    jce_script_register_binding(L, s, "save_poll", l_jce_save_poll);
+    jce_script_register_binding(L, s, "save_cancel", l_jce_save_cancel);
+    jce_script_register_binding(L, s, "save_release", l_jce_save_release);
+    jce_script_register_binding(L, s, "set_local_trs", l_jce_set_local_trs);
+    jce_script_register_binding(L, s, "set_local_affine", l_jce_set_local_affine);
     /* json_null: lightuserdata_sentinel — no register_binding call,
      * so no source regex can see it.
      * tests/middleware/script/test_jce_script_table_shape.c can. */

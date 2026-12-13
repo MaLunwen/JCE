@@ -212,7 +212,7 @@ bool draw_field(const JceReflectField *f, void *base, const void *defaults_base)
         const JceReflectType *nt = f->nested_type_name
             ? jce_reflect_find(f->nested_type_name) : nullptr;
         if (!nt) {
-            ImGui::TextDisabled("%s: nested type '%s' not registered",
+            ImGui::TextDisabled(jce_editor_i18n("reflect.nestedTypeMissingFmt"),
                                 label, f->nested_type_name ? f->nested_type_name : "?");
         } else {
             if (ImGui::TreeNodeEx(label, ImGuiTreeNodeFlags_DefaultOpen)) {

@@ -34,10 +34,13 @@
 #include <string.h>
 
 bool jce_smoke_water_spectrum(void);
+bool jce_smoke_json_identity(void);
+bool jce_smoke_host_store(void);
 
 static int   s_frames = 0;
 static float s_elapsed = 0.0f;
 static bool  s_checks_passed = false;
+static unsigned s_prepare_exit_calls = 0;
 
 /* Pin the public enum without relying on C11 assertions or C++ headers. */
 typedef char JceSmokeApiTierValues[
@@ -325,6 +328,11 @@ static bool smoke_init(const JceServices *svc, void *ud)
     if (!check_camera_clone()) return false;
     if (!check_offscreen_extent()) return false;
     if (!check_exclusive_copy_symbol()) return false;
+    if (!jce_smoke_json_identity()) return false;
+    if (!jce_smoke_host_store() || !jce_engine_has_app_prepare_exit()) {
+        printf("JCE_SMOKE: FAIL installed host store or descriptor capability\n");
+        return false;
+    }
     /* Installed host-only diagnostic symbols: init is outside app.draw and
      * this headless consumer has no initialized ImGui renderer. */
     if (jce_engine_frame_observation_enabled() ||
@@ -402,6 +410,28 @@ static bool smoke_should_quit(void *ud)
     return s_elapsed >= 0.75f && s_frames >= 60;
 }
 
+/* Exercise the installed SDL/Engine retry path, not just the new header. */
+static bool smoke_prepare_exit(void *ud)
+{
+    (void)ud;
+    ++s_prepare_exit_calls;
+    if (!jce_engine_has_app_prepare_exit()) {
+        printf("JCE_SMOKE: FAIL prepare-exit capability lost during retirement\n");
+    }
+    return s_prepare_exit_calls >= 2;
+}
+
+static void smoke_exit(void *ud)
+{
+    (void)ud;
+    if (!s_checks_passed || s_prepare_exit_calls != 2)
+        printf("JCE_SMOKE: FAIL installed retry retirement attempts=%u\n",
+            s_prepare_exit_calls);
+    else
+        printf("JCE_SMOKE_RETIREMENT: OK attempts=2\n");
+    fflush(stdout);
+}
+
 static JceAppDesc smoke_get_desc(void)
 {
     JceAppDesc d;
@@ -410,6 +440,8 @@ static JceAppDesc smoke_get_desc(void)
     d.init          = smoke_init;
     d.update        = smoke_update;
     d.should_quit   = smoke_should_quit;
+    d.prepare_exit  = smoke_prepare_exit;
+    d.exit          = smoke_exit;
     d.window_width  = 320;
     d.window_height = 200;
 #if !JCE_PLATFORM_WEB

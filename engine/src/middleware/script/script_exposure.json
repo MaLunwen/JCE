@@ -35,12 +35,13 @@
     "read."
   ],
   "declared_totals": {
-    "host_members": 113,
-    "expose": 109,
+    "host_members": 125,
+    "expose": 117,
+    "js_expose": 3,
     "hand_written": 8,
     "constants": 1,
-    "table_keys": 118,
-    "members_reached_by_generated": 108,
+    "table_keys": 126,
+    "members_reached_by_generated": 120,
     "members_reached_only_by_hand_written": 5
   },
   "hand_written": [
@@ -54,26 +55,26 @@
       "name": "log",
       "vtable": "log",
       "since": 1,
-      "reason": "no-host fallback: the LOG_INFO else-branch at jce_script.c:63 is the only one among the 78"
+      "reason": "no-host fallback: the LOG_INFO else-branch at jce_script.c:155 is the only one among the hand-written bindings; VM C-string input rejects NUL before delivery"
     },
     {
       "name": "asset_read_text",
       "vtable": "read_file",
       "since": 1,
-      "reason": "policy, not glue: script_virtual_asset_path_valid (:67, called :103), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap (jce_script.h:114), jce_free on every exit path. A generated read_file template is a sandbox escape (P0-2)"
+      "reason": "policy, not glue: script_virtual_asset_path_valid (:159, called :197), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap (jce_script.h:114), explicit-length protected Lua copy and jce_free on every exit path. A generated read_file template is a sandbox escape (P0-2)"
     },
     {
       "name": "asset_read_json",
       "vtable": "read_file",
       "since": 1,
-      "reason": "all of asset_read_text (the same script_virtual_asset_path_valid at :220) plus a depth- and node-capped JSON walk, non-finite rejection, the json_null sentinel and distinct string error codes (P0-2)"
+      "reason": "all of asset_read_text (the same script_virtual_asset_path_valid at :345) plus a depth- and node-capped protected JSON walk, guaranteed tree retirement on Lua allocation failure, non-finite rejection, the json_null sentinel and distinct string error codes (P0-2)"
     },
     {
       "name": "play_sound",
       "vtable": "play_sound",
       "since": 1,
       "also_reaches": "play_sound_spatial",
-      "reason": "arity dispatch across two members: lua_gettop at :264 routes to play_sound_spatial (:287) or play_sound (:290); its own comment at :281 concedes top == 3 is ambiguous"
+      "reason": "arity dispatch across two members: lua_gettop at :392 routes to play_sound_spatial (:415) or play_sound (:418); its own comment at :409 concedes top == 3 is ambiguous"
     },
     {
       "name": "start_coroutine",
@@ -92,6 +93,29 @@
       "vtable": null,
       "since": 1,
       "reason": "scans s->coros[]"
+    }
+  ],
+  "js_expose": [
+    {
+      "name": "register_generated_glb",
+      "vtable": "register_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Copy a self-contained static model from a Uint8Array into the renderer. Use a unique generated/ path ending in .glb."
+    },
+    {
+      "name": "request_generated_glb",
+      "vtable": "request_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Queue or poll a registered model. Returns 0 for missing, 1 for pending, 2 for ready, and 3 for failed."
+    },
+    {
+      "name": "release_generated_glb",
+      "vtable": "release_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Release a generated model after removing entities that reference its path."
     }
   ],
   "internal": [],
@@ -862,6 +886,64 @@
       "shape": "void_out_array",
       "since": 1,
       "doc": "Host presentation width and height in Canvas pixels (native drawable or Editor GameView FBO after render_scale), independent of pointer availability, focus or hover. Persistent until the host replaces or clears it; unavailable or absent sized-host callbacks return zero, zero."
+    },
+    {
+      "name": "save_available",
+      "vtable": "save_available",
+      "shape": "value_return",
+      "since": 1
+    },
+    {
+      "name": "save_read",
+      "vtable": "save_read",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free"
+    },
+    {
+      "name": "save_write",
+      "vtable": "save_write",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free",
+      "strict": [
+        "create_new"
+      ],
+      "doc": "Asynchronous UTF8 text write. Explicit create_new boolean chooses refusal on existing key versus atomic replacement; accepted is not committed."
+    },
+    {
+      "name": "save_poll",
+      "vtable": "save_poll",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free",
+      "doc": "Nonblocking JSON envelope for a fixed16lowerhex request token; pending/completed/cancelled/invalid. Completed includes actual Core result and optional text; poll never consumes. Encoded JSON may exceed raw1MiB text size."
+    },
+    {
+      "name": "save_cancel",
+      "vtable": "save_cancel",
+      "shape": "value_return",
+      "since": 1
+    },
+    {
+      "name": "save_release",
+      "vtable": "save_release",
+      "shape": "value_return",
+      "since": 1
+    },
+    {
+      "name": "set_local_trs",
+      "vtable": "set_local_trs",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Set local position, degree Euler rotation, and scale with one transform write. Returns false when the entity has no transform or the host lacks this operation."
+    },
+    {
+      "name": "set_local_affine",
+      "vtable": "set_local_affine",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Set a local TRS transform from its X, Y, Z basis columns and translation. Preserves reflections. Returns false without changing the entity for shear, non-finite or singular inputs, missing transforms, or unavailable hosts."
     }
   ]
 }

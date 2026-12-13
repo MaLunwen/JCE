@@ -95,6 +95,7 @@ LINTS = [
     ("tools/tests/test_game_view_backend_selection.py", []),
     ("tools/tests/test_grass_inspector_history.py", []),
     ("tools/tests/test_scene_renderer_cache_recovery.py", []),
+    ("tools/tests/test_model_upload_budget.py", []),
     ("tools/tests/test_mem_profile_contract.py", []),
     ("tools/tests/test_realloc_accounting_contract.py", []),
     ("tools/tests/test_memory_residency_probe.py", []),
@@ -126,6 +127,7 @@ LINTS = [
     ("tools/tests/test_i18n_pack_order.py", []),
     ("tools/tests/test_release_single_source.py", []),
     ("tools/tests/test_build_driver.py", []),
+    ("tools/tests/test_ci_v0149_build_blockers.py", []),
     ("tools/tests/test_ide_build.py", []),
     ("tools/tests/test_ide_cache.py", []),
     ("tools/tests/test_ide_modkit.py", []),
@@ -140,6 +142,13 @@ LINTS = [
     ("tools/tests/test_perf_bench.py", []),
     ("tools/tests/test_benchmark_report.py", []),
     ("tools/tests/test_conan_configuration.py", []),
+    ("tools/tests/test_avif_codec.py", []),
+    ("tools/tests/test_apple_surface_policy.py", []),
+    ("tools/tests/test_apple_gl_provider.py", []),
+    ("tools/tests/test_apple_vulkan_provider.py", []),
+    ("tools/tests/test_renderer_platform_chain.py", []),
+    ("tools/tests/test_sdk_codec_install.py", []),
+    ("tools/tests/test_asset_pack_cache.py", []),
     ("tools/tests/test_xp_vm.py", []),
     ("tools/tests/test_xp_editor.py", []),
     ("tools/tests/test_xp_about_platform_v4_4_1.py", []),
@@ -421,6 +430,7 @@ LINTS = [
     # existing source-layout and repository-hygiene gates below.
     ("tools/lint/check_source_layout.py", ["--self-check"]),
     "check_source_layout.py",
+    ("tools/tests/test_workspace_inventory.py", []),
     # The Automation API's tool surface: the tracked contract in
     # contracts/automation-tools.json is what an external agent reads to learn
     # what exists, so a tool added or renamed without regenerating it publishes

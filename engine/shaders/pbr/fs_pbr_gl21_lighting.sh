@@ -18,8 +18,11 @@
         vec4 light = u_pointLights[i * 2 + 1];
         vec3 offset = position.xyz - v_worldpos;
         float radius2 = max(position.w * position.w, 1e-8);
-        float attenuation = clamp(1.0 - dot(offset, offset) / radius2, 0.0, 1.0);
-        vec3 radiance = light.rgb * (light.w * attenuation * attenuation);
+        float distance2 = dot(offset, offset);
+        float cutoff = jce_punctual_cutoff(distance2, radius2, u_lookRim.w);
+        float strength = light.w * cutoff * cutoff;
+        if (u_lookRim.w > 0.0) strength /= distance2 + u_lookRim.w;
+        vec3 radiance = light.rgb * strength;
         vec3 L = safe_normalize_vec3(offset, N);
         Lo += cookTorranceBRDFWrap(N, V, L, F0, albedo, metallic,
                                    roughness, u_lookWrap.x) * radiance;

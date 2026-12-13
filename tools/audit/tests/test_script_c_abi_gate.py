@@ -126,21 +126,21 @@ class CAbiGateTest(unittest.TestCase):
                                 f"{e['name']} does not pass {name}={value}")
             self.assertIn(f"jce_script_api_{e['name']}(JceScriptApi *api)", c)
 
-    def test_absent_values_are_not_the_zero_of_the_type(self):
-        """Two entries where zero is a WRONG answer: `tr` degrades to key
-        passthrough, and music_request_transition reports a negative playhead
-        on a miss."""
-        for e in self.api["expose"]:
-            av = e.get("absent_value")
-            if av is None:
-                continue
+    def test_explicit_absent_values_preserve_each_declared_contract(self):
+        """Key passthrough and a negative playhead cannot become type defaults.
+
+        stat_get separately specifies zero for an absent host. Freeze all three
+        results so a new explicit policy still requires a reviewed assertion.
+        """
+        expected = {"tr": "return key;", "music_request_transition": "return -1.0f;",
+                    "stat_get": "return 0;"}
+        entries = {e["name"]: e for e in self.api["expose"]
+                   if e.get("absent_value") is not None}
+        self.assertEqual(set(entries), set(expected))
+        for name, e in entries.items():
             ret, _, _, _ = self.m._entry_decl(e)
             line = self.m._absent_return(e, ret)
-            if isinstance(av, dict):
-                self.assertEqual(line, "return %s;" % av["param"])
-            else:
-                self.assertNotIn(line, ("return 0;", "return NULL;",
-                                        "return 0.0f;", "return false;"))
+            self.assertEqual(line, expected[name], name)
 
     def test_a_clamped_return_is_clamped_in_the_emitted_body(self):
         clamped = [e for e in self.api["expose"] if "clamp_min" in e]

@@ -26,7 +26,8 @@ class NegativeRuntime:
         if self.phase == 1:
             self.test.assertEqual(actual, expected, message)
         else:
-            self.test.assertNotEqual(actual, expected, message)
+            self.test.assertEqual(actual, 3, message)
+            self.test.assertRegex(message, r"(?m)^shadow (?:directional|dynamic) [0-9]+: .+")
     def skipTest(self, message):
         self.test.skipTest(message)
 
@@ -40,9 +41,11 @@ def directional_probe(negative=False):
         helper = helper.replace(marker, '    if (use_csm) sr_ensure_csm_count(sr);\n' + marker, 1)
     # Compile the real entry up to admission, with a counted marker after it.
     # Shader/capability/math submission after this boundary is out of scope.
-    begin = text.index("void sr_draw_shadow_pass(")
-    end = text.index("    /* Capability-matrix U3:", begin)
-    entry = text[begin:end] + "    admitted++;\n}\n"
+    entry = SOURCE.production_function(text, "void sr_draw_shadow_pass(")
+    admission = ("    if (!sr_admit_directional_shadow(sr, scene, list, use_csm, &shadow_dir))\n"
+                 "        return;")
+    assert entry.count(admission) == 1
+    entry = entry[:entry.index(admission) + len(admission)] + "\n    admitted++;\n}\n"
     return DIR_PORTS + helper + "\n" + entry + DIR_CONTROL
 
 
@@ -74,7 +77,7 @@ typedef struct {uint16_t idx;} JceShaderHandle;
 typedef struct {int unused;} JceScene;
 typedef struct {int unused;} EntityList;
 typedef struct {int unused;} JceCamera;
-typedef struct {bool shadow_valid,shadow_use_csm,last_csm_valid,frame_shadow_active,frame_shadow_vp_valid,gpu_shadow_planes_valid;void *renderer,*render_queue;unsigned csm_cascade_count;} JceSceneRenderer;
+typedef struct {bool shadow_valid,shadow_use_csm,last_csm_valid,frame_shadow_active,frame_shadow_vp_valid,gpu_shadow_planes_valid;void *renderer,*render_queue;unsigned csm_cascade_count;struct {uint16_t map_size;} fixed_directional_shadow;} JceSceneRenderer;
 static bool light,feature=true,ready=true;static unsigned allocations,resets,admitted;
 static void sr_bindpose_shadow_reset(JceSceneRenderer *sr){(void)sr;resets++;}
 static JceShaderHandle jce_renderer_get_program_shadow(void *r){(void)r;return (JceShaderHandle){1};}
@@ -97,9 +100,15 @@ int main(void){
     ready=true;
     sr_draw_shadow_pass(&sr,NULL,NULL,NULL,3,16,16,100,0.5f);
     REQUIRE(allocations==2&&admitted==2);
+    sr.fixed_directional_shadow.map_size=2048;
+    sr_draw_shadow_pass(&sr,NULL,NULL,NULL,3,16,16,100,0.5f);
+    REQUIRE(allocations==2&&admitted==3);
+    sr.fixed_directional_shadow.map_size=0;
+    sr_draw_shadow_pass(&sr,NULL,NULL,NULL,3,16,16,100,0.5f);
+    REQUIRE(allocations==3&&admitted==4);
     sr.shadow_valid=false;
     sr_draw_shadow_pass(&sr,NULL,NULL,NULL,3,16,16,100,0.5f);
-    REQUIRE(allocations==2&&admitted==2);
+    REQUIRE(allocations==3&&admitted==4);
     return 0;
 }
 '''

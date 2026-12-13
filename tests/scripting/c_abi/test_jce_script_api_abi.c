@@ -107,6 +107,7 @@ typedef void (*fn_set_position)(JceScriptApi *, JceScriptEntity,
 typedef void (*fn_move_axis)(JceScriptApi *, float *);
 typedef bool (*fn_stat_flush)(JceScriptApi *);
 typedef void (*fn_viewport_size)(JceScriptApi *, float [2]);
+typedef bool (*fn_save_release)(JceScriptApi *, const char *);
 typedef JceScriptEntity (*fn_find_with_tag)(JceScriptApi *, const char *);
 typedef int (*fn_raycast_all)(JceScriptApi *, const float *, const float *,
                               float, uint32_t, bool, JceScriptEntity *, int);
@@ -771,16 +772,22 @@ static void test_owned_strings_are_copied_and_released(void)
  *  a zero-filled tail cannot make "absent" true for the wrong reason.
  * ================================================================== */
 
+static bool m_poison_save_release(void *user, const char *request)
+{
+    (void)user; (void)request;
+    g_poison_called = true;
+    return true;
+}
 static void test_a_short_host_is_never_read_past_its_end(void)
 {
     JceScriptHost full;
     JceScriptApi *api;
     unsigned char *shorter;
-    void (*poison)(void) = m_poison;
+    bool (*poison)(void *, const char *) = m_poison_save_release;
     size_t trunc = offsetof(JceScriptHost, JCE_SCRIPT_API_TAIL_MEMBER);
     size_t tail_slots = 8u, i;
     /* Pin the newest withheld callback and its actual output prototype. */
-    TEST_ASSERT_EQUAL_STRING_MESSAGE("jce_script_api_get_viewport_size",
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("jce_script_api_save_release",
         JCE_SCRIPT_API_TAIL_ENTRY,
         "the manifest tail moved; re-type this negative call to its new prototype");
     TEST_ASSERT_TRUE_MESSAGE(sizeof(JceScriptHost) > trunc,
@@ -796,17 +803,13 @@ static void test_a_short_host_is_never_read_past_its_end(void)
     api = open_with((const JceScriptHost *)shorter, trunc);
     TEST_ASSERT_NOT_NULL(api);
 
-    /* The absent output tail must zero both dimensions without consulting
-     * poison immediately after the caller's sized host object. */
-    float extent[2] = {77.0f, 88.0f};
-    ((fn_viewport_size)must_sym(JCE_SCRIPT_API_TAIL_ENTRY))(api, extent);
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, extent[0]);
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, extent[1]);
+    /* Typed newest callback must stay absent without consulting the poison
+     * immediately after the caller's sized host object. */
+    TEST_ASSERT_FALSE(((fn_save_release)must_sym(JCE_SCRIPT_API_TAIL_ENTRY))(
+        api, "fedcba9876543210"));
     TEST_ASSERT_FALSE_MESSAGE(g_poison_called,
         "the library read past the caller's shorter host: the tail entry "
         "called what followed the caller's object");
-    TEST_ASSERT_EQUAL_INT(0, g_mock.viewport_size_calls);
-
     /* And the members the short host DOES carry still work. */
     TEST_ASSERT_EQUAL_UINT64(7u,
         ((fn_find_with_tag)must_sym("jce_script_api_find_with_tag"))(api, "player"));

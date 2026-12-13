@@ -435,6 +435,12 @@ use the target's `authoring/` directory.
 
 Without an explicit shaderc override, native configure first validates the current admitted CMake cache's absolute JCE_SHADERC_EXECUTABLE with the existing execution check. An absent, ambiguous, relative or unusable cached value falls back to the existing host-tool resolver. Explicit JCE_SHADERC_EXECUTABLE/BGFX_SHADERC priority and empty-value behavior remain unchanged. Reusing the compiler does not guarantee shader-cache hits: compiler bytes, input bytes and declared argument/input addresses still participate in keys.
 
+Fine shader-cache proofs must cover both the native local directory and the
+preprocessor's raw last-`/` prefix, including mixed Windows separators, without
+changing compiler arguments. Revise the proof-policy key when semantics change.
+Fake-compiler controls are CPU evidence; separately verify an actual shaderc
+cold MISS and warm HIT before admitting a cache cohort.
+
 Existing cache cleanup protects declared projects before deletion. Editor and
 SDK `--clean` routes share a bounded, no-follow ownership scan of all requested
 roots before removing either root. A nested `jce_project.json`, ambiguous roots
@@ -443,3 +449,14 @@ Do not remove the manifest or move source merely to make cleanup pass. Existing
 projects inside historical caches remain protected; this guard is not a source
 migration or an atomic concurrent-filesystem guarantee. See the generated
 output-layout contract for the exact boundary.
+
+## Selected application asset reuse
+
+The existing app --asset-closure and Dist selected-PAK owner reuse only complete
+path/content, target/options, SDK/tool, identity and key-digest inputs. Every hit
+runs the current public authenticated deep inspector and the selected-source
+ledger checks against the actual cached bytes. Missing, changed, corrupt or
+ambiguous proof rebuilds through the same packing path. Preserve fresh graph
+admission; a local cache stamp is not authentication or native game acceptance.
+Failed repacks restore known prior outputs through same-directory renames and
+retain failure evidence. Cache reuse is a build-time result, not a GPU/FPS claim.

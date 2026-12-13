@@ -95,9 +95,11 @@ RULES THAT SURVIVE THE SPLIT — read these before writing an emitter
    differently owes the same guarantee in its own spelling — and owes a test
    that fails when it is missing (`emit_lua.py` names its own).
 
-3. `owned_string_release` KEEPS A SEPARATE NULL CHECK ON THE RELEASE MEMBER.
-   Same reason as (2), one level finer: a partial host may supply the producer
-   and not the releaser.  Neutral requirement, per-backend spelling.
+3. `owned_string_release` ADMITS THE PRODUCER ONLY WITH ITS RELEASE MEMBER.
+   A partial host may supply the producer and not the releaser; such a pair
+   answers absent without producing an allocation that cannot be retired.
+   Retire every produced value even when VM copying fails. Neutral requirement,
+   per-backend spelling; Lua needs a protected operation for allocation errors.
 
 4. GENERATED ARTEFACTS ARE COMMITTED, NOT BUILT.  `engine/CMakeLists.txt:43`
    globs sources at CONFIGURE time, so a `.c` produced during the build joins
@@ -123,7 +125,9 @@ from __future__ import annotations
 import difflib
 import importlib.util
 import json
+import os
 import re
+import tempfile
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -358,6 +362,16 @@ def script_in_params(m: HostMember, ent: dict) -> list[Param]:
     return [p for p in in_params(m) if cap is None or p.name != cap.name]
 
 
+def js_byte_span(m: HostMember) -> tuple[Param, Param] | None:
+    """Derive a terminal pointer/length pair borrowed by a JS host callback."""
+    spans = [p for p in in_params(m) if p.c_type == "const uint8_t *"]
+    if not spans:
+        return None
+    if len(spans) != 1 or m.params[-2] != spans[0] or m.params[-1].c_type != "uint32_t" or m.params[-1].arity:
+        raise ValueError(f"{m.name}: byte view must end in const uint8_t * and uint32_t length")
+    return spans[0], m.params[-1]
+
+
 def c_literal(v) -> str:
     """A manifest scalar rendered as a C literal.
 
@@ -416,6 +430,17 @@ class ScriptBackend:
         `register_binding(` and `l_*(lua_State *L)`, which mean nothing to a
         Python or Java TU."""
         return []
+
+
+    def validate_prospective(self, members: list[HostMember], man: dict,
+                             c_text: str, generated: dict[Path, str]) -> list[str]:
+        """Validate an explicit in-memory transaction, without publishing it.
+
+        Most backends have no generated-input dependency. Backends that do must
+        explicitly consume the supplied output, rather than stale disk bytes.
+        Normal check mode continues to call validate() against actual files.
+        """
+        return self.validate(members, man, c_text)
 
 
 _BACKENDS_CACHE: list[ScriptBackend] | None = None
@@ -501,7 +526,7 @@ def claimed_members(man: dict) -> set[str]:
     """Every member any bucket claims -- expose (plus its release member),
     hand_written (plus its also_reaches member), internal."""
     out: set[str] = set()
-    for e in man["expose"]:
+    for e in man["expose"] + man.get("js_expose", []):
         out.add(e["vtable"])
         if e.get("release"):
             out.add(e["release"])
@@ -558,7 +583,7 @@ def _idents(text: str) -> set[str]:
 def _entry_blobs(man: dict) -> list[tuple[str, str]]:
     """(label, all prose in that entry) for every citable region."""
     out = [("_comment", " ".join(man.get("_comment", [])))]
-    for bucket in ("expose", "hand_written", "constants"):
+    for bucket in ("expose", "js_expose", "hand_written", "constants"):
         for e in man.get(bucket, []):
             text = " ".join(v for v in e.values() if isinstance(v, str))
             out.append((f"{bucket}[{e['name']}]", text))
@@ -603,14 +628,15 @@ def check_citations(man: dict, c_text: str, header_text: str) -> list[str]:
     if seen != total:
         problems.append(
             f"the citation check saw {seen} of {total} jce_script.*:NNN "
-            f"citations -- one is outside expose / hand_written / constants / "
+            f"citations -- one is outside expose / js_expose / hand_written / constants / "
             f"_comment, where nothing checks it")
     return problems
 
 
 def validate(members: list[HostMember], man: dict, c_text: str,
              header_text: str | None = None,
-             backends: list[ScriptBackend] | None = None) -> list[str]:
+             backends: list[ScriptBackend] | None = None,
+             prospective: dict[Path, str] | None = None) -> list[str]:
     """Conditions 3, 4, 8 and the local citation check, plus every registered
     backend's own conditions.  Returns human-readable failures; empty is clean.
 
@@ -623,7 +649,10 @@ def validate(members: list[HostMember], man: dict, c_text: str,
     totals = man["declared_totals"]
 
     # --- condition 3: the member exists, and shape is LEGAL for its signature
-    for e in man["expose"]:
+    js_entries = man.get("js_expose", [])
+    common_names = {e["name"] for e in man["expose"]}
+    js_names: set[str] = set()
+    for e in man["expose"] + js_entries:
         m = by_name.get(e["vtable"])
         if m is None:
             problems.append(
@@ -641,6 +670,19 @@ def validate(members: list[HostMember], man: dict, c_text: str,
         if e.get("release") and e["release"] not in by_name:
             problems.append(
                 f"expose[{e['name']}]: release member '{e['release']}' does not exist")
+        if e in js_entries:
+            if e["name"] in common_names or e["name"] in js_names:
+                problems.append(f"js_expose[{e['name']}]: duplicate JavaScript binding")
+            js_names.add(e["name"])
+            try:
+                span = js_byte_span(m)
+            except ValueError as exc:
+                problems.append(str(exc))
+            else:
+                if span and (e["shape"] != "value_return" or set(e) & MODIFIERS):
+                    problems.append(f"js_expose[{e['name']}]: byte views require an unmodified value_return")
+        elif any(p.c_type == "const uint8_t *" for p in in_params(m)):
+            problems.append(f"expose[{e['name']}]: byte views are supported in js_expose")
         # The modifier vocabulary, closed the same way the shapes are.  An
         # unrecognised key is not a harmless extra: every emitter reads
         # modifiers by exact name with .get(), so `clampmin` or `optionals`
@@ -659,7 +701,7 @@ def validate(members: list[HostMember], man: dict, c_text: str,
         if m.name not in claimed:
             problems.append(
                 f"host member '{m.name}' (index {m.index}) has NO exposure "
-                f"decision: add it to expose / hand_written / internal in "
+                f"decision: add it to expose / js_expose / hand_written / internal in "
                 f"{MANIFEST.relative_to(REPO_ROOT).as_posix()}")
     dangling = sorted(claimed - set(by_name))
     for name in dangling:
@@ -683,12 +725,15 @@ def validate(members: list[HostMember], man: dict, c_text: str,
     # structurally broken, every backend answer computed from it would be about
     # a file that cannot be generated anyway.  Fix the name, run again, get the
     # rest.
-    if dangling:
+    if dangling or problems:
         return problems
 
     # --- every backend's own conditions, in discovery order
     for backend in (discover_backends() if backends is None else backends):
-        problems += backend.validate(members, man, c_text)
+        if prospective is None:
+            problems += backend.validate(members, man, c_text)
+        else:
+            problems += backend.validate_prospective(members, man, c_text, prospective)
 
     # --- condition 9 (local): the prose's line citations still point at code
     problems += check_citations(
@@ -699,12 +744,13 @@ def validate(members: list[HostMember], man: dict, c_text: str,
     counted = {
         "host_members": len(members),
         "expose": len(man["expose"]),
+        "js_expose": len(js_entries),
         "hand_written": len(man["hand_written"]),
         "constants": len(man["constants"]),
         "table_keys": len(man["expose"]) + len(man["hand_written"]) + len(man["constants"]),
     }
     gen_members = set()
-    for e in man["expose"]:
+    for e in man["expose"] + js_entries:
         gen_members.add(e["vtable"])
         if e.get("release"):
             gen_members.add(e["release"])
@@ -741,10 +787,10 @@ def emit_api_json(members: list[HostMember], man: dict) -> str:
                 ps.append(f"{p.c_type} {p.name}")
         return f"{m.ret} (*)({', '.join(ps)})"
 
-    entries = []
-    for e in man["expose"]:
+    def entry(e: dict, js_only: bool = False) -> dict:
         m = by[e["vtable"]]
-        entries.append({
+        span = js_byte_span(m) if js_only else None
+        return {
             **e,
             "vtable_index": m.index,
             "c_signature": sig(m),
@@ -754,11 +800,11 @@ def emit_api_json(members: list[HostMember], man: dict) -> str:
             # with the emitted body.  test_api_json_params_match_the_emitted
             # _lua_arity is what fails.
             "params": [{"name": p.name, "c_type": p.c_type, "role": "in"}
-                       for p in script_in_params(m, e)],
+                       for p in script_in_params(m, e) if not span or p != span[1]],
             "out_params": [{"name": p.name, "c_type": p.c_type, "arity": p.arity}
                            for p in out_params(m)],
             "nullable_host_member": True,
-        })
+        }
     doc = {
         "script_api_version": man["script_api_version"],
         "_generated_by": "python tools/scriptgen/gen_script_bindings.py --write",
@@ -769,7 +815,8 @@ def emit_api_json(members: list[HostMember], man: dict) -> str:
         "declared_totals": man["declared_totals"],
         "constants": man["constants"],
         "hand_written": man["hand_written"],
-        "expose": entries,
+        "expose": [entry(e) for e in man["expose"]],
+        "js_expose": [entry(e, js_only=True) for e in man.get("js_expose", [])],
     }
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
@@ -783,7 +830,7 @@ def core_artefacts(members: list[HostMember], man: dict) -> list[Artefact]:
 def check_append_only(old: dict, new: dict) -> list[str]:
     """Condition 6.  REMOVED / renamed / since-changed fail; ADDED passes."""
     problems = []
-    for bucket in ("expose", "hand_written", "constants"):
+    for bucket in ("expose", "js_expose", "hand_written", "constants"):
         o = {e["name"]: e for e in old.get(bucket, [])}
         n = {e["name"]: e for e in new.get(bucket, [])}
         for name in sorted(set(o) - set(n)):
@@ -807,6 +854,105 @@ def check_append_only(old: dict, new: dict) -> list[str]:
 def write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def publish_artefacts(want: list[tuple[Path, str]]) -> list[Path]:
+    """Stage validated outputs, publish changed bytes, and roll back IO failure.
+
+    This is a process-local transaction, not crash/power-loss atomicity across
+    files. Preserve old absence as well as bytes. No unchanged file is rewritten.
+    """
+    desired: dict[Path, bytes] = {}
+    for path, text in want:
+        path = path.resolve()
+        if not path.is_relative_to(REPO_ROOT.resolve()):
+            raise ValueError(f"generated output escapes repository: {path}")
+        if path in desired:
+            raise ValueError(f"duplicate generated output: {path}")
+        desired[path] = text.encode("utf-8")
+    before = {p: p.read_bytes() if p.exists() else None for p in desired}
+    changed = [p for p, data in desired.items() if before[p] != data]
+    staged: dict[Path, Path] = {}
+    published: list[Path] = []
+
+    def stage(path: Path, data: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = None
+        temporary = None
+        failure: BaseException | None = None
+        try:
+            stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".",
+                                                  suffix=".tmp", delete=False)
+            temporary = Path(stream.name)
+            stream.write(data)
+        except BaseException as exc:
+            failure = exc
+        finally:
+            # Buffered writes can fail only at flush/close. Close exactly once,
+            # retaining the original write failure if close also refuses.
+            if stream is not None:
+                try:
+                    stream.close()
+                except BaseException as close:
+                    if failure is None:
+                        failure = close
+                    else:
+                        failure.add_note(f"generated staging close also failed: {temporary}: {close}")
+            if failure is not None and temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError as cleanup:
+                    failure.add_note(f"generated staging cleanup incomplete: {temporary}: {cleanup}")
+        if failure is not None:
+            raise failure
+        return temporary
+
+    publication_failure: BaseException | None = None
+    try:
+        try:
+            for path in changed:
+                staged[path] = stage(path, desired[path])
+            for path in changed:
+                os.replace(staged[path], path)
+                published.append(path)
+        except OSError as exc:
+            failures: list[str] = []
+            for path in reversed(published):
+                try:
+                    if before[path] is None:
+                        path.unlink()
+                    else:
+                        restore = stage(path, before[path])
+                        try:
+                            os.replace(restore, path)
+                        finally:
+                            restore.unlink(missing_ok=True)
+                except OSError as rollback:
+                    failures.append(f"{path}: {rollback}")
+                    failures.extend(getattr(rollback, "__notes__", ()))
+            if failures:
+                raise OSError("generated-output rollback incomplete: " + "; ".join(failures)) from exc
+            raise
+    except BaseException as exc:
+        publication_failure = exc
+        raise
+    finally:
+        cleanup_failure: OSError | None = None
+        for temporary in staged.values():
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as cleanup:
+                note = f"generated staging cleanup incomplete: {temporary}: {cleanup}"
+                if publication_failure is not None:
+                    publication_failure.add_note(note)
+                elif cleanup_failure is None:
+                    cleanup_failure = cleanup
+                    cleanup_failure.add_note(note)
+                else:
+                    cleanup_failure.add_note(note)
+        if cleanup_failure is not None:
+            raise cleanup_failure
+    return changed
 
 
 # The suite lives under tests/, which this repository does not track.  On a

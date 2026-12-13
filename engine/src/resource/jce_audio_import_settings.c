@@ -3,6 +3,7 @@
  */
 
 #include "jce_audio_import_settings.h"
+#include "media/midi/jce_midi_format.h"
 
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_json.h>
@@ -48,16 +49,23 @@ bool jce_audio_import_settings_load(const char *audio_path,
         return false;
     }
 
+    bool ok = jce_audio_import_settings_from_json(root, out);
+    jce_json_free(root);
+    return ok;
+}
+
+bool jce_audio_import_settings_from_json(const JceJson *root, JceAudioImportSettings *out)
+{
+    if (!out) return false;
+    jce_audio_import_settings_default(out);
+    if (!root) return false;
     /* kind 2 = audio in the panel's enum (0 texture, 1 model).  A sidecar for
      * another kind carries entirely different keys, so reading it would leave
      * every field at its default -- harmless but meaningless, and it would
      * make `present` lie.  Refusing is the honest answer, and it is the same
      * rule jce_model_import_settings_load applies to kind 1. */
     const int kind = (int)jce_json_get_number(root, "kind", -1.0);
-    if (kind != 2) {
-        jce_json_free(root);
-        return false;
-    }
+    if (kind != 2) return false;
 
     const int mode = jce_json_get_int(root, "cook_mode", JCE_AUDIO_COOK_AUTO);
     /* An out-of-range mode reads as AUTO rather than indexing the switch with
@@ -77,7 +85,6 @@ bool jce_audio_import_settings_load(const char *audio_path,
     out->sample_rate = (rate > 0.0 && rate <= 768000.0) ? (uint32_t)rate : 0u;
 
     out->present = true;
-    jce_json_free(root);
     return true;
 }
 
@@ -98,4 +105,20 @@ bool jce_audio_import_should_cook(const JceAudioImportSettings *s,
         return source_bytes > 0 &&
                source_bytes < (uint64_t)JCE_AUDIO_COOK_AUTO_MAX_BYTES;
     }
+}
+
+bool jce_audio_import_render_midi(const JceAudioImportSettings *s)
+{
+    return s->cook_mode == JCE_AUDIO_COOK_ALWAYS ||
+           (s->cook_mode == JCE_AUDIO_COOK_AUTO && (s->force_mono || s->sample_rate));
+}
+
+uint32_t jce_audio_import_midi_pcm_revision(const uint8_t *sidecar, size_t size)
+{
+    if (!sidecar || !size) return 0;
+    JceJson *root = jce_json_parse((const char *)sidecar, size);
+    JceAudioImportSettings settings;
+    (void)jce_audio_import_settings_from_json(root, &settings);
+    jce_json_free(root);
+    return jce_audio_import_render_midi(&settings) ? JCE_MIDI_PCM_REVISION : 0;
 }

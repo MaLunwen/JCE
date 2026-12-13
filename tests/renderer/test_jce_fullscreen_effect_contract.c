@@ -168,6 +168,34 @@ static void test_history_key_changes_on_contract_inputs(void)
         "camera motion must invalidate non-reprojected history");
 }
 
+static void test_direct_present_requires_full_size_stateless_replacement(void)
+{
+    JceFullscreenEffectPassDesc pass = jce_fullscreen_effect_pass_desc_default();
+    JceFullscreenEffectFrameDesc frame = jce_fullscreen_effect_frame_desc_default();
+    pass.enabled = true;
+    pass.output_format = JCE_RENDER_FORMAT_RGBA8;
+    frame.width = 2560;
+    frame.height = 1600;
+    TEST_ASSERT_TRUE(jce_fullscreen_effect_can_present(&pass, &frame));
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_present(NULL, &pass, &frame));
+    pass.use_history = true;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+    pass.use_history = false;
+    pass.blend = JCE_FULLSCREEN_EFFECT_ALPHA;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+    pass.blend = JCE_FULLSCREEN_EFFECT_REPLACE;
+    pass.output_format = JCE_RENDER_FORMAT_RGBA16F;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+    pass.output_format = JCE_RENDER_FORMAT_RGBA8;
+    pass.resolution_scale = 0.5f;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+    pass.resolution_scale = 1.0f;
+    frame.width = 8193;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+    frame.width = 0;
+    TEST_ASSERT_FALSE(jce_fullscreen_effect_can_present(&pass, &frame));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -179,5 +207,6 @@ int main(void)
     RUN_TEST(test_required_replace_conflict_is_exact);
     RUN_TEST(test_uniform_pack_uses_documented_screen_convention);
     RUN_TEST(test_history_key_changes_on_contract_inputs);
+    RUN_TEST(test_direct_present_requires_full_size_stateless_replacement);
     return UNITY_END();
 }

@@ -1,0 +1,85 @@
+--- a/renderer_gl.cpp
++++ b/renderer_gl.cpp
+@@ -3536,6 +3536,8 @@
+ 
+ 		void createProgram(ProgramHandle _handle, ShaderHandle _vsh, ShaderHandle _fsh) override
+ 		{
++			m_depthPairs[_handle.idx].vs = _vsh;
++			m_depthPairs[_handle.idx].fs = _fsh;
+ 			ShaderGL dummyFragmentShader;
+ 			m_program[_handle.idx].create(m_shaders[_vsh.idx], isValid(_fsh) ? m_shaders[_fsh.idx] : dummyFragmentShader);
+ 			if (isValid(_fsh) && m_materialFs[_fsh.idx].m_id && m_material.ready())
+@@ -3553,6 +3555,7 @@
+ 		void destroyProgram(ProgramHandle _handle) override
+ 		{
+ 			finishProgramLinks();
++			retireDepthPair(_handle.idx);
+ 			MaterialProgram*& alt = m_materialPrograms[_handle.idx];
+ 			if (alt)
+ 			{
+@@ -5159,6 +5162,8 @@
+ 
+ 		uint16_t m_numWindows;
+ 		FrameBufferHandle m_windows[BGFX_CONFIG_MAX_FRAME_BUFFERS];
++
++#include "jce_webgl_depth.inl"
+ 
+ 		IndexBufferGL m_indexBuffers[BGFX_CONFIG_MAX_INDEX_BUFFERS];
+ 		VertexBufferGL m_vertexBuffers[BGFX_CONFIG_MAX_VERTEX_BUFFERS];
+@@ -5269,6 +5274,24 @@
+ 	};
+ 
+ 	RendererContextGL* s_renderGL;
++
++	extern "C" int jce_browser_prime_gl_program(uint16_t color, uint16_t depth)
++	{
++		if (!s_renderGL || color >= BGFX_CONFIG_MAX_PROGRAMS || color == depth) return 0;
++		if (depth != UINT16_MAX)
++		{
++			if (depth >= BGFX_CONFIG_MAX_PROGRAMS) return 0;
++			s_renderGL->m_depthPairs[depth].provider = true;
++		}
++		auto& pair = s_renderGL->m_depthPairs[color];
++		if (pair.source != depth)
++		{
++			pair.source = depth;
++			pair.dirty = true;
++			s_renderGL->m_pendingDepthPairs = true;
++		}
++		return 1;
++	}
+ 
+ 	RendererContextI* rendererCreate(const Init& _init)
+ 	{
+@@ -8013,6 +8036,7 @@
+ 		GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
+ 		GL_CHECK(glFrontFace(GL_CW) );
+ 
++		prepareDepthPairs();
+ 		updateResolution(_render->m_resolution);
+ 
+ 		int64_t timeBegin = bx::getHPCounter();
+@@ -8119,6 +8143,7 @@
+ 			GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_msaaBackBufferFbo) );
+ 
+ 			viewState.m_rect = _render->m_view[0].m_rect;
++			int32_t primedUntil = 0;
+ 			int32_t numItems = _render->m_numRenderItems;
+ 
+ 			for (int32_t item = 0; item < numItems;)
+@@ -8724,6 +8749,15 @@
+ 				{
+ 					ProgramGL& program = *activeProgram;
+ 
++					// Only the live opaque specialization proves zero alpha mode and LOD fade.
++					ProgramGL* prime = m_depthPairs[currentProgram.idx].program;
++					if (prime && item > primedUntil && prim.m_type == GL_TRIANGLES
++					&&  selected != &m_program[currentProgram.idx])
++					{
++						primedUntil = primeDepthRun(_render, viewState, boundProgram, program,
++							*prime, key, draw, item - 1, numItems);
++					}
++
+ 					if (constantsChanged
+ 					&&  NULL != program.m_constantBuffer)
+ 					{

@@ -1,0 +1,1495 @@
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -1,3 +1,6 @@
++#include <emscripten/emscripten.h>
++#include <stdlib.h>
++#include <stdio.h>
+ /*
+  * Copyright 2011-2026 Branimir Karadzic. All rights reserved.
+  * License: https://github.com/bkaradzic/bgfx/blob/master/LICENSE
+@@ -220,118 +223,110 @@
+ 		WGPUTextureFormat m_fmtSrgb;
+ 		WGPUTextureSampleType m_samplerType;
+ 		bool m_blendable;
+-		WGPUTextureComponentSwizzle m_mapping;
+ 	};
+ 
+ 	static const TextureFormatInfo s_textureFormat[] =
+ 	{
+-#define $_ WGPUComponentSwizzle_Undefined
+-#define $0 WGPUComponentSwizzle_Zero
+-#define $1 WGPUComponentSwizzle_One
+-#define $R WGPUComponentSwizzle_R
+-#define $G WGPUComponentSwizzle_G
+-#define $B WGPUComponentSwizzle_B
+-#define $A WGPUComponentSwizzle_A
+-		{ WGPUTextureFormat_BC1RGBAUnorm,        WGPUTextureFormat_BC1RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC1
+-		{ WGPUTextureFormat_BC2RGBAUnorm,        WGPUTextureFormat_BC2RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC2
+-		{ WGPUTextureFormat_BC3RGBAUnorm,        WGPUTextureFormat_BC3RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC3
+-		{ WGPUTextureFormat_BC4RUnorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC4
+-		{ WGPUTextureFormat_BC5RGUnorm,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC5
+-		{ WGPUTextureFormat_BC6HRGBFloat,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC6H
+-		{ WGPUTextureFormat_BC7RGBAUnorm,        WGPUTextureFormat_BC7RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BC7
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ETC1
+-		{ WGPUTextureFormat_ETC2RGB8Unorm,       WGPUTextureFormat_ETC2RGB8UnormSrgb,   WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ETC2
+-		{ WGPUTextureFormat_ETC2RGBA8Unorm,      WGPUTextureFormat_ETC2RGBA8UnormSrgb,  WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ETC2A
+-		{ WGPUTextureFormat_ETC2RGB8A1Unorm,     WGPUTextureFormat_ETC2RGB8A1UnormSrgb, WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ETC2A1
+-		{ WGPUTextureFormat_EACR11Unorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // EACR11
+-		{ WGPUTextureFormat_EACR11Snorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // EACR11S
+-		{ WGPUTextureFormat_EACRG11Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // EACRG11
+-		{ WGPUTextureFormat_EACRG11Snorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // EACRG11S
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC12
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC14
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC12A
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC14A
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC22
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // PTC24
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ATC
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ATCE
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ATCI
+-		{ WGPUTextureFormat_ASTC4x4Unorm,        WGPUTextureFormat_ASTC4x4UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC4x4
+-		{ WGPUTextureFormat_ASTC5x4Unorm,        WGPUTextureFormat_ASTC5x4UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC5x4
+-		{ WGPUTextureFormat_ASTC5x5Unorm,        WGPUTextureFormat_ASTC5x5UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC5x5
+-		{ WGPUTextureFormat_ASTC6x5Unorm,        WGPUTextureFormat_ASTC6x5UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC6x5
+-		{ WGPUTextureFormat_ASTC6x6Unorm,        WGPUTextureFormat_ASTC6x6UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC6x6
+-		{ WGPUTextureFormat_ASTC8x5Unorm,        WGPUTextureFormat_ASTC8x5UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC8x5
+-		{ WGPUTextureFormat_ASTC8x6Unorm,        WGPUTextureFormat_ASTC8x6UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC8x6
+-		{ WGPUTextureFormat_ASTC8x8Unorm,        WGPUTextureFormat_ASTC8x8UnormSrgb,    WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC8x8
+-		{ WGPUTextureFormat_ASTC10x5Unorm,       WGPUTextureFormat_ASTC10x5UnormSrgb,   WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC10x5
+-		{ WGPUTextureFormat_ASTC10x6Unorm,       WGPUTextureFormat_ASTC10x6UnormSrgb,   WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC10x6
+-		{ WGPUTextureFormat_ASTC10x8Unorm,       WGPUTextureFormat_ASTC10x8UnormSrgb,   WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC10x8
+-		{ WGPUTextureFormat_ASTC10x10Unorm,      WGPUTextureFormat_ASTC10x10UnormSrgb,  WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC10x10
+-		{ WGPUTextureFormat_ASTC12x10Unorm,      WGPUTextureFormat_ASTC12x10UnormSrgb,  WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC12x10
+-		{ WGPUTextureFormat_ASTC12x12Unorm,      WGPUTextureFormat_ASTC12x12UnormSrgb,  WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // ASTC12x12
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Undefined,         false, { $_, $_, $_, $_ } }, // Unknown
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R1
+-		{ WGPUTextureFormat_R8Unorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $0, $0, $0, $R } }, // A8
+-		{ WGPUTextureFormat_R8Unorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R8
+-		{ WGPUTextureFormat_R8Sint,              WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R8I
+-		{ WGPUTextureFormat_R8Uint,              WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R8U
+-		{ WGPUTextureFormat_R8Snorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R8S
+-		{ WGPUTextureFormat_R16Unorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R16
+-		{ WGPUTextureFormat_R16Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R16I
+-		{ WGPUTextureFormat_R16Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R16U
+-		{ WGPUTextureFormat_R16Float,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R16F
+-		{ WGPUTextureFormat_R16Snorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R16S
+-		{ WGPUTextureFormat_R32Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R32I
+-		{ WGPUTextureFormat_R32Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R32U
+-		{ WGPUTextureFormat_R32Float,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // R32F
+-		{ WGPUTextureFormat_RG8Unorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG8
+-		{ WGPUTextureFormat_RG8Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG8I
+-		{ WGPUTextureFormat_RG8Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG8U
+-		{ WGPUTextureFormat_RG8Snorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG8S
+-		{ WGPUTextureFormat_RG16Unorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG16
+-		{ WGPUTextureFormat_RG16Sint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG16I
+-		{ WGPUTextureFormat_RG16Uint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG16U
+-		{ WGPUTextureFormat_RG16Float,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG16F
+-		{ WGPUTextureFormat_RG16Snorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG16S
+-		{ WGPUTextureFormat_RG32Sint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG32I
+-		{ WGPUTextureFormat_RG32Uint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG32U
+-		{ WGPUTextureFormat_RG32Float,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // RG32F
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB8
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB8I
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB8U
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB8S
+-		{ WGPUTextureFormat_RGB9E5Ufloat,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB9E5F
+-		{ WGPUTextureFormat_BGRA8Unorm,          WGPUTextureFormat_BGRA8UnormSrgb,      WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BGRA8
+-		{ WGPUTextureFormat_RGBA8Unorm,          WGPUTextureFormat_RGBA8UnormSrgb,      WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA8
+-		{ WGPUTextureFormat_RGBA8Sint,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA8I
+-		{ WGPUTextureFormat_RGBA8Uint,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA8U
+-		{ WGPUTextureFormat_RGBA8Snorm,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA8S
+-		{ WGPUTextureFormat_RGBA16Unorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA16
+-		{ WGPUTextureFormat_RGBA16Sint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA16I
+-		{ WGPUTextureFormat_RGBA16Uint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA16U
+-		{ WGPUTextureFormat_RGBA16Float,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA16F
+-		{ WGPUTextureFormat_RGBA16Snorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA16S
+-		{ WGPUTextureFormat_RGBA32Sint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA32I
+-		{ WGPUTextureFormat_RGBA32Uint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA32U
+-		{ WGPUTextureFormat_RGBA32Float,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // RGBA32F
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // B5G6R5
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // R5G6B5
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BGRA4
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGBA4
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // BGR5A1
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB5A1
+-		{ WGPUTextureFormat_RGB10A2Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RGB10A2
+-		{ WGPUTextureFormat_RG11B10Ufloat,       WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true,  { $_, $_, $_, $_ } }, // RG11B10F
+-		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Undefined,         false, { $_, $_, $_, $_ } }, // UnknownDepth
+-		{ WGPUTextureFormat_Depth16Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D16
+-		{ WGPUTextureFormat_Depth24Plus,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D24
+-		{ WGPUTextureFormat_Depth24PlusStencil8, WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D24S8
+-		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D32
+-		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D16F
+-		{ WGPUTextureFormat_Depth24Plus,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D24F
+-		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D32F
+-		{ WGPUTextureFormat_Stencil8,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false, { $_, $_, $_, $_ } }, // D0S8
++		{ WGPUTextureFormat_BC1RGBAUnorm,        WGPUTextureFormat_BC1RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true }, // BC1
++		{ WGPUTextureFormat_BC2RGBAUnorm,        WGPUTextureFormat_BC2RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true }, // BC2
++		{ WGPUTextureFormat_BC3RGBAUnorm,        WGPUTextureFormat_BC3RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true }, // BC3
++		{ WGPUTextureFormat_BC4RUnorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // BC4
++		{ WGPUTextureFormat_BC5RGUnorm,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // BC5
++		{ WGPUTextureFormat_BC6HRGBFloat,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // BC6H
++		{ WGPUTextureFormat_BC7RGBAUnorm,        WGPUTextureFormat_BC7RGBAUnormSrgb,    WGPUTextureSampleType_Float,             true }, // BC7
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // ETC1
++		{ WGPUTextureFormat_ETC2RGB8Unorm,       WGPUTextureFormat_ETC2RGB8UnormSrgb,   WGPUTextureSampleType_Float,             true }, // ETC2
++		{ WGPUTextureFormat_ETC2RGBA8Unorm,      WGPUTextureFormat_ETC2RGBA8UnormSrgb,  WGPUTextureSampleType_Float,             true }, // ETC2A
++		{ WGPUTextureFormat_ETC2RGB8A1Unorm,     WGPUTextureFormat_ETC2RGB8A1UnormSrgb, WGPUTextureSampleType_Float,             true }, // ETC2A1
++		{ WGPUTextureFormat_EACR11Unorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // EACR11
++		{ WGPUTextureFormat_EACR11Snorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // EACR11S
++		{ WGPUTextureFormat_EACRG11Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // EACRG11
++		{ WGPUTextureFormat_EACRG11Snorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // EACRG11S
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC12
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC14
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC12A
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC14A
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC22
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // PTC24
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // ATC
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // ATCE
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // ATCI
++		{ WGPUTextureFormat_ASTC4x4Unorm,        WGPUTextureFormat_ASTC4x4UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC4x4
++		{ WGPUTextureFormat_ASTC5x4Unorm,        WGPUTextureFormat_ASTC5x4UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC5x4
++		{ WGPUTextureFormat_ASTC5x5Unorm,        WGPUTextureFormat_ASTC5x5UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC5x5
++		{ WGPUTextureFormat_ASTC6x5Unorm,        WGPUTextureFormat_ASTC6x5UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC6x5
++		{ WGPUTextureFormat_ASTC6x6Unorm,        WGPUTextureFormat_ASTC6x6UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC6x6
++		{ WGPUTextureFormat_ASTC8x5Unorm,        WGPUTextureFormat_ASTC8x5UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC8x5
++		{ WGPUTextureFormat_ASTC8x6Unorm,        WGPUTextureFormat_ASTC8x6UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC8x6
++		{ WGPUTextureFormat_ASTC8x8Unorm,        WGPUTextureFormat_ASTC8x8UnormSrgb,    WGPUTextureSampleType_Float,             true }, // ASTC8x8
++		{ WGPUTextureFormat_ASTC10x5Unorm,       WGPUTextureFormat_ASTC10x5UnormSrgb,   WGPUTextureSampleType_Float,             true }, // ASTC10x5
++		{ WGPUTextureFormat_ASTC10x6Unorm,       WGPUTextureFormat_ASTC10x6UnormSrgb,   WGPUTextureSampleType_Float,             true }, // ASTC10x6
++		{ WGPUTextureFormat_ASTC10x8Unorm,       WGPUTextureFormat_ASTC10x8UnormSrgb,   WGPUTextureSampleType_Float,             true }, // ASTC10x8
++		{ WGPUTextureFormat_ASTC10x10Unorm,      WGPUTextureFormat_ASTC10x10UnormSrgb,  WGPUTextureSampleType_Float,             true }, // ASTC10x10
++		{ WGPUTextureFormat_ASTC12x10Unorm,      WGPUTextureFormat_ASTC12x10UnormSrgb,  WGPUTextureSampleType_Float,             true }, // ASTC12x10
++		{ WGPUTextureFormat_ASTC12x12Unorm,      WGPUTextureFormat_ASTC12x12UnormSrgb,  WGPUTextureSampleType_Float,             true }, // ASTC12x12
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Undefined,         false }, // Unknown
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R1
++		{ WGPUTextureFormat_R8Unorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // A8
++		{ WGPUTextureFormat_R8Unorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R8
++		{ WGPUTextureFormat_R8Sint,              WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R8I
++		{ WGPUTextureFormat_R8Uint,              WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R8U
++		{ WGPUTextureFormat_R8Snorm,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R8S
++		{ WGPUTextureFormat_R16Unorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R16
++		{ WGPUTextureFormat_R16Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R16I
++		{ WGPUTextureFormat_R16Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R16U
++		{ WGPUTextureFormat_R16Float,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R16F
++		{ WGPUTextureFormat_R16Snorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R16S
++		{ WGPUTextureFormat_R32Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R32I
++		{ WGPUTextureFormat_R32Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R32U
++		{ WGPUTextureFormat_R32Float,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // R32F
++		{ WGPUTextureFormat_RG8Unorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG8
++		{ WGPUTextureFormat_RG8Sint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG8I
++		{ WGPUTextureFormat_RG8Uint,             WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG8U
++		{ WGPUTextureFormat_RG8Snorm,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG8S
++		{ WGPUTextureFormat_RG16Unorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG16
++		{ WGPUTextureFormat_RG16Sint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG16I
++		{ WGPUTextureFormat_RG16Uint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG16U
++		{ WGPUTextureFormat_RG16Float,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG16F
++		{ WGPUTextureFormat_RG16Snorm,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG16S
++		{ WGPUTextureFormat_RG32Sint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG32I
++		{ WGPUTextureFormat_RG32Uint,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG32U
++		{ WGPUTextureFormat_RG32Float,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // RG32F
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB8
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB8I
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB8U
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB8S
++		{ WGPUTextureFormat_RGB9E5Ufloat,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB9E5F
++		{ WGPUTextureFormat_BGRA8Unorm,          WGPUTextureFormat_BGRA8UnormSrgb,      WGPUTextureSampleType_Float,             true }, // BGRA8
++		{ WGPUTextureFormat_RGBA8Unorm,          WGPUTextureFormat_RGBA8UnormSrgb,      WGPUTextureSampleType_Float,             true }, // RGBA8
++		{ WGPUTextureFormat_RGBA8Sint,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA8I
++		{ WGPUTextureFormat_RGBA8Uint,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA8U
++		{ WGPUTextureFormat_RGBA8Snorm,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA8S
++		{ WGPUTextureFormat_RGBA16Unorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA16
++		{ WGPUTextureFormat_RGBA16Sint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA16I
++		{ WGPUTextureFormat_RGBA16Uint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA16U
++		{ WGPUTextureFormat_RGBA16Float,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA16F
++		{ WGPUTextureFormat_RGBA16Snorm,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA16S
++		{ WGPUTextureFormat_RGBA32Sint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA32I
++		{ WGPUTextureFormat_RGBA32Uint,          WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA32U
++		{ WGPUTextureFormat_RGBA32Float,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // RGBA32F
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // B5G6R5
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // R5G6B5
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // BGRA4
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGBA4
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // BGR5A1
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB5A1
++		{ WGPUTextureFormat_RGB10A2Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RGB10A2
++		{ WGPUTextureFormat_RG11B10Ufloat,       WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Float,             true }, // RG11B10F
++		{ WGPUTextureFormat_Undefined,           WGPUTextureFormat_Undefined,           WGPUTextureSampleType_Undefined,         false }, // UnknownDepth
++		{ WGPUTextureFormat_Depth16Unorm,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D16
++		{ WGPUTextureFormat_Depth24Plus,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D24
++		{ WGPUTextureFormat_Depth24PlusStencil8, WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D24S8
++		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D32
++		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D16F
++		{ WGPUTextureFormat_Depth24Plus,         WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D24F
++		{ WGPUTextureFormat_Depth32Float,        WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D32F
++		{ WGPUTextureFormat_Stencil8,            WGPUTextureFormat_Undefined,           WGPUTextureSampleType_UnfilterableFloat, false }, // D0S8
+ #undef $_
+ #undef $0
+ #undef $1
+@@ -389,20 +384,8 @@
+ 		{ LANGUAGE_FEATURE(Packed4x8IntegerDotProduct),           true, false },
+ 		{ LANGUAGE_FEATURE(UnrestrictedPointerParameters),        true, false },
+ 		{ LANGUAGE_FEATURE(PointerCompositeAccess),               true, false },
+-		{ LANGUAGE_FEATURE(UniformBufferStandardLayout),          true, false },
+-		{ LANGUAGE_FEATURE(SubgroupId),                           true, false },
+-		{ LANGUAGE_FEATURE(TextureAndSamplerLet),                 true, false },
+-		{ LANGUAGE_FEATURE(ChromiumTestingUnimplemented),         true, false },
+-		{ LANGUAGE_FEATURE(ChromiumTestingUnsafeExperimental),    true, false },
+-		{ LANGUAGE_FEATURE(ChromiumTestingExperimental),          true, false },
+-		{ LANGUAGE_FEATURE(ChromiumTestingShippedWithKillswitch), true, false },
+-		{ LANGUAGE_FEATURE(ChromiumTestingShipped),               true, false },
+-		{ LANGUAGE_FEATURE(SizedBindingArray),                    true, false },
+-		{ LANGUAGE_FEATURE(TexelBuffers),                         true, false },
+-		{ LANGUAGE_FEATURE(ChromiumPrint),                        true, false },
+-		{ LANGUAGE_FEATURE(FragmentDepth),                        true, false },
+-		{ LANGUAGE_FEATURE(ImmediateAddressSpace),                true, false },
+-		{ LANGUAGE_FEATURE(SubgroupUniformity),                   true, false },
++
++
+ 
+ #undef LANGUAGE_FEATURE
+ 	};
+@@ -434,63 +417,17 @@
+ 		{ FEATURE(TextureFormatsTier1),                                  true, false },
+ 		{ FEATURE(TextureFormatsTier2),                                  true, false },
+ 		{ FEATURE(PrimitiveIndex),                                       true, false },
+-		{ FEATURE(TextureComponentSwizzle),                              true, false },
+-		{ FEATURE(DawnInternalUsages),                                   true, false },
+-		{ FEATURE(DawnMultiPlanarFormats),                               true, false },
+-		{ FEATURE(DawnNative),                                           true, false },
+-		{ FEATURE(ChromiumExperimentalTimestampQueryInsidePasses),       true, false },
+-		{ FEATURE(ImplicitDeviceSynchronization),                        true, false },
+-		{ FEATURE(TransientAttachments),                                 true, false },
+-		{ FEATURE(MSAARenderToSingleSampled),                            true, false },
+-		{ FEATURE(D3D11MultithreadProtected),                            true, false },
+-		{ FEATURE(ANGLETextureSharing),                                  true, false },
+-		{ FEATURE(PixelLocalStorageCoherent),                            true, false },
+-		{ FEATURE(PixelLocalStorageNonCoherent),                         true, false },
++
+ 		{ FEATURE(Unorm16TextureFormats),                                true, false },
+-		{ FEATURE(MultiPlanarFormatExtendedUsages),                      true, false },
+-		{ FEATURE(MultiPlanarFormatP010),                                true, false },
+-		{ FEATURE(HostMappedPointer),                                    true, false },
+-		{ FEATURE(MultiPlanarRenderTargets),                             true, false },
+-		{ FEATURE(MultiPlanarFormatNv12a),                               true, false },
+-		{ FEATURE(FramebufferFetch),                                     true, false },
+-		{ FEATURE(BufferMapExtendedUsages),                              true, false },
+-		{ FEATURE(AdapterPropertiesMemoryHeaps),                         true, false },
+-		{ FEATURE(AdapterPropertiesD3D),                                 true, false },
+-		{ FEATURE(AdapterPropertiesVk),                                  true, false },
+-		{ FEATURE(DawnFormatCapabilities),                               true, false },
+-		{ FEATURE(DawnDrmFormatCapabilities),                            true, false },
+-		{ FEATURE(MultiPlanarFormatNv16),                                true, false },
+-		{ FEATURE(MultiPlanarFormatNv24),                                true, false },
+-		{ FEATURE(MultiPlanarFormatP210),                                true, false },
+-		{ FEATURE(MultiPlanarFormatP410),                                true, false },
+-		{ FEATURE(SharedTextureMemoryVkDedicatedAllocation),             true, false },
+-		{ FEATURE(SharedTextureMemoryAHardwareBuffer),                   true, false },
+-		{ FEATURE(SharedTextureMemoryDmaBuf),                            true, false },
+-		{ FEATURE(SharedTextureMemoryOpaqueFD),                          true, false },
+-		{ FEATURE(SharedTextureMemoryZirconHandle),                      true, false },
+-		{ FEATURE(SharedTextureMemoryDXGISharedHandle),                  true, false },
+-		{ FEATURE(SharedTextureMemoryD3D11Texture2D),                    true, false },
+-		{ FEATURE(SharedTextureMemoryIOSurface),                         true, false },
+-		{ FEATURE(SharedTextureMemoryEGLImage),                          true, false },
+-		{ FEATURE(SharedFenceVkSemaphoreOpaqueFD),                       true, false },
+-		{ FEATURE(SharedFenceSyncFD),                                    true, false },
+-		{ FEATURE(SharedFenceVkSemaphoreZirconHandle),                   true, false },
+-		{ FEATURE(SharedFenceDXGISharedHandle),                          true, false },
+-		{ FEATURE(SharedFenceMTLSharedEvent),                            true, false },
+-		{ FEATURE(SharedBufferMemoryD3D12Resource),                      true, false },
+-		{ FEATURE(StaticSamplers),                                       true, false },
+-		{ FEATURE(YCbCrVulkanSamplers),                                  true, false },
+-		{ FEATURE(ShaderModuleCompilationOptions),                       true, false },
+-		{ FEATURE(DawnLoadResolveTexture),                               true, false },
+-		{ FEATURE(DawnPartialLoadResolveTexture),                        true, false },
++
++
++
++
++
+ 		{ FEATURE(MultiDrawIndirect),                                    true, false },
+-		{ FEATURE(DawnTexelCopyBufferRowAlignment),                      true, false },
+-		{ FEATURE(FlexibleTextureViews),                                 true, false },
+-		{ FEATURE(ChromiumExperimentalSubgroupMatrix),                   true, false },
+-		{ FEATURE(SharedFenceEGLSync),                                   true, false },
+-		{ FEATURE(DawnDeviceAllocatorControl),                           true, false },
+-		{ FEATURE(AdapterPropertiesWGPU),                                true, false },
+-		{ FEATURE(SharedBufferMemoryD3D12SharedMemoryFileMappingHandle), true, false },
++
++
++
+ 
+ #undef FEATURE
+ 	};
+@@ -823,6 +760,8 @@
+ 		trace(_message);
+ 	}
+ 
++#include "jce_webgpu_bind_group_cache.h"
++
+ 	struct RendererContextWGPU : public RendererContextI
+ 	{
+ 		RendererContextWGPU()
+@@ -923,7 +862,9 @@
+ 
+ 			bool imported = true;
+ 
+-			m_webgpuDll = bx::dlopen(
++			
++#if USE_WEBGPU_DYNAMIC_LIB
++            m_webgpuDll = bx::dlopen(
+ #if BX_PLATFORM_WINDOWS
+ 				"webgpu_dawn.dll"
+ //				"wgpu_native.dll"
+@@ -947,7 +888,7 @@
+ 
+ 			BX_TRACE("Shared library functions:");
+ 
+-#if USE_WEBGPU_DYNAMIC_LIB
++
+ 
+ #	define WGPU_IGNORE_____(_optional, _func)
+ #	define WGPU_IMPORT_FUNC(_optional, _func)                                 \
+@@ -975,7 +916,6 @@
+ 					WGPUInstanceFeatureName requiredFeatures[] =
+ 					{
+ 						WGPUInstanceFeatureName_TimedWaitAny,
+-						WGPUInstanceFeatureName_ShaderSourceSPIRV,
+ 					};
+ 
+ 					WGPUInstanceDescriptor instanceDesc =
+@@ -1021,7 +961,7 @@
+ 						.completed = false,
+ 					};
+ 
+-					WGPUWaitStatus waitStatus = wgpuInstanceWaitAny(m_instance, 1, &fwi, UINT64_MAX);
++                    WGPUWaitStatus waitStatus = wgpuInstanceWaitAny(m_instance, 1, &fwi, 5000000000ULL);
+ 
+ 					if (WGPUWaitStatus_Success != waitStatus
+ 					||  NULL == m_adapter)
+@@ -1111,7 +1051,6 @@
+ 
+ 						ifSupported(WGPUFeatureName_Unorm16TextureFormats),
+ 
+-						ifSupported(WGPUFeatureName_TextureComponentSwizzle),
+ 						ifSupported(WGPUFeatureName_TextureFormatsTier1),
+ 						ifSupported(WGPUFeatureName_TextureFormatsTier2),
+ 
+@@ -1195,22 +1134,9 @@
+ 
+ 					BX_TRACE("");
+ 
+-					WGPUDawnTogglesDescriptor dawnTogglesDescriptor =
+-					{
+-						.chain =
+-						{
+-							.next  = NULL,
+-							.sType = WGPUSType_DawnTogglesDescriptor,
+-						},
+-						.enabledToggleCount  = enabledTogglesCount,
+-						.enabledToggles      = enabledToggles,
+-						.disabledToggleCount = 0,
+-						.disabledToggles     = NULL,
+-					};
+-
+ 					WGPUDeviceDescriptor deviceDesc =
+ 					{
+-						.nextInChain            = &dawnTogglesDescriptor.chain,
++						.nextInChain            = NULL,
+ 						.label                  = WGPU_STRING_VIEW_INIT,
+ 						.requiredFeatureCount   = requiredFeatureCount,
+ 						.requiredFeatures       = requiredFeatures,
+@@ -1246,7 +1172,7 @@
+ 						.completed = false,
+ 					};
+ 
+-					WGPUWaitStatus waitStatus = wgpuInstanceWaitAny(m_instance, 1, &fwi, UINT64_MAX);
++                    WGPUWaitStatus waitStatus = wgpuInstanceWaitAny(m_instance, 1, &fwi, 5000000000ULL);
+ 
+ 					if (WGPUWaitStatus_Success != waitStatus
+ 					||  NULL == m_device)
+@@ -1254,7 +1180,7 @@
+ 						goto error;
+ 					}
+ 
+-					errorState = ErrorState::DeviceCreated;
++errorState = ErrorState::DeviceCreated;
+ 				}
+ 
+ 				{
+@@ -1382,9 +1308,9 @@
+ 						: _init.resolution.maxFrameLatency
+ 						;
+ 
+-					m_cmd.init(m_device);
+-
+-					errorState = ErrorState::QueueCreated;
++m_cmd.init(m_device);
++
++errorState = ErrorState::QueueCreated;
+ 				}
+ 
+ 				{
+@@ -1398,7 +1324,7 @@
+ 
+ 					if (!headless)
+ 					{
+-						m_backBuffer.create(
++m_backBuffer.create(
+ 							  UINT16_MAX
+ 							, g_platformData.nwh
+ 							, m_resolution.width
+@@ -1410,14 +1336,14 @@
+ 						m_windows[0] = BGFX_INVALID_HANDLE;
+ 						m_numWindows++;
+ 
+-						postReset();
++postReset();
+ 					}
+ 
+ 					errorState = ErrorState::SwapChainCreated;
+ 				}
+ 
+ 				{
+-					m_gpuTimer.init();
++/* Browser timestamp commands are not enabled in the browser provider. */
+ 					m_occlusionQuery.init();
+ 					m_uniformScratchBuffer.createUniform(1<<20, m_maxFrameLatency*2);
+ 				}
+@@ -1427,7 +1353,8 @@
+ 
+ 		error:
+ 			BX_TRACE("errorState %d", errorState);
+-			switch (errorState)
++			fprintf(stderr, "BGFX_WEBGPU_INIT_STAGE=%d\n", int(errorState));
++            switch (errorState)
+ 			{
+ 			case ErrorState::SwapChainCreated:
+ 				[[fallthrough]];
+@@ -1449,7 +1376,7 @@
+ 				[[fallthrough]];
+ 
+ 			case ErrorState::LoadedWebGPU:
+-				bx::dlclose(m_webgpuDll);
++				if (m_webgpuDll) bx::dlclose(m_webgpuDll);
+ 				m_webgpuDll  = NULL;
+ 				[[fallthrough]];
+ 
+@@ -1505,7 +1432,7 @@
+ 
+ 			m_backBuffer.destroy();
+ 
+-			m_gpuTimer.shutdown();
++			/* Browser timestamp commands are not enabled in the browser provider. */
+ 			m_occlusionQuery.shutdown();
+ 			m_uniformScratchBuffer.destroy();
+ 
+@@ -1515,7 +1442,7 @@
+ 			wgpuRelease(m_adapter);
+ 			wgpuRelease(m_instance);
+ 
+-			bx::dlclose(m_webgpuDll);
++			if (m_webgpuDll) bx::dlclose(m_webgpuDll);
+ 			m_webgpuDll  = NULL;
+ 
+ 			unloadRenderDoc(m_renderDocDll);
+@@ -1540,6 +1467,7 @@
+ 		{
+ 			int64_t start = bx::getHPCounter();
+ 
++#if !BX_PLATFORM_EMSCRIPTEN
+ 			for (uint16_t ii = 0; ii < m_numWindows; ++ii)
+ 			{
+ 				FrameBufferWGPU& fb = isValid(m_windows[ii])
+@@ -1549,6 +1477,8 @@
+ 
+ 				fb.present();
+ 			}
++#endif
++
+ 
+ 			const int64_t now = bx::getHPCounter();
+ 
+@@ -1747,7 +1677,7 @@
+ 				}
+ 				);
+ 
+-			m_cmd.kick();
++			m_cmd.kick(true);
+ 			m_cmd.wait();
+ 
+ 			ReadTexture readTexture =
+@@ -2193,6 +2123,7 @@
+ 
+ 		void invalidateCache()
+ 		{
++			m_browserBindGroups.invalidate();
+ 			m_computePipelineCache.invalidate();
+ 			m_renderPipelineCache.invalidate();
+ 			m_textureViewStateCache.invalidate();
+@@ -2631,6 +2562,7 @@
+ 				);
+ 			wgpuRelease(pipelineLayout);
+ 
++			m_cmd.m_creatingPipelines = true;
+ 			return computePipeline;
+ 		}
+ 
+@@ -2961,7 +2893,9 @@
+ 					.stripIndexFormat = primInfo.m_stripIndexFormat[!_isIndex16],
+ 					.frontFace        = !!(_state&BGFX_STATE_FRONT_CCW) ? WGPUFrontFace_CCW : WGPUFrontFace_CW,
+ 					.cullMode         = s_cullMode[cull],
+-					.unclippedDepth   = !m_depthClamp,
++					// Depth clamping bypasses clipping and requires an enabled device feature.
++					.unclippedDepth   = m_depthClamp
++						&& wgpuDeviceHasFeature(m_device, WGPUFeatureName_DepthClipControl),
+ 				},
+ 				.depthStencil = WGPUTextureFormat_Undefined == depthStencilState.format
+ 					? NULL
+@@ -2987,6 +2921,7 @@
+ 				);
+ 			wgpuRelease(pipelineLayout);
+ 
++			m_cmd.m_creatingPipelines = true;
+ 			return renderPipeline;
+ 		}
+ 
+@@ -3111,7 +3046,7 @@
+ 				.entries     = bindGroupEntry,
+ 			};
+ 
+-			WGPUBindGroup bindGroup = WGPU_CHECK(wgpuDeviceCreateBindGroup(m_device, &bindGroupDesc) );
++			WGPUBindGroup bindGroup = WGPU_CHECK(m_browserBindGroups.get(m_device, bindGroupDesc) );
+ 
+ 			return {
+ 					.bindGroup  = bindGroup,
+@@ -3315,6 +3250,7 @@
+ 		FrameBufferWGPU  m_frameBuffers[BGFX_CONFIG_MAX_FRAME_BUFFERS];
+ 
+ 		StateCacheLru<ComputePipeline, 1024> m_computePipelineCache;
++		BrowserBindGroupCache m_browserBindGroups;
+ 		StateCacheLru<RenderPipeline, 1024>  m_renderPipelineCache;
+ 		StateCacheT<WGPUTextureView>         m_textureViewStateCache;
+ 		StateCacheT<WGPUSampler>             m_samplerStateCache;
+@@ -3976,7 +3912,10 @@
+ 					.height = m_height,
+ 					.depthOrArrayLayers = depthOrArrayLayers,
+ 				},
+-				.format = s_textureFormat[m_textureFormat].m_fmt,
++				.format = (0 != (m_flags & BGFX_TEXTURE_SRGB)
++					&& s_textureFormat[m_textureFormat].m_fmtSrgb != WGPUTextureFormat_Undefined)
++					? s_textureFormat[m_textureFormat].m_fmtSrgb
++					: s_textureFormat[m_textureFormat].m_fmt,
+ 				.mipLevelCount   = m_numMips,
+ 				.sampleCount     = msaaCount,
+ 				.viewFormatCount = 0,
+@@ -4004,7 +3943,8 @@
+ 				.aspect = WGPUTextureAspect_All,
+ 			};
+ 
+-			uint8_t* temp = convert ? (uint8_t*)bx::alloc(g_allocator, m_width*m_height*bpp/8) : NULL;
++			uint8_t* temp = NULL;
++			size_t tempSize = 0;
+ 
+ 			for (uint16_t side = 0; side < numSides; ++side)
+ 			{
+@@ -4019,37 +3959,47 @@
+ 					{
+ 						if (convert)
+ 						{
+-							const uint32_t mipWidth    = bx::max<uint32_t>(mip.m_width,  4);
+-							const uint32_t mipHeight   = bx::max<uint32_t>(mip.m_height, 4);
+-							const uint32_t bytesPerRow = mipWidth*bpp/8;
++							// bimg supplies block-padded dimensions for compressed mips.
++							const uint32_t bytesPerRow = mip.m_width*bpp/8;
+ 							const uint32_t width       = bx::max<uint32_t>(m_width  >> lod, 1);
+ 							const uint32_t height      = bx::max<uint32_t>(m_height >> lod, 1);
+-							const uint32_t size        = bytesPerRow*height*mip.m_depth;
+-
+-							bimg::imageDecodeToBgra8(
+-								  g_allocator
+-								, temp
+-								, mip.m_data
+-								, mipWidth
+-								, mipHeight
+-								, bytesPerRow
+-								, bimg::TextureFormat::Enum(m_requestedFormat)
+-								);
+-
+-							s_renderWGPU->m_cmd.writeTexture(
+-								  copyTextureDst
+-								, temp
+-								, size
+-								, {
+-									.offset       = 0,
+-									.bytesPerRow  = bytesPerRow,
+-									.rowsPerImage = height,
+-								}
+-								, {
+-									.width              = width,
+-									.height             = height,
+-									.depthOrArrayLayers = mip.m_depth,
+-								});
++							const size_t sliceSize     = size_t(bytesPerRow)*mip.m_height;
++							const size_t sourceStride  = mip.m_size / mip.m_depth;
++
++							if (sliceSize > tempSize)
++							{
++								temp = (uint8_t*)bx::realloc(g_allocator, temp, sliceSize);
++								tempSize = sliceSize;
++							}
++
++							for (uint32_t z = 0; z < mip.m_depth; ++z)
++							{
++								bimg::imageDecodeToBgra8(
++									  g_allocator
++									, temp
++									, mip.m_data + z*sourceStride
++									, mip.m_width
++									, mip.m_height
++									, bytesPerRow
++									, bimg::TextureFormat::Enum(m_requestedFormat)
++									);
++
++								copyTextureDst.origin.z = side + z;
++								s_renderWGPU->m_cmd.writeTexture(
++									  copyTextureDst
++									, temp
++									, size_t(bytesPerRow)*height
++									, {
++										.offset       = 0,
++										.bytesPerRow  = bytesPerRow,
++										.rowsPerImage = height,
++									}
++									, {
++										.width              = width,
++										.height             = height,
++										.depthOrArrayLayers = 1,
++									});
++							}
+ 						}
+ 						else if (compressed)
+ 						{
+@@ -4252,17 +4202,21 @@
+ 				}
+ 			}
+ 
++			// Shader bindings need a single aspect; render attachments use a separate view.
++			const bool sampledDepthStencil = !_storage && TextureFormat::D24S8 == m_textureFormat;
++			const TextureFormatInfo& format = s_textureFormat[m_textureFormat];
++			const bool srgb = 0 != (m_flags & BGFX_TEXTURE_SRGB) && WGPUTextureFormat_Undefined != format.m_fmtSrgb;
+ 			WGPUTextureViewDescriptor textureViewDesc =
+ 			{
+ 				.nextInChain     = NULL,
+ 				.label           = WGPU_STRING_VIEW_INIT,
+-				.format          = s_textureFormat[m_textureFormat].m_fmt,
++				.format          = sampledDepthStencil ? WGPUTextureFormat_Depth24Plus : (srgb ? format.m_fmtSrgb : format.m_fmt),
+ 				.dimension       = tvd,
+ 				.baseMipLevel    = _baseMipLevel,
+ 				.mipLevelCount   = UINT8_MAX == _mipLevelCount ? WGPU_MIP_LEVEL_COUNT_UNDEFINED : _mipLevelCount,
+ 				.baseArrayLayer  = _baseArrayLayer,
+ 				.arrayLayerCount = arrayLayerCount,
+-				.aspect          = WGPUTextureAspect_All,
++				.aspect          = sampledDepthStencil ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All,
+ 				.usage           = 0
+ 					| WGPUTextureUsage_TextureBinding
+ 					| (_storage ? WGPUTextureUsage_StorageBinding : 0)
+@@ -4327,7 +4281,7 @@
+ 	{
+ 		m_resolution = _resolution;
+ 
+-		WGPUSurfaceCapabilities surfaceCaps;
++		WGPUSurfaceCapabilities surfaceCaps{};
+ 		WGPUStatus status = WGPU_CHECK(wgpuSurfaceGetCapabilities(m_surface, s_renderWGPU->m_adapter, &surfaceCaps) );
+ 
+ 		if (WGPUStatus_Success != status)
+@@ -4368,13 +4322,22 @@
+ 		};
+ 
+ 		WGPU_CHECK(wgpuSurfaceConfigure(m_surface, &m_surfaceConfig) );
++#if !BX_PLATFORM_EMSCRIPTEN
+ 
+ 		WGPUSurfaceTexture surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
+ 		WGPU_CHECK(wgpuSurfaceGetCurrentTexture(m_surface, &surfaceTexture) );
+ 		m_textureView = WGPU_CHECK(wgpuTextureCreateView(surfaceTexture.texture, NULL) );
+ 		wgpuRelease(surfaceTexture.texture);
+-
+-		const uint32_t msaa = s_msaa[(_resolution.reset&BGFX_RESET_MSAA_MASK)>>BGFX_RESET_MSAA_SHIFT];
++#endif
++
++		createAttachments();
++		return true;
++	}
++
++	void SwapChainWGPU::createAttachments()
++	{
++		const WGPUTextureFormat format = m_surfaceConfig.format;
++		const uint32_t msaa = s_msaa[(m_resolution.reset&BGFX_RESET_MSAA_MASK)>>BGFX_RESET_MSAA_SHIFT];
+ 
+ 		if (bimg::isDepth(bimg::TextureFormat::Enum(m_resolution.formatDepthStencil) ) )
+ 		{
+@@ -4463,7 +4426,6 @@
+ 			m_msaaTextureView = WGPU_CHECK(wgpuTextureCreateView(texture, &textureViewDesc) );
+ 		}
+ 
+-		return true;
+ 	}
+ 
+ 	void SwapChainWGPU::update(void* _nwh, const Resolution& _resolution)
+@@ -4573,8 +4535,13 @@
+ 
+ 		WGPUSurfaceDescriptor surfaceDesc = WGPU_SURFACE_DESCRIPTOR_INIT;
+ 
+-#if BX_PLATFORM_WINDOWS
+-		WGPUSurfaceSourceWindowsHWND surfaceSource =
++#if BX_PLATFORM_EMSCRIPTEN
++        WGPUEmscriptenSurfaceSourceCanvasHTMLSelector canvas =
++            WGPU_EMSCRIPTEN_SURFACE_SOURCE_CANVAS_HTML_SELECTOR_INIT;
++        canvas.selector = toWGPUStringView(static_cast<const char*>(_nwh));
++        surfaceDesc.nextInChain = &canvas.chain;
++#elif BX_PLATFORM_WINDOWS
++        WGPUSurfaceSourceWindowsHWND surfaceSource =
+ 		{
+ 			.chain =
+ 			{
+@@ -4649,7 +4616,7 @@
+ 	void SwapChainWGPU::present()
+ 	{
+ 		wgpuRelease(m_textureView);
+-		WGPU_CHECK(wgpuSurfacePresent(m_surface) );
++		/* The browser compositor presents the submitted canvas. */
+ 
+ 		WGPUSurfaceTexture surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
+ 		wgpuSurfaceGetCurrentTexture(m_surface, &surfaceTexture);
+@@ -4674,6 +4641,21 @@
+ 			break;
+ 		}
+ 
++		if (surfaceTexture.texture != NULL)
++		{
++			// A DOM resize can advance the canvas backing size before SDL delivers
++			// the matching reset. All attachments of this pass must match the image.
++			const uint32_t width = wgpuTextureGetWidth(surfaceTexture.texture);
++			const uint32_t height = wgpuTextureGetHeight(surfaceTexture.texture);
++			if (m_surfaceConfig.width != width || m_surfaceConfig.height != height)
++			{
++				wgpuRelease(m_depthStencilView);
++				wgpuRelease(m_msaaTextureView);
++				m_surfaceConfig.width = width;
++				m_surfaceConfig.height = height;
++				createAttachments();
++			}
++		}
+ 		m_textureView = WGPU_CHECK(wgpuTextureCreateView(surfaceTexture.texture, NULL) );
+ 		wgpuRelease(surfaceTexture.texture);
+ 	}
+@@ -4835,8 +4817,48 @@
+ 
+ 	void CommandQueueWGPU::shutdown()
+ 	{
++		wait();
++		wgpuRelease(m_commandEncoder);
+ 		wgpuRelease(m_queue);
+ 	}
++
++
++// Queue completion may be delivered while the page is hidden. Keep that
++// notification live, but don't charge a suspended tab against the timeout.
++EM_ASYNC_JS(int, jce_wait_webgpu_queue, (uint32_t limit, uint32_t compiling), {
++    return await new Promise(resolve => {
++        const waiters = Module['jceQueueWaiters'] || (Module['jceQueueWaiters'] = new Set());
++        const page = typeof document !== 'undefined' ? document : null;
++        let timer;
++        const finish = ok => {
++            if (!waiters.delete(notify)) return;
++            clearTimeout(timer);
++            if (page) page.removeEventListener('visibilitychange', arm);
++            resolve(ok);
++        };
++        const notify = (pending, cold) => {
++            if (pending <= limit) return finish(1);
++            // Every completion is progress. Use the steady budget again
++            // once the last submission containing a pipeline miss retires.
++            compiling = cold;
++            arm();
++        };
++        const arm = () => {
++            clearTimeout(timer);
++            if (!page || !page.hidden) timer = setTimeout(() => finish(0), compiling ? 30000 : 5000);
++        };
++        waiters.add(notify);
++        if (page) page.addEventListener('visibilitychange', arm);
++        arm();
++    });
++});
++
++EM_JS(void, jce_notify_webgpu_queue, (uint32_t pending, uint32_t compiling), {
++    const waiters = Module['jceQueueWaiters'];
++    if (waiters && waiters.size) {
++        for (const notify of waiters) notify(pending, compiling);
++    }
++});
+ 
+ 	static void queueWorkDoneCb(
+ 		  WGPUQueueWorkDoneStatus _status
+@@ -4847,52 +4869,73 @@
+ 	{
+ //		BX_ASSERT(WGPUQueueWorkDoneStatus_Success == _status, "%d", _status);
+ 		BX_UNUSED(_status, _message, _userdata1, _userdata2);
+-		s_renderWGPU->m_cmd.m_counter--;
++		CommandQueueWGPU& queue = s_renderWGPU->m_cmd;
++		if (NULL != _userdata1)
++		{
++			--queue.m_compilingSubmissions;
++		}
++		--queue.m_counter;
++		jce_notify_webgpu_queue(queue.m_counter, queue.m_compilingSubmissions);
+ 	}
+ 
+ 	WGPUCommandEncoder CommandQueueWGPU::alloc()
+ 	{
+ 		s_renderWGPU->m_uniformScratchBuffer.flush();
+ 
+-		kick();
++		kick(false);
+ 
+ 		return m_commandEncoder;
+ 	}
+ 
+-	void CommandQueueWGPU::kick()
++	void CommandQueueWGPU::kick(bool _notify)
+ 	{
+ 		WGPUCommandBuffer commandBuffer = WGPU_CHECK(wgpuCommandEncoderFinish(m_commandEncoder, NULL) );
+ 
+ 		WGPU_CHECK(wgpuQueueSubmit(m_queue, 1, &commandBuffer) );
+-		WGPU_CHECK(wgpuQueueOnSubmittedWorkDone(
+-			  m_queue
+-			, {
+-				.nextInChain = NULL,
+-				.mode        = WGPUCallbackMode_AllowProcessEvents,
+-				.callback    = queueWorkDoneCb,
+-				.userdata1   = (void*)uintptr_t(m_counter),
+-				.userdata2   = NULL,
+-			}) );
++		// A queue completion covers all preceding submissions. Observe the frame
++		// boundary and synchronous readbacks, while preserving submission order.
++		if (_notify)
++		{
++			// Browser pipeline creation can defer compilation to the first
++			// submission. Account for it before the spontaneous callback.
++			const bool cold = m_creatingPipelines;
++			m_creatingPipelines = false;
++			m_compilingSubmissions += cold ? 1u : 0u;
++			++m_counter;
++			WGPU_CHECK(wgpuQueueOnSubmittedWorkDone(
++				  m_queue
++				, {
++					.nextInChain = NULL,
++					.mode        = WGPUCallbackMode_AllowSpontaneous,
++					.callback    = queueWorkDoneCb,
++					.userdata1   = cold ? this : NULL,
++					.userdata2   = NULL,
++				}) );
++		}
+ 		wgpuRelease(commandBuffer);
+ 		wgpuRelease(m_commandEncoder);
+-		++m_counter;
+ 
+ 		WGPU_CHECK(wgpuInstanceProcessEvents(s_renderWGPU->m_instance) );
+ 
+ 		m_commandEncoder = WGPU_CHECK(wgpuDeviceCreateCommandEncoder(s_renderWGPU->m_device, NULL) );
+ 	}
+ 
+-	void CommandQueueWGPU::wait()
+-	{
+-		while (0 < m_counter)
+-		{
++	void CommandQueueWGPU::wait(uint32_t _outstandingLimit)
++	{
++		if (m_counter > _outstandingLimit)
++		{
++			if (!jce_wait_webgpu_queue(_outstandingLimit, m_compilingSubmissions) || m_counter > _outstandingLimit)
++			{
++				fprintf(stderr, "BGFX_WEBGPU_QUEUE_TIMEOUT\n");
++				abort();
++			}
+ 			WGPU_CHECK(wgpuInstanceProcessEvents(s_renderWGPU->m_instance) );
+ 		}
+ 	}
+ 
+ 	void CommandQueueWGPU::frame()
+ 	{
+-		kick();
++		kick(true);
+ 
+ 		m_currentFrameInFlight = (m_currentFrameInFlight + 1) % s_renderWGPU->m_maxFrameLatency;
+ 	}
+@@ -4983,6 +5026,9 @@
+ 
+ 	uint32_t TimerQueryWGPU::begin(uint32_t _resultIdx, uint32_t _frameNum)
+ 	{
++        if (m_querySet == nullptr)
++            return UINT32_MAX;
++
+ 		const uint32_t reserved = m_control.reserve(1);
+ 
+ 		if (1 == reserved)
+@@ -5488,9 +5534,15 @@
+ 
+ 	void RendererContextWGPU::submit(Frame* _render, const ClearQuad& _clearQuad, const MipGen& _mipGen, TextVideoMemBlitter& _textVideoMemBlitter)
+ 	{
++		m_browserBindGroups.beginFrame();
+ 		m_mipGen = &_mipGen;
+ 		m_occlusionQuery.readResultsAsync(_render);
+ 		WGPU_CHECK(wgpuInstanceProcessEvents(s_renderWGPU->m_instance) );
++#if BX_PLATFORM_EMSCRIPTEN
++        // Keep one-shot target writes when queue pressure requires yielding.
++        if (m_cmd.m_counter >= m_maxFrameLatency)
++            m_cmd.wait(m_maxFrameLatency - 1);
++#endif
+ 
+ 		if (updateResolution(_render->m_resolution) )
+ 		{
+@@ -5509,7 +5561,7 @@
+ 
+ 		uint32_t frameQueryIdx = UINT32_MAX;
+ 
+-		frameQueryIdx = m_gpuTimer.begin(BGFX_CONFIG_MAX_VIEWS, _render->m_frameNum);
++		/* Browser timestamp commands are not enabled in the browser provider. */
+ 
+ 		if (0 < _render->m_iboffset)
+ 		{
+@@ -5529,7 +5581,18 @@
+ 
+ 		_render->sort();
+ 
+-		m_cmd.wait();
++#if BX_PLATFORM_EMSCRIPTEN
++        // Browser queue submissions are ordered and compositor progress requires yielding the frame.
++        if (m_numWindows)
++        {
++            m_backBuffer.m_swapChain.present();
++            m_backBuffer.m_width = m_backBuffer.m_swapChain.m_surfaceConfig.width;
++            m_backBuffer.m_height = m_backBuffer.m_swapChain.m_surfaceConfig.height;
++        }
++#else
++        m_cmd.wait();
++#endif
++
+ 
+ 		RenderDraw currentState;
+ 		currentState.clear();
+@@ -5576,6 +5639,7 @@
+ 		m_uniformScratchBuffer.begin();
+ 
+ 		WGPURenderPassEncoder  renderPassEncoder  = NULL;
++		WGPURenderPipeline     boundRenderPipeline = NULL;
+ 		WGPUComputePassEncoder computePassEncoder = NULL;
+ 
+ 		WGPUBindGroupLayout bindGroupLayout = NULL;
+@@ -5810,8 +5874,10 @@
+ 						.timestampWrites        = NULL,
+ 					};
+ 
+-					WGPUCommandEncoder cmdEncoder = m_cmd.alloc();
+-					renderPassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginRenderPass(cmdEncoder, &renderPassDesc) );
++					// The frame scratch allocator gives each draw its own uniform range.
++					// Upload those ranges before submitting the ordered passes at frame end.
++					renderPassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginRenderPass(m_cmd.m_commandEncoder, &renderPassDesc) );
++					boundRenderPipeline = NULL;
+ 
+ 					wgpuRenderPassEncoderSetViewport(
+ 						  renderPassEncoder
+@@ -5852,8 +5918,7 @@
+ 							wgpuRelease(renderPassEncoder);
+ 						}
+ 
+-						WGPUCommandEncoder cmdEncoder = m_cmd.alloc();
+-						computePassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginComputePass(cmdEncoder, NULL) );
++						computePassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginComputePass(m_cmd.m_commandEncoder, NULL) );
+ 					}
+ 
+ 					const RenderCompute& compute = renderItem.compute;
+@@ -5902,6 +5967,7 @@
+ 					murmur.begin(0x434f4d50);
+ 					murmur.add(renderBind.m_bind, sizeof(renderBind.m_bind) );
+ 					murmur.add(sbo.buffer);
++					murmur.add(bindGroupLayout);
+ 					murmur.add(vsSize);
+ 					const uint32_t bindHash = murmur.end();
+ 
+@@ -5994,7 +6060,12 @@
+ 					, renderBind
+ 					);
+ 				bindGroupLayout = renderPipeline.bindGroupLayout;
+-				WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.pipeline) );
++				// WebGPU preserves the selected pipeline until it is changed or the pass ends.
++				if (boundRenderPipeline != renderPipeline.pipeline)
++				{
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.pipeline) );
++					boundRenderPipeline = renderPipeline.pipeline;
++				}
+ 
+ 				const ProgramWGPU& program = m_program[key.m_program.idx];
+ 
+@@ -6039,6 +6110,7 @@
+ 				murmur.begin(0x44524157);
+ 				murmur.add(renderBind.m_bind, sizeof(renderBind.m_bind) );
+ 				murmur.add(sbo.buffer);
++				murmur.add(bindGroupLayout);
+ 				murmur.add(vsSize);
+ 				murmur.add(fsSize);
+ 				const uint32_t bindHash = murmur.end();
+@@ -6523,6 +6595,11 @@
+ 			dbgTextSubmit(this, _textVideoMemBlitter, _render->m_textVideoMem);
+ 		}
+ 
++		// StateCacheLru evicts full slots but has no destructor for live values.
++		// Drop this frame's references after recording; the encoder owns its
++		// bindings and the separate browser cache retains its own references.
++		bindGroupLru.invalidate();
++
+ 		m_presentElapsed = 0;
+ 
+ 		m_uniformScratchBuffer.end();
+--- a/renderer_webgpu.h
++++ b/renderer_webgpu.h
+@@ -24,8 +24,7 @@
+ #	define WGPU_CHECK(_call) _call
+ #endif // BGFX_CONFIG_DEBUG
+ 
+-#define WGPU_SKIP_DECLARATIONS
+-#include <dawn/include/webgpu/webgpu.h>
++#include <webgpu/webgpu.h>
+ 
+ #if USE_WEBGPU_DYNAMIC_LIB
+ #	define WGPU_IMPORT                                                              \
+@@ -674,6 +673,7 @@
+ 		bool createSurface(void* _nwh);
+ 
+ 		bool configure(const Resolution& _resolution);
++		void createAttachments();
+ 		void present();
+ 
+ 		void* m_nwh;
+@@ -751,8 +751,8 @@
+ 		void shutdown();
+ 
+ 		WGPUCommandEncoder alloc();
+-		void kick();
+-		void wait();
++		void kick(bool _notify);
++		void wait(uint32_t _outstandingLimit = 0);
+ 		void frame();
+ 
+ 		void writeBuffer(WGPUBuffer _buffer, uint64_t _bufferOffset, const void* _data, size_t _size) const;
+@@ -767,6 +767,10 @@
+ 		WGPUCommandEncoder m_commandEncoder;
+ 		uint32_t m_currentFrameInFlight;
+ 		uint32_t m_counter;
++		// An encoder can be submitted without a notification. Carry its
++		// pipeline work through the next observed submission.
++		uint32_t m_compilingSubmissions = 0;
++		bool m_creatingPipelines = false;
+ 	};
+ 
+ 	struct TimerQueryWGPU
+--- a/renderer_gl.cpp
++++ b/renderer_gl.cpp
+@@ -9,6 +9,40 @@
+ #	include "renderer_gl.h"
+ #	include <bx/timer.h>
+ #	include "emscripten.h"
++#	include <emscripten/html5_webgl.h>
++
++// Keep the timer on the browser side so a batch borrows one Asyncify frame
++// regardless of how many programs are still linking or how long they take.
++EM_ASYNC_JS(int, jce_wait_webgl_links, (const GLuint* ids, uint32_t count, double deadline), {
++    const owner = GL.currentContext;
++    const context = owner && owner.GLctx;
++    if (!context) return 0;
++    const pending = [];
++    const start = ids >>> 2;
++    for (let i = 0; i < count; ++i) pending.push(GL.programs[HEAPU32[start + i]]);
++    return await new Promise(resolve => {
++        const poll = () => {
++            if (GL.currentContext !== owner || context.isContextLost()) {
++                resolve(0);
++                return;
++            }
++            for (let i = pending.length - 1; i >= 0; --i) {
++                const program = pending[i];
++                if (!program || !context.isProgram(program)) {
++                    resolve(0);
++                    return;
++                }
++                if (context.getProgramParameter(program, 0x91b1)) {
++                    pending[i] = pending[pending.length - 1];
++                    pending.pop();
++                }
++            }
++            if (!pending.length || performance.now() >= deadline) resolve(1);
++            else setTimeout(poll, 8);
++        };
++        poll();
++    });
++});
+ 
+ namespace bgfx { namespace gl
+ {
+@@ -3270,6 +3304,7 @@
+ 
+ 		void shutdown()
+ 		{
++			finishProgramLinks();
+ 			if (m_vaoSupport)
+ 			{
+ 				GL_CHECK(glBindVertexArray(0) );
+@@ -3413,7 +3448,86 @@
+ 
+ 		void destroyShader(ShaderHandle _handle) override
+ 		{
++			finishProgramLinks();
+ 			m_shaders[_handle.idx].destroy();
++		}
++
++		// Keep link and reflection on the render thread. Only independent resource
++		// commands may run between them. Preserve uniform registry and shader lifetimes.
++		void finishProgramLinks()
++		{
++			if (m_pendingLinkCount == 0)
++			{
++				return;
++			}
++
++			const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
++			bool contextLost = !context || emscripten_is_webgl_context_lost(context);
++			if (m_parallelLink && !contextLost)
++			{
++				static constexpr GLenum completionStatus = 0x91B1;
++				GLuint pending[BX_COUNTOF(m_pendingLinks)];
++				uint32_t count = 0;
++				for (uint8_t ii = 0; ii < m_pendingLinkCount; ++ii)
++				{
++					const GLuint id = m_pendingLinks[ii].program->m_id;
++					GLint complete = 0;
++					GL_CHECK(glGetProgramiv(id, completionStatus, &complete) );
++					if (!complete) pending[count++] = id;
++				}
++				// When the deadline expires, retain the synchronous compatibility path.
++				if (count) contextLost = !jce_wait_webgl_links(pending, count, emscripten_get_now() + 30000.0);
++			}
++
++			for (uint8_t ii = 0; ii < m_pendingLinkCount; ++ii)
++			{
++				const PendingLink& link = m_pendingLinks[ii];
++				ProgramGL& program = *link.program;
++				GLint linked = 0;
++				if (!contextLost)
++				{
++					GL_CHECK(glGetProgramiv(program.m_id, GL_LINK_STATUS, &linked) );
++				}
++				if (!linked)
++				{
++					if (!contextLost)
++					{
++						char log[1024];
++						GL_CHECK(glGetProgramInfoLog(program.m_id, sizeof(log), NULL, log) );
++						BX_TRACE("Program link failed: %s", log);
++						GL_CHECK(glDeleteProgram(program.m_id) );
++					}
++					program.m_usedCount = 0;
++					program.m_id = 0;
++					continue;
++				}
++
++				programCache(program.m_id, link.cacheId);
++				program.init();
++				if (m_workaround.m_detachShader)
++				{
++					GL_CHECK(glDetachShader(program.m_id, link.vertex) );
++					if (link.fragment != 0)
++					{
++						GL_CHECK(glDetachShader(program.m_id, link.fragment) );
++					}
++				}
++			}
++			m_pendingLinkCount = 0;
++		}
++
++		void queueProgramLink(ProgramGL& _program, uint64_t _cacheId, GLuint _vertex, GLuint _fragment)
++		{
++			if (m_parallelLink < 0)
++			{
++				m_parallelLink = emscripten_webgl_enable_extension(
++					emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
++			}
++			m_pendingLinks[m_pendingLinkCount++] = { &_program, _cacheId, _vertex, _fragment };
++			if (!m_parallelLink || m_pendingLinkCount == BX_COUNTOF(m_pendingLinks))
++			{
++				finishProgramLinks();
++			}
+ 		}
+ 
+ 		void createProgram(ProgramHandle _handle, ShaderHandle _vsh, ShaderHandle _fsh) override
+@@ -3424,6 +3538,7 @@
+ 
+ 		void destroyProgram(ProgramHandle _handle) override
+ 		{
++			finishProgramLinks();
+ 			m_program[_handle.idx].destroy();
+ 		}
+ 
+@@ -3652,6 +3767,7 @@
+ 
+ 		void createUniform(UniformHandle _handle, UniformType::Enum _type, uint16_t _num, const char* _name) override
+ 		{
++			finishProgramLinks();
+ 			if (NULL != m_uniforms[_handle.idx])
+ 			{
+ 				bx::free(g_allocator, m_uniforms[_handle.idx]);
+@@ -3666,6 +3782,7 @@
+ 
+ 		void destroyUniform(UniformHandle _handle) override
+ 		{
++			finishProgramLinks();
+ 			bx::free(g_allocator, m_uniforms[_handle.idx]);
+ 			m_uniforms[_handle.idx] = NULL;
+ 			m_uniformReg.remove(_handle);
+@@ -3685,7 +3802,7 @@
+ 				height = frameBuffer.m_height;
+ 			}
+ 
+-			m_glctx.makeCurrent(swapChain);
++			makeCurrent(swapChain);
+ 
+ 			uint32_t length = width*height*4;
+ 			uint8_t* data = (uint8_t*)bx::alloc(g_allocator, length);
+@@ -3787,6 +3904,7 @@
+ 
+ 		void dbgTextRenderBegin(TextVideoMemBlitter& _blitter) override
+ 		{
++			finishProgramLinks();
+ 			uint32_t width  = m_resolution.width;
+ 			uint32_t height = m_resolution.height;
+ 
+@@ -3943,7 +4061,7 @@
+ 				}
+ 			}
+ 
+-			m_glctx.makeCurrent(NULL);
++			makeCurrent(NULL);
+ 
+ 			if (!isValid(_fbh) )
+ 			{
+@@ -3957,7 +4075,7 @@
+ 				_height = frameBuffer.m_height;
+ 				if (UINT16_MAX != frameBuffer.m_denseIdx)
+ 				{
+-					m_glctx.makeCurrent(frameBuffer.m_swapChain);
++					makeCurrent(frameBuffer.m_swapChain);
+ 					GL_CHECK(glFrontFace(GL_CW) );
+ 
+ 					frameBuffer.m_needPresent = true;
+@@ -3965,7 +4083,7 @@
+ 				}
+ 				else
+ 				{
+-					m_glctx.makeCurrent(NULL);
++					makeCurrent(NULL);
+ 					m_currentFbo = frameBuffer.m_fbo[0];
+ 				}
+ 			}
+@@ -4293,8 +4411,34 @@
+ 			m_flip = true;
+ 		}
+ 
++		// Attribute divisors belong to the current vertex array. The browser
++		// provider uses the default array. Forget all slots at each context
++		// handoff, including the handoff at the start of every submit.
++		void makeCurrent(SwapChainGL* _chain)
++		{
++			m_knownDivisors = 0;
++			m_glctx.makeCurrent(_chain);
++		}
++
++		void setAttributeDivisor(GLuint _location, GLuint _divisor)
++		{
++			if (!m_vaoSupport && _location < 32)
++			{
++				const uint32_t bit = uint32_t(1) << _location;
++				const uint32_t value = _divisor == 0 ? 0 : bit;
++				if (0 != (m_knownDivisors & bit) && (m_instanceDivisors & bit) == value)
++				{
++					return;
++				}
++				m_instanceDivisors = (m_instanceDivisors & ~bit) | value;
++				m_knownDivisors |= bit;
++			}
++			GL_CHECK(glVertexAttribDivisor(_location, _divisor) );
++		}
++
+ 		void invalidateCache()
+ 		{
++			m_knownDivisors = 0;
+ 			if (m_samplerObjectSupport)
+ 			{
+ 				m_samplerStateCache.invalidate();
+@@ -4882,6 +5026,15 @@
+ 		IndexBufferGL m_indexBuffers[BGFX_CONFIG_MAX_INDEX_BUFFERS];
+ 		VertexBufferGL m_vertexBuffers[BGFX_CONFIG_MAX_VERTEX_BUFFERS];
+ 		ShaderGL m_shaders[BGFX_CONFIG_MAX_SHADERS];
++		struct PendingLink
++		{
++			ProgramGL* program;
++			uint64_t cacheId;
++			GLuint vertex, fragment;
++		};
++		PendingLink m_pendingLinks[16];
++		uint8_t m_pendingLinkCount = 0;
++		int8_t m_parallelLink = -1;
+ 		ProgramGL m_program[BGFX_CONFIG_MAX_PROGRAMS];
+ 		TextureGL m_textures[BGFX_CONFIG_MAX_TEXTURES];
+ 		VertexLayout m_vertexLayouts[BGFX_CONFIG_MAX_VERTEX_LAYOUTS];
+@@ -4909,6 +5062,8 @@
+ 		float m_maxAnisotropyDefault;
+ 		int32_t m_maxMsaa;
+ 		GLuint m_vao;
++		uint32_t m_knownDivisors = 0;
++		uint32_t m_instanceDivisors = 0;
+ 		uint16_t m_maxLabelLen;
+ 		bool m_blitSupported;
+ 		bool m_textureViewSupported;
+@@ -5162,55 +5317,29 @@
+ 		const uint64_t id = (uint64_t(_vsh.m_hash)<<32) | _fsh.m_hash;
+ 		const bool cached = s_renderGL->programFetchFromCache(m_id, id);
+ 
+-		if (!cached)
+-		{
+-			GLint linked = 0;
+-			if (0 != _vsh.m_id)
+-			{
+-				GL_CHECK(glAttachShader(m_id, _vsh.m_id) );
+-
+-				if (0 != _fsh.m_id)
+-				{
+-					GL_CHECK(glAttachShader(m_id, _fsh.m_id) );
+-				}
+-
+-				GL_CHECK(glLinkProgram(m_id) );
+-				GL_CHECK(glGetProgramiv(m_id, GL_LINK_STATUS, &linked) );
+-
+-				if (0 == linked)
+-				{
+-					char log[1024];
+-					GL_CHECK(glGetProgramInfoLog(m_id, sizeof(log), NULL, log) );
+-					BX_TRACE("%d: %s", linked, log);
+-				}
+-			}
+-
+-			if (0 == linked)
+-			{
+-				BX_WARN(0 != _vsh.m_id, "Invalid vertex/compute shader.");
+-				GL_CHECK(glDeleteProgram(m_id) );
+-				m_usedCount = 0;
+-				m_id = 0;
+-				return;
+-			}
+-
+-			s_renderGL->programCache(m_id, id);
+-		}
+-
+-		init();
+-
+-		if (!cached
+-		&&  s_renderGL->m_workaround.m_detachShader)
+-		{
+-			// Must be after init, otherwise init might fail to lookup shader
+-			// info (NVIDIA Tegra 3 OpenGL ES 2.0 14.01003).
+-			GL_CHECK(glDetachShader(m_id, _vsh.m_id) );
+-
+-			if (0 != _fsh.m_id)
+-			{
+-				GL_CHECK(glDetachShader(m_id, _fsh.m_id) );
+-			}
+-		}
++		if (cached)
++		{
++			s_renderGL->finishProgramLinks();
++			init();
++			return;
++		}
++
++		if (_vsh.m_id == 0)
++		{
++			BX_WARN(false, "Invalid vertex/compute shader.");
++			GL_CHECK(glDeleteProgram(m_id) );
++			m_id = 0;
++			m_usedCount = 0;
++			return;
++		}
++
++		GL_CHECK(glAttachShader(m_id, _vsh.m_id) );
++		if (_fsh.m_id != 0)
++		{
++			GL_CHECK(glAttachShader(m_id, _fsh.m_id) );
++		}
++		GL_CHECK(glLinkProgram(m_id) );
++		s_renderGL->queueProgramLink(*this, id, _vsh.m_id, _fsh.m_id);
+ 	}
+ 
+ 	void ProgramGL::destroy()
+@@ -5560,7 +5689,7 @@
+ 				if (UINT16_MAX != _layout.m_attributes[attr])
+ 				{
+ 					lazyEnableVertexAttribArray(loc);
+-					GL_CHECK(glVertexAttribDivisor(loc, 0) );
++					s_renderGL->setAttributeDivisor(loc, 0);
+ 
+ 					uint32_t baseVertex = _baseVertex*_layout.m_stride + _layout.m_offset[attr];
+ 					if ( (BX_ENABLED(BGFX_CONFIG_RENDERER_OPENGL >= 30) || s_renderGL->m_gles3)
+@@ -5600,7 +5729,7 @@
+ 
+ 			const uint32_t baseVertex = _baseVertex + m_instanceOffset[ii];
+ 			GL_CHECK(glVertexAttribPointer(loc, 4, GL_FLOAT, GL_FALSE, _stride, (void*)(uintptr_t)baseVertex) );
+-			GL_CHECK(glVertexAttribDivisor(loc, 1) );
++			s_renderGL->setAttributeDivisor(loc, 1);
+ 		}
+ 	}
+ 
+@@ -7677,12 +7806,13 @@
+ 
+ 	void RendererContextGL::submit(Frame* _render, const ClearQuad& _clearQuad, const MipGen& /*_mipGen*/, TextVideoMemBlitter& _textVideoMemBlitter)
+ 	{
++		finishProgramLinks();
+ 		if (_render->m_capture)
+ 		{
+ 			renderDocTriggerCapture();
+ 		}
+ 
+-		m_glctx.makeCurrent(NULL);
++		makeCurrent(NULL);
+ 
+ 		BGFX_GL_PROFILER_BEGIN_LITERAL("rendererSubmit", kColorView);
+ 
+@@ -7710,7 +7840,9 @@
+ 		{
+ 			BGFX_PROFILER_SCOPE("bgfx/Update transient index buffer", kColorResource);
+ 			TransientIndexBuffer* ib = _render->m_transientIb;
+-			m_indexBuffers[ib->handle.idx].update(0, _render->m_iboffset, ib->data, true);
++			// WebGL orders the subdata update after preceding draws. Keep the transient
++			// index store instead of deleting and zero-initializing its full capacity each frame.
++			m_indexBuffers[ib->handle.idx].update(0, _render->m_iboffset, ib->data, false);
+ 		}
+ 
+ 		if (0 < _render->m_vboffset)
+@@ -8796,7 +8928,7 @@
+ 
+ 		BGFX_GL_PROFILER_END();
+ 
+-		m_glctx.makeCurrent(NULL);
++		makeCurrent(NULL);
+ 		int64_t timeEnd = bx::getHPCounter();
+ 		int64_t frameTime = timeEnd - timeBegin;
+ 

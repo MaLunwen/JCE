@@ -45,6 +45,21 @@ static void build_pcm(void)
         s_pcm[i] = (int16_t)((i % 32u) < 16u ? 12000 : -12000);
 }
 
+static float render_peak(JceAudio *a)
+{
+    float out[RENDER * 2];
+    float peak = 0.0f;
+    for (int n = 0; n < 8; ++n) {
+        memset(out, 0, sizeof out);
+        TEST_ASSERT_TRUE(jce_audio_render_offline(a, out, RENDER));
+        for (uint32_t i = 0; i < RENDER * 2u; ++i) {
+            float m = fabsf(out[i]);
+            if (m > peak) peak = m;
+        }
+    }
+    return peak;
+}
+
 /* Peak |sample| of the mix produced by one voice at `blend`, placed FAR_X
  * metres away from the listener at the origin. */
 static float peak_at(float blend)
@@ -61,16 +76,7 @@ static float peak_at(float blend)
     jce_audio_voice_set_spatial_blend(a, v, blend);
     jce_audio_voice_set_position(a, v, FAR_X, 0.0f, 0.0f);
 
-    float out[RENDER * 2];
-    float peak = 0.0f;
-    for (int n = 0; n < 8; ++n) {
-        memset(out, 0, sizeof out);
-        TEST_ASSERT_TRUE(jce_audio_render_offline(a, out, RENDER));
-        for (uint32_t i = 0; i < RENDER * 2u; ++i) {
-            float m = fabsf(out[i]);
-            if (m > peak) peak = m;
-        }
-    }
+    const float peak = render_peak(a);
     jce_audio_destroy(a);
     return peak;
 }
@@ -141,6 +147,75 @@ static void test_level_falls_monotonically_with_blend(void)
         "satisfied by a constant");
 }
 
+typedef enum {
+    VOICE_DEFAULT, VOICE_FLAT, VOICE_POSITIONAL, VOICE_BLEND
+} VoiceSpatialMode;
+
+static uint32_t pull_pcm(void *user, int16_t *out, uint32_t frames)
+{
+    uint32_t *position = user;
+    for (uint32_t i = 0; i < frames; ++i)
+        out[i] = s_pcm[(*position + i) % FRAMES];
+    *position = (*position + frames) % FRAMES;
+    return frames;
+}
+
+static float peak_with_distant_listener(VoiceSpatialMode mode, bool stream)
+{
+    JceAudio *audio = jce_audio_create_offline();
+    TEST_ASSERT_NOT_NULL(audio);
+    const JceAudioListener distant = {
+        .position = {0.0f, 0.0f, FAR_X},
+        .forward = {0.0f, 0.0f, -1.0f},
+        .up = {0.0f, 1.0f, 0.0f},
+    };
+    jce_audio_set_listener(audio, &distant);
+
+    JceVoice voice;
+    uint32_t position = 0;
+    if (stream) {
+        voice = jce_audio_play_stream(audio, pull_pcm, &position, 1, SR, 1.0f, 1.0f);
+    } else {
+        const JceSound sound = jce_audio_load_pcm(audio, s_pcm, (uint32_t)sizeof s_pcm, 1u, SR, 16u);
+        TEST_ASSERT_NOT_EQUAL(JCE_SOUND_INVALID, sound);
+        voice = jce_audio_play(audio, sound, true, 1.0f, 1.0f);
+    }
+    TEST_ASSERT_NOT_EQUAL(JCE_VOICE_INVALID, voice);
+    jce_audio_voice_set_attenuation(audio, voice, JCE_AUDIO_ATTEN_INVERSE, 1.0f, 25.0f, 1.0f);
+    if (mode == VOICE_POSITIONAL || mode == VOICE_FLAT)
+        jce_audio_voice_set_3d(audio, voice, true);
+    if (mode == VOICE_FLAT) jce_audio_voice_set_3d(audio, voice, false);
+    if (mode == VOICE_BLEND) jce_audio_voice_set_spatial_blend(audio, voice, 0.5f);
+
+    const float peak = render_peak(audio);
+    jce_audio_destroy(audio);
+    return peak;
+}
+
+static void check_spatial_default(bool stream)
+{
+    build_pcm();
+    const char *kind = stream ? "pull stream" : "clip";
+    const float initial = peak_with_distant_listener(VOICE_DEFAULT, stream);
+    const float flat = peak_with_distant_listener(VOICE_FLAT, stream);
+    const float positional = peak_with_distant_listener(VOICE_POSITIONAL, stream);
+    const float blended = peak_with_distant_listener(VOICE_BLEND, stream);
+    TEST_ASSERT_TRUE_MESSAGE(flat > 0.15f, kind);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.0001f, flat, initial, kind);
+    TEST_ASSERT_TRUE_MESSAGE(positional < flat * 0.15f && positional > 0.001f, kind);
+    TEST_ASSERT_TRUE_MESSAGE(blended > positional * 2.0f && blended < flat * 0.85f, kind);
+}
+
+static void test_clip_defaults_to_flat_and_can_enable_spatialisation(void)
+{
+    check_spatial_default(false);
+}
+
+static void test_pull_stream_defaults_to_flat_and_can_enable_spatialisation(void)
+{
+    check_spatial_default(true);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -148,5 +223,7 @@ int main(void)
     RUN_TEST(test_two_blends_below_the_old_threshold_differ);
     RUN_TEST(test_zero_is_unattenuated_and_one_is_fully_attenuated);
     RUN_TEST(test_level_falls_monotonically_with_blend);
+    RUN_TEST(test_clip_defaults_to_flat_and_can_enable_spatialisation);
+    RUN_TEST(test_pull_stream_defaults_to_flat_and_can_enable_spatialisation);
     return UNITY_END();
 }

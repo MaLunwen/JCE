@@ -23,6 +23,7 @@
 
 #include "os/core/jce_memory.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define LOG_TAG "scene_serial"
@@ -210,33 +211,68 @@ typedef struct {
     uint64_t *ids;
     uint32_t  count;
     uint32_t  capacity;
+    uint32_t  cursor;
+    unsigned  misses;
+    bool      sorted;
+    bool      failed;
 } EntitySnapshot;
 
 static void _snapshot_cb(JceScene *s, JceEntity e, void *ud)
 {
     (void)s;
     EntitySnapshot *snap = (EntitySnapshot *)ud;
+    if (snap->failed) return;
     if (snap->count == snap->capacity) {
         uint32_t  newcap = snap->capacity ? snap->capacity * 2 : 64;
+        if (newcap <= snap->capacity || SIZE_MAX / newcap < sizeof(uint64_t)) {
+            snap->failed = true;
+            return;
+        }
         uint64_t *buf    = (uint64_t *)JCE_REALLOC(snap->ids,
                                                     newcap * sizeof(uint64_t));
-        if (!buf) return;
+        if (!buf) { snap->failed = true; return; }
         snap->ids      = buf;
         snap->capacity = newcap;
     }
     snap->ids[snap->count++] = e;
 }
 
-static bool _entity_in_snapshot(const EntitySnapshot *snap, JceEntity e)
+static int compare_snapshot_ids(const void *a, const void *b)
 {
-    for (uint32_t i = 0; i < snap->count; ++i)
-        if (snap->ids[i] == e) return true;
-    return false;
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static bool _entity_in_snapshot(EntitySnapshot *snap, JceEntity e)
+{
+    /* Flecs usually visits the existing rows in the same order. An inserted
+     * row must not advance the cursor. A mismatch never implies a new ID:
+     * table moves and recycled slots require exact, generation-aware lookup. */
+    if (snap->cursor < snap->count && snap->ids[snap->cursor] == e) {
+        ++snap->cursor;
+        return true;
+    }
+    if (snap->cursor == snap->count) return false;
+    if (snap->misses < 4) {
+        ++snap->misses;
+        for (uint32_t i = snap->cursor; i < snap->count; ++i)
+            if (snap->ids[i] == e) return true;
+        return false;
+    }
+    /* Bound repeated misses on batch loads or reordered tables. Only the
+     * disposable snapshot is sorted. Preserve the live query's output order. */
+    uint64_t *ids = snap->ids + snap->cursor;
+    size_t remaining = snap->count - snap->cursor;
+    if (!snap->sorted) {
+        qsort(ids, remaining, sizeof *ids, compare_snapshot_ids);
+        snap->sorted = true;
+    }
+    return bsearch(&e, ids, remaining, sizeof *ids, compare_snapshot_ids) != NULL;
 }
 
 /* Callback context used to collect newly created entity IDs. */
 typedef struct {
-    const EntitySnapshot *snap;
+    EntitySnapshot       *snap;
     uint64_t             *out;
     uint32_t              out_count;
     uint32_t              out_cap;
@@ -266,8 +302,15 @@ bool jce_scene_serial_load_additive(JceScene *scene,
     if (!scene || !json || len == 0) return false;
 
     /* 1. Snapshot all existing entity IDs. */
-    EntitySnapshot snap = {NULL, 0, 0};
-    jce_scene_each_entity(scene, _snapshot_cb, &snap);
+    EntitySnapshot snap = {0};
+    if (out_entities && out_count) {
+        jce_scene_each_entity(scene, _snapshot_cb, &snap);
+        /* A partial snapshot would misidentify old entities as new ones. */
+        if (snap.failed) {
+            JCE_FREE(snap.ids);
+            return false;
+        }
+    }
 
     /* 2. Parse JSON and append entities (jce_scene_load_json is additive). */
     JceJson *root = jce_json_parse(json, len);
@@ -295,7 +338,9 @@ bool jce_scene_serial_load_additive(JceScene *scene,
     }
 
     JCE_FREE(snap.ids);
-    LOG_INFO(LOG_TAG, "additive chunk loaded: %d entities added", n);
+    /* Called once per streamed chunk, sometimes hundreds of times per
+     * Play startup. Keep every observation in DEBUG, not default INFO. */
+    LOG_DEBUG(LOG_TAG, "additive chunk loaded: %d entities added", n);
     return true;
 }
 

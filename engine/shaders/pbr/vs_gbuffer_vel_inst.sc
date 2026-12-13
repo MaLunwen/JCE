@@ -2,6 +2,7 @@ $input a_position, a_normal, i_data0, i_data1, i_data2, i_data3
 $output v_normal, v_curClip, v_prevClip
 
 #include <bgfx_shader.sh>
+#include "affine_normal.sh"
 
 /*
  * vs_gbuffer_vel_inst.sc — GPU-instanced sibling of vs_gbuffer_vel.sc.
@@ -26,5 +27,6 @@ void main()
 	gl_Position = curClip;
 	v_curClip   = curClip;
 	v_prevClip  = prevClip;
-	v_normal    = normalize(mul(model, vec4(a_normal, 0.0)).xyz);
+	float handedness;
+	v_normal = jce_affine_normal(model, a_normal, handedness);
 }

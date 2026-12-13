@@ -29,6 +29,7 @@ JCE_EXTERN_C_BEGIN
 typedef struct JceRenderer JceRenderer;
 typedef struct JceInput    JceInput;
 typedef struct JcePakArchive  JcePakArchive;
+typedef struct JceFileSystem JceFileSystem;
 
 /* ================================================================== */
 /* Context lifecycle                                                   */
@@ -46,11 +47,45 @@ typedef struct {
 JCE_API JceUIContext *jce_ui_create(const JceUIContextDesc *desc, jce_allocator_t alloc);
 JCE_API void          jce_ui_destroy(JceUIContext *ctx);
 
+/* Explicit per-context content source. Neither this entry nor its reads changes
+ * the process active filesystem. The legacy descriptor and create ABI stay fixed.
+ * VFS_COMPAT keeps ordinary explicit-FS loose-file lookup semantics. PAK_ONLY
+ * reads only this FS's PAK mounts, including dependencies; no host/global PhysFS
+ * fallback. An invalid policy or NULL fs refuses creation.
+ *
+ * fs and every mounted archive are borrowed until destroy returns. Its mount
+ * membership/order must stay unchanged during that lifetime. Source and
+ * policy cannot be rebound: destroy before unmount/switch. Calls remain on the
+ * UI owner thread. Explicit documents/styles/images/custom fonts share this
+ * source; the existing platform default-font role remains an independent policy.
+ * Content addresses are normalized root-relative paths (1023-byte maximum).
+ * Reads cap documents/styles at 4 MiB, encoded images at 16 MiB and custom font
+ * bytes at 64 MiB. New image decoding limits dimensions/pixels before output
+ * allocation; its 64 MiB base RGBA limit is not a total peak-memory guarantee. */
+typedef enum JceUIContentPolicy {
+    JCE_UI_CONTENT_VFS_COMPAT = 0,
+    JCE_UI_CONTENT_PAK_ONLY = 1
+} JceUIContentPolicy;
+JCE_API JceUIContext *jce_ui_create_with_fs(const JceUIContextDesc *desc,
+    const JceFileSystem *fs, uint32_t content_policy, jce_allocator_t alloc);
+
+/* Immutable, copied absolute host asset root for source-project document UI.
+ * Relative document/style/image/custom-font URLs use the same canonical path,
+ * byte and decode limits as explicit FS content. No PAK, active-FS, global VFS
+ * or working-directory fallback occurs. Root must name an existing directory
+ * and normalize within 1023 bytes; Windows requires a drive or complete UNC.
+ * Combined root/content paths must also fit 1023 bytes. Recreate after a root
+ * change. This lexical boundary does not prevent symlink/reparse-point escape.
+ * Default OS font roles and the descriptor's renderer/shader PAK stay separate. */
+JCE_API JceUIContext *jce_ui_create_with_host_root(const JceUIContextDesc *desc,
+    const char *absolute_asset_root, jce_allocator_t alloc);
+
+
 /* ================================================================== */
 /* Font loading                                                        */
 /* ================================================================== */
 
-/* Load a TTF/OTF font face from the PAK archive.
+/* Load a TTF/OTF font face from the context content source (legacy PAK or explicit FS).
    The family name is derived from the filename (e.g. "fonts/Caveat.ttf" → "Caveat").
    Must be called after jce_ui_create and before loading documents that use the font. */
 JCE_API bool jce_ui_load_font(JceUIContext *ctx, const char *pak_path);
@@ -69,7 +104,16 @@ static inline bool jce_ui_doc_valid(JceUIDocHandle h) { return h.idx != UINT32_M
 JCE_API JceUIDocHandle jce_ui_doc_load(JceUIContext *ctx, const char *name,
                                const char *markup, uint32_t markup_len);
 
-/* Load a UI document from a file path (resolved via PAK archive). */
+/* Load the supplied markup with an explicit logical source URL, without
+ * rereading another file. Relative styles/images resolve from that URL through
+ * the context's selected content source. source_url must normalize to a bounded
+ * root-relative content address (e.g. ui/hud.rml); no network/host URL support.
+ * Markup must be nonempty and <=4 MiB. Failure leaves existing documents alive.
+ * The legacy doc_load name remains a label and keeps its previous semantics. */
+JCE_API JceUIDocHandle jce_ui_doc_load_with_url(JceUIContext *ctx, const char *name,
+    const char *markup, uint32_t markup_len, const char *source_url);
+
+/* Load a UI document by logical path through the selected PAK/FS content source. */
 JCE_API JceUIDocHandle jce_ui_doc_load_file(JceUIContext *ctx, const char *path);
 
 /* Show / hide / close a document. */

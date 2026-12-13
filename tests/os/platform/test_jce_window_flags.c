@@ -5,6 +5,7 @@
 #define SDL_GetWindowSizeInPixels fixture_window_pixels
 #define SDL_GetWindowSize fixture_window_points
 #define SDL_GetWindowFlags fixture_window_flags
+#define SDL_GetWindowID fixture_window_id
 #define SDL_Metal_CreateView fixture_metal_create
 #define SDL_Metal_DestroyView fixture_metal_destroy
 #define SDL_Metal_GetLayer fixture_metal_layer
@@ -14,6 +15,7 @@
 #undef SDL_GetWindowSizeInPixels
 #undef SDL_GetWindowSize
 #undef SDL_GetWindowFlags
+#undef SDL_GetWindowID
 #undef SDL_Metal_CreateView
 #undef SDL_Metal_DestroyView
 #undef SDL_Metal_GetLayer
@@ -61,6 +63,12 @@ bool SDLCALL fixture_window_points(SDL_Window *window, int *w, int *h)
     return true;
 }
 
+SDL_WindowID SDLCALL fixture_window_id(SDL_Window *window)
+{
+    TEST_ASSERT_EQUAL_PTR(fixture_native(), window);
+    return UINT32_C(0x80000001);
+}
+
 SDL_WindowFlags SDLCALL fixture_window_flags(SDL_Window *window)
 {
     TEST_ASSERT_EQUAL_PTR(fixture_native(), window);
@@ -91,6 +99,15 @@ void setUp(void)
     creation_flags = observed_flags = 0;
 }
 void tearDown(void) {}
+
+static void test_window_id_is_the_destination_id_or_zero(void)
+{
+    JceWindow window = {0};
+    TEST_ASSERT_EQUAL_UINT32(0, jce_window_get_id(NULL));
+    TEST_ASSERT_EQUAL_UINT32(0, jce_window_get_id(&window));
+    window.sdl_win = fixture_native();
+    TEST_ASSERT_EQUAL_UINT32(UINT32_C(0x80000001), jce_window_get_id(&window));
+}
 
 static void test_invalid_flag_query_preserves_output_without_provider_call(void)
 {
@@ -157,6 +174,7 @@ static void test_actual_create_adapter_forwards_unsigned_nonfocus_high_bit(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_window_id_is_the_destination_id_or_zero);
     RUN_TEST(test_invalid_flag_query_preserves_output_without_provider_call);
     RUN_TEST(test_valid_zero_state_is_available_and_changes_output);
     RUN_TEST(test_supported_high_bit_and_read_only_focus_are_observed);

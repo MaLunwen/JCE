@@ -170,6 +170,7 @@ bool jce_dist_content_graph_build(const std::string &project_root,
 
     const char *scenes[] = {startup_scene.c_str()};
     JceBundlePackOptions options{};
+    options.project_root = project_root.c_str();
     options.scenes_dir = source_root.c_str();
     options.resource_root = source_root.c_str();
     options.out_dir = graph_dir.c_str();

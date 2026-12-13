@@ -74,7 +74,7 @@ uniform mat4 u_toonHairViewProj;
 
 // ── Look Profile uniforms (stylized slice plan 02; consumed by plan 03/04) ──
 // u_lookWrap      = {wrap_factor, rim_power, rim_intensity, toonFlag}
-// u_lookRim       = {rim_color.rgb, pad}
+// u_lookRim       = {rim_color.rgb, punctual_inverse_square_softening_m2}
 // u_lookHemiGround= {ambient_ground_color.rgb, hemi_enabled}
 // Hemisphere TOP color = u_ambientColor.  Neutral packing (wrap=0,
 // rim_intensity=0, hemi_enabled=0) => the plan 03/04 math is an algebraic
@@ -187,7 +187,8 @@ float toon_face_direction(vec3 light_dir, vec2 uv, float ndl)
     return mix(ndl, directional, smoothstep(1e-6, 0.0025, len2));
 }
 #endif
-SAMPLER2D(s_shadowMap,  5);
+#include "shadow_sampler.sh"
+JCE_SHADOW_SAMPLER2D(s_shadowMap,  5);
 
 // Shadow uniforms
 uniform mat4 u_shadowVP;
@@ -308,17 +309,17 @@ vec3 sh9_irradiance(vec3 n)
 }
 
 // CSM cascade samplers (stages 9-12)
-SAMPLER2D(s_csmShadow0, 9);
-SAMPLER2D(s_csmShadow1, 10);
-SAMPLER2D(s_csmShadow2, 11);
-SAMPLER2D(s_csmShadow3, 12);
+JCE_SHADOW_SAMPLER2D(s_csmShadow0, 9);
+JCE_SHADOW_SAMPLER2D(s_csmShadow1, 10);
+JCE_SHADOW_SAMPLER2D(s_csmShadow2, 11);
+JCE_SHADOW_SAMPLER2D(s_csmShadow3, 12);
 
 // Compatibility GL/ES has no array cookie sampler. The runtime uses the
 // same shader-profile policy and leaves stage 13 unbound on that path.
 #ifndef JCE_SHADER_COMPATIBILITY
 #define JCE_SHADER_COMPATIBILITY 0
 #endif
-#if !JCE_SHADER_COMPATIBILITY
+#if !JCE_SHADER_COMPATIBILITY && !defined(JCE_PBR_NO_COOKIE_ARRAY)
 SAMPLER2DARRAY(s_cookie, 13);
 #endif
 
@@ -348,12 +349,12 @@ SAMPLER2D(s_iesLut, 14);
 // spot renders a perspective depth tile into one atlas slot; u_spotShadowSlot[i]
 // gives spot i's slot (-1 = no shadow). Stage 15 is shared with terrain layer2,
 // but terrain uses fs_terrain.sc, so here 15 is unambiguously the shadow atlas.
-SAMPLER2D(s_localShadowMap, 15);
+JCE_SHADOW_SAMPLER2D(s_localShadowMap, 15);
 uniform mat4 u_localShadowVP[4];   // per-slot light-view-proj
 uniform vec4 u_spotShadowSlot;     // lane i = atlas slot for spot i (-1 = none)
 uniform vec4 u_pointShadowSlot[4]; // 16 point lanes -> atlas slot (-1 = none)
 // u_localShadowParams: x = tiles per atlas side, y = 1/atlasSize,
-//                      z = depth bias (legacy global default), w = texel size
+//                      z = depth bias (legacy global default), w = tile size / atlas size
 uniform vec4 u_localShadowParams;
 // Per-slot depth bias: lane i = atlas slot i's authored shadowBias (4 slots).
 uniform vec4 u_localShadowBias;
@@ -364,6 +365,7 @@ uniform vec4 u_localShadowBias;
 // 10-15 cube point 1, so vp index = (base-4) + face.
 uniform mat4 u_pointCubeVP[12];
 uniform vec4 u_pointCubeBaseSlot[4];
+uniform vec4 u_pointCubeReceiver; // xy world radial/normal offsets, zw projected biases for the two cubes
 
 // Shadow FILTER quality tier (frame-constant; set by the scene renderer from
 // the render-pipeline asset's shadow_filter_quality knob):
@@ -382,28 +384,25 @@ uniform vec4 u_pointCubeBaseSlot[4];
 //     worse than the hard edge it replaced.
 // Frame-constant uniform branch: coherent for every fragment of every draw,
 // so the untaken side's texture fetches are genuinely skipped on SM3+.
-uniform vec4 u_shadowQuality;
+uniform vec4 u_shadowQuality; // w = narrow local PCF on the finer adaptive atlas
 
 // Core atlas-tile shadow test: project worldPos through `vp`, sample atlas tile
 // `slot` (in the active tiles x tiles grid) with normal-offset bias + 3x3 PCF.
 // Returns 1.0 (lit) when out of frustum / nearest occluder; 0.0 when occluded.
 // Shared by spot/legacy-point (sampleLocalShadow) and omni cube (samplePointCubeShadow).
-float sampleAtlasTile(int slotIndex, mat4 vp, vec3 worldPos, vec3 N,
-                      vec3 lightPos, float ndotl, float bias)
+vec3 localShadowReceiver(vec3 worldPos, vec3 normal, vec3 lightPos, float ndotl)
+{
+    float texelWorld = length(lightPos - worldPos) * (u_localShadowParams.y / u_localShadowParams.w) * 2.0;
+    return worldPos + normal * texelWorld * (1.5 + (1.0 - clamp(ndotl, 0.0, 1.0)) * 3.0);
+}
+
+float sampleAtlasPosition(int slotIndex, mat4 vp, vec3 sp, float bias)
 {
     if (slotIndex < 0) return 1.0;
 
-    float tiles  = max(u_localShadowParams.x, 1.0);
-
-    // NORMAL-OFFSET bias — the real fix for the concentric "acne ring" moire a
-    // PERSPECTIVE local-shadow map produces on a flat receiver. Push the sampled
-    // position off the surface along the geometric normal by a few shadow texels'
-    // WORLD size. Under perspective the texel world size grows with distance to
-    // the light, so scale by that distance; widen further at grazing angles.
-    float distToLight = length(lightPos - worldPos);
-    float texelWorld  = distToLight * u_localShadowParams.y * tiles * 2.0;
-    float nOff = texelWorld * (1.5 + (1.0 - clamp(ndotl, 0.0, 1.0)) * 3.0);
-    vec3 sp = worldPos + N * nOff;
+    float tiles = max(u_localShadowParams.x, 1.0);
+    float texel = u_localShadowParams.y;
+    float tileUV = u_localShadowParams.w;
 
     vec4 clip = mul(vp, vec4(sp, 1.0));
     if (clip.w <= 0.0) return 1.0;
@@ -422,32 +421,48 @@ float sampleAtlasTile(int slotIndex, mat4 vp, vec3 worldPos, vec3 N,
 #else
     float curDepth = ndc.z;
 #endif
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;
+    // Outside this projection the atlas has no blocker information.
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ||
+        curDepth < 0.0 || curDepth > 1.0) return 1.0;
 
-    float tileUV = 1.0 / tiles;
     float col = mod(float(slotIndex), tiles);
     float row = floor(float(slotIndex) / tiles);
-#if BGFX_SHADER_LANGUAGE_GLSL
-    // GL FBO textures are bottom-left-origin: the tile bgfx places at view-rect
-    // row r physically sits at texture row (tiles-1-r). Flip the tile ROW here;
-    // the within-tile V correctly stays unflipped on GL (see uv.y above). On GL
-    // without this, every lookup hit the WRONG atlas tile: cleared-to-far areas
-    // (shadows had no effect) or a neighbour's depths (point pool falsely
-    // occluded on one side of world Z).
-    row = tiles - 1.0 - row;
-#endif
     vec2 tileOrigin = vec2(col, row) * tileUV;
+#if BGFX_SHADER_LANGUAGE_GLSL
+    // GL's origin is at the bottom of the full atlas, including any remainder
+    // pixels left after the square tiles were laid out starting at the top.
+    tileOrigin.y = 1.0 - (row + 1.0) * tileUV;
+#endif
 
     // Small constant depth bias on top of the normal offset (caller supplies the
     // authored shadowBias; cube faces pass a fixed default).
-    float b = max(bias, 0.0005);
+    float b = bias;
 
     // 3x3 PCF, clamped inside this light's atlas tile so taps never bleed into
     // a neighbouring light's tile (soft edges).
-    float texel = u_localShadowParams.y;       // 1 / atlasSize
     float lo = texel * 0.5;
     float hi = tileUV - texel * 0.5;
     vec2  inTile = uv * tileUV;
+
+    if (u_shadowQuality.w > 0.5) {
+        // Four weighted comparisons about the true texel centers. Filtering
+        // depth values themselves would invent an occluder between samples.
+        vec2 pixel = inTile / texel - vec2_splat(0.5);
+        vec2 centre = (floor(pixel) + vec2_splat(0.5)) * texel;
+        vec2 weight = fract(pixel);
+        vec2 lower = vec2_splat(lo);
+        vec2 upper = vec2_splat(hi);
+        float receiver = curDepth - b;
+        float s00 = step(receiver, texture2DLod(s_localShadowMap,
+            tileOrigin + clamp(centre, lower, upper), 0.0).r);
+        float s10 = step(receiver, texture2DLod(s_localShadowMap,
+            tileOrigin + clamp(centre + vec2(texel, 0.0), lower, upper), 0.0).r);
+        float s01 = step(receiver, texture2DLod(s_localShadowMap,
+            tileOrigin + clamp(centre + vec2(0.0, texel), lower, upper), 0.0).r);
+        float s11 = step(receiver, texture2DLod(s_localShadowMap,
+            tileOrigin + clamp(centre + vec2_splat(texel), lower, upper), 0.0).r);
+        return mix(mix(s00, s10, weight.x), mix(s01, s11, weight.x), weight.y);
+    }
 
     // Tier 0: single hard tap. The normal-offset bias above is kept on every
     // tier (ALU-only, it is the acne fix); only the 9-tap PCF is skipped.
@@ -457,16 +472,35 @@ float sampleAtlasTile(int slotIndex, mat4 vp, vec3 worldPos, vec3 N,
         return ((curDepth - b) <= d0) ? 1.0 : 0.0;
     }
 
+    // Integrate a two-texel-wide box of depth comparisons. Its overlap with
+    // the three adjacent cells varies continuously with the receiver, even
+    // at cell boundaries. Keep explicit LOD zero and clamp within this face.
+    vec2 pixel = inTile / texel;
+    vec2 cell = floor(pixel);
+    vec2 phase = pixel - cell;
+    vec2 centre = (cell + 0.5) * texel;
+    vec2 left = (1.0 - phase) * 0.5;
+    vec2 right = phase * 0.5;
     float sum = 0.0;
     for (int oy = -1; oy <= 1; oy++) {
+        float wy = oy < 0 ? left.y : (oy > 0 ? right.y : 0.5);
         for (int ox = -1; ox <= 1; ox++) {
-            vec2 t = clamp(inTile + vec2(float(ox), float(oy)) * texel,
+            float wx = ox < 0 ? left.x : (ox > 0 ? right.x : 0.5);
+            vec2 t = clamp(centre + vec2(float(ox), float(oy)) * texel,
                            vec2_splat(lo), vec2_splat(hi));
-            float d = texture2DLod(s_localShadowMap, tileOrigin + t, 0.0).r;
-            sum += ((curDepth - b) <= d) ? 1.0 : 0.0;
+            float depth = texture2DLod(s_localShadowMap, tileOrigin + t, 0.0).r;
+            sum += wx * wy * step(curDepth - b, depth);
         }
     }
-    return sum * (1.0 / 9.0);
+    return sum;
+}
+
+float sampleAtlasTile(int slotIndex, mat4 vp, vec3 worldPos, vec3 N,
+                      vec3 lightPos, float ndotl, float bias)
+{
+    if (slotIndex < 0) return 1.0;
+    vec3 receiver = localShadowReceiver(worldPos, N, lightPos, ndotl);
+    return sampleAtlasPosition(slotIndex, vp, receiver, max(bias, 0.0005));
 }
 
 // Spot/legacy-point single-tile shadow: slot 0..3, VP in u_localShadowVP, with
@@ -490,7 +524,15 @@ float samplePointCubeShadow(int baseSlot, vec3 worldPos, vec3 N,
                             vec3 lightPos, float ndotl)
 {
     if (baseSlot < 0) return 1.0;
-    vec3 dir = worldPos - lightPos;
+    bool worldBias = u_pointCubeReceiver.x > 0.0 || u_pointCubeReceiver.y > 0.0;
+    vec3 receiver = worldPos + N * u_pointCubeReceiver.y;
+    if (!worldBias) receiver = localShadowReceiver(worldPos, N, lightPos, ndotl);
+    vec3 dir = receiver - lightPos;
+    if (worldBias) {
+        float distanceToLight = length(dir);
+        if (distanceToLight <= u_pointCubeReceiver.x) return 1.0;
+        receiver -= dir * (u_pointCubeReceiver.x / distanceToLight);
+    }
     vec3 ad  = abs(dir);
     int face;
     if (ad.x >= ad.y && ad.x >= ad.z) face = (dir.x >= 0.0) ? 0 : 1;
@@ -498,8 +540,9 @@ float samplePointCubeShadow(int baseSlot, vec3 worldPos, vec3 N,
     else                              face = (dir.z >= 0.0) ? 4 : 5;
     int slot  = baseSlot + face;
     int vpIdx = (baseSlot - 4) + face;   // base 4/10 -> 0..11 (dynamic, ES3-ok)
-    return sampleAtlasTile(slot, u_pointCubeVP[vpIdx],
-                           worldPos, N, lightPos, ndotl, 0.0015);
+    float depthBias = baseSlot == 4 ? u_pointCubeReceiver.z : u_pointCubeReceiver.w;
+    return sampleAtlasPosition(slot, u_pointCubeVP[vpIdx], receiver,
+                               worldBias ? 0.0 : max(depthBias, 0.0005));
 }
 
 // IES ONLY.  The cookie components this vec4 used to carry -- has_cookie,
@@ -577,6 +620,7 @@ float csm_bias_scale_for_cascade(int cascade)
 }
 
 #include "csm_filter.sh"
+#include "single_shadow.sh"
 
 
 float sample_csm_shadow(int cascade,

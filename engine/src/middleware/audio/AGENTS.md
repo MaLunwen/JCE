@@ -6,7 +6,7 @@
 
 - **Layer**: L4. C99 (+ minor `.cpp` for audio_stream where needed).
 - **Public umbrella**: `<jce/api_audio.h>` → `<jce/middleware/audio/jce_*.h>`
-- **Deps (PRIVATE)**: `miniaudio`, `Opus::opus`, `Ogg::ogg`, `flecs::flecs_static`, optionally `fdk-aac` (gated by `JCE_PATENTED_CODECS_ENABLED`), `jce_video` (for shared codec types).
+- **Deps (PRIVATE)**: `miniaudio`, `choc::choc`, `Opus::opus`, `Ogg::ogg`, `flecs::flecs_static`, optionally `fdk-aac` (gated by `JCE_PATENTED_CODECS_ENABLED`), `jce_video` (for shared codec types).
 
 ## File map
 
@@ -20,6 +20,7 @@
 | `jce_m4a_decode.h` | `jce_m4a_decode.c` | M4A container + AAC decode (gated when patented codecs off) |
 | (internal) `jce_aac_decode.h/.c` | — | AAC decode wrapper (fdk-aac) — gated |
 | (internal) `jce_miniaudio_impl.c` | — | Single TU that #includes miniaudio implementation; **OBJC on Apple** (CMake sets `LANGUAGE OBJC`) |
+| (internal) `media/midi/` | - | SMF 0/1 framing, CHOC channel-message reader, procedural synth and shared memory/file/stream backend; standalone cooking uses the same backend |
 | (internal) `jce_miniaudio_opus_backend.h/.c` | — | Opus decoder plugged into miniaudio |
 | (internal) `jce_audio_stream.h/.cpp` | — | Streaming source for long-form audio |
 
@@ -212,3 +213,7 @@ The Windows CPU target `test_jce_miniaudio_com` consumes the complete selected
 Its selected-header and function hashes are printed by the executable. This
 proves the tested reference ledger, not native audio output or a Win7 exit;
 those require the rebuilt Engine/Editor and actual platform validation.
+
+## MIDI note visualization
+
+The audio file decoder owns the MIDI score index and exposes time-window queries through jce_audio_file.h. Consumers query the same frame time used for playback. The index is created on request and released with the host file.

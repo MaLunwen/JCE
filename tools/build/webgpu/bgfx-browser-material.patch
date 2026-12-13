@@ -1,0 +1,192 @@
+--- a/renderer_gl.cpp
++++ b/renderer_gl.cpp
+@@ -7,6 +7,7 @@
+ 
+ #if (BGFX_CONFIG_RENDERER_OPENGLES || BGFX_CONFIG_RENDERER_OPENGL)
+ #	include "renderer_gl.h"
++#	include "jce_webgl_material.h"
+ #	include <bx/timer.h>
+ #	include "emscripten.h"
+ #	include <emscripten/html5_webgl.h>
+@@ -3449,6 +3450,7 @@
+ 		void destroyShader(ShaderHandle _handle) override
+ 		{
+ 			finishProgramLinks();
++			m_materialFs[_handle.idx].destroy();
+ 			m_shaders[_handle.idx].destroy();
+ 		}
+ 
+@@ -3534,11 +3536,28 @@
+ 		{
+ 			ShaderGL dummyFragmentShader;
+ 			m_program[_handle.idx].create(m_shaders[_vsh.idx], isValid(_fsh) ? m_shaders[_fsh.idx] : dummyFragmentShader);
++			if (isValid(_fsh) && m_materialFs[_fsh.idx].m_id && m_material.ready())
++			{
++				MaterialProgram* alt = BX_NEW(g_allocator, MaterialProgram);
++				if (alt)
++				{
++					alt->revision = m_material.revision;
++					alt->program.create(m_shaders[_vsh.idx], m_materialFs[_fsh.idx]);
++					m_materialPrograms[_handle.idx] = alt;
++				}
++			}
+ 		}
+ 
+ 		void destroyProgram(ProgramHandle _handle) override
+ 		{
+ 			finishProgramLinks();
++			MaterialProgram*& alt = m_materialPrograms[_handle.idx];
++			if (alt)
++			{
++				alt->program.destroy();
++				bx::deleteObject(g_allocator, alt);
++				alt = nullptr;
++			}
+ 			m_program[_handle.idx].destroy();
+ 		}
+ 
+@@ -3778,6 +3797,7 @@
+ 			bx::memSet(data, 0, size);
+ 			m_uniforms[_handle.idx] = data;
+ 			m_uniformReg.add(_handle, _name);
++			m_material.add(_handle.idx, _name, _type == UniformType::Vec4 && _num == 1);
+ 		}
+ 
+ 		void destroyUniform(UniformHandle _handle) override
+@@ -3785,6 +3805,7 @@
+ 			finishProgramLinks();
+ 			bx::free(g_allocator, m_uniforms[_handle.idx]);
+ 			m_uniforms[_handle.idx] = NULL;
++			m_material.remove(_handle.idx);
+ 			m_uniformReg.remove(_handle);
+ 		}
+ 
+@@ -5026,6 +5047,25 @@
+ 		IndexBufferGL m_indexBuffers[BGFX_CONFIG_MAX_INDEX_BUFFERS];
+ 		VertexBufferGL m_vertexBuffers[BGFX_CONFIG_MAX_VERTEX_BUFFERS];
+ 		ShaderGL m_shaders[BGFX_CONFIG_MAX_SHADERS];
++		ShaderGL m_materialFs[BGFX_CONFIG_MAX_SHADERS];
++		JceWebGlMaterial m_material;
++		struct MaterialProgram
++		{
++			ProgramGL program;
++			uint64_t revision;
++		};
++		MaterialProgram* m_materialPrograms[BGFX_CONFIG_MAX_PROGRAMS] = {};
++
++		ProgramGL* drawProgram(ProgramHandle handle)
++		{
++			if (!isValid(handle)) return nullptr;
++			ProgramGL& base = m_program[handle.idx];
++			if (!base.m_id) return nullptr;
++			MaterialProgram* alt = m_materialPrograms[handle.idx];
++			if (alt && alt->program.m_id && m_material.matches(alt->revision, m_uniforms))
++				return &alt->program;
++			return &base;
++		}
+ 		struct PendingLink
+ 		{
+ 			ProgramGL* program;
+@@ -7224,6 +7264,35 @@
+ 
+ 			GL_CHECK(glCompileShader(m_id) );
+ 
++			// ShaderGL::create is only called on the renderer shader array.
++			// Preserve the GLES prologue exactly. Reject any rewritten body.
++			if (m_type == GL_FRAGMENT_SHADER)
++			{
++				const std::string_view raw((const char*)reader.getDataPtr(), shaderSize);
++				const std::string_view gl(code.getPtr(), code.getLength());
++				const auto body = gl.find(raw);
++				if (body != std::string_view::npos && body + raw.size() == gl.size())
++				{
++					auto specialized = JceWebGlMaterial::source(raw);
++					if (!specialized.empty())
++					{
++						specialized.insert(0, gl.data(), body);
++						ShaderGL& fs = s_renderGL->m_materialFs[this - s_renderGL->m_shaders];
++						fs.m_type = GL_FRAGMENT_SHADER;
++						fs.m_hash = bx::hash<bx::HashMurmur2A>(specialized.data(), uint32_t(specialized.size()));
++						fs.m_id = glCreateShader(GL_FRAGMENT_SHADER);
++						if (fs.m_id)
++						{
++							const GLchar* text = specialized.c_str();
++							const GLint length = GLint(specialized.size());
++							GL_CHECK(glShaderSource(fs.m_id, 1, &text, &length) );
++							// The normal queued link checks status. Failed links keep the base program.
++							GL_CHECK(glCompileShader(fs.m_id) );
++						}
++					}
++				}
++			}
++
+ 			GLint compiled = 0;
+ 			GL_CHECK(glGetShaderiv(m_id, GL_COMPILE_STATUS, &compiled) );
+ 
+@@ -7866,7 +7935,8 @@
+ 		viewState.reset(_render);
+ 
+ 		ProgramHandle currentProgram = BGFX_INVALID_HANDLE;
+-		ProgramHandle boundProgram   = BGFX_INVALID_HANDLE;
++		ProgramGL* boundProgram = nullptr;
++		ProgramGL* activeProgram = nullptr;
+ 		SortKey key;
+ 		uint16_t view = UINT16_MAX;
+ 		FrameBufferHandle fbh = { BGFX_CONFIG_MAX_FRAME_BUFFERS };
+@@ -8511,10 +8581,12 @@
+ 				bool bindAttribs = false;
+ 				rendererUpdateUniforms(this, _render->m_uniformBuffer[draw.m_uniformIdx], draw.m_uniformBegin, draw.m_uniformEnd);
+ 
+-				if (key.m_program.idx != currentProgram.idx)
++				ProgramGL* selected = drawProgram(key.m_program);
++				if (key.m_program.idx != currentProgram.idx || activeProgram != selected)
+ 				{
+ 					currentProgram = key.m_program;
+-					GLuint id = isValid(currentProgram) ? m_program[currentProgram.idx].m_id : 0;
++					activeProgram = selected;
++					GLuint id = selected ? selected->m_id : 0;
+ 
+ 					// Skip rendering if program index is valid, but program is invalid.
+ 					currentProgram = 0 == id ? ProgramHandle{kInvalidHandle} : currentProgram;
+@@ -8527,7 +8599,7 @@
+ 
+ 				if (isValid(currentProgram) )
+ 				{
+-					ProgramGL& program = m_program[currentProgram.idx];
++					ProgramGL& program = *activeProgram;
+ 
+ 					if (constantsChanged
+ 					&&  NULL != program.m_constantBuffer)
+@@ -8659,13 +8731,13 @@
+ 						{
+ 							if (bindAttribs)
+ 							{
+-								if (isValid(boundProgram) )
++								if (boundProgram)
+ 								{
+-									m_program[boundProgram.idx].unbindAttributes();
+-									m_program[boundProgram.idx].unbindInstanceData();
++									boundProgram->unbindAttributes();
++									boundProgram->unbindInstanceData();
+ 								}
+ 
+-								boundProgram = currentProgram;
++								boundProgram = activeProgram;
+ 
+ 								program.bindAttributesBegin();
+ 
+@@ -8888,10 +8960,10 @@
+ 				}
+ 			}
+ 
+-			if (isValid(boundProgram) )
+-			{
+-				m_program[boundProgram.idx].unbindAttributes();
+-				boundProgram = BGFX_INVALID_HANDLE;
++			if (boundProgram)
++			{
++				boundProgram->unbindAttributes();
++				boundProgram = nullptr;
+ 			}
+ 
+ 			if (wasCompute)

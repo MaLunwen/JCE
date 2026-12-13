@@ -135,6 +135,13 @@ JCE_API JcePostFXParams jce_postfx_default_params(void);
 JCE_API void jce_postfx_set_custom_shader(JcePostFXPipeline *pipeline,
                                           const char *fs_name, bool needs_depth);
 
+/* Optional loose project-asset root for authored custom PostFX fragments.
+ * Reads <root>/shaders/fs_<name>_<backend>.bin, with the engine PAK as
+ * fallback for shared fullscreen vertex shaders. NULL restores PAK-only mode.
+ * Bundle Preview must pass NULL to keep its isolated VFS boundary. */
+JCE_API void jce_postfx_set_custom_asset_root(JcePostFXPipeline *pipeline,
+                                               const char *root);
+
 /* Upload the generic vec4 parameter array consumed by the custom shader.
  * `count` is the number of vec4s (clamped to JCE_POSTFX_CUSTOM_PARAMS);
  * `vec4s` points to count*4 floats. */
@@ -439,6 +446,11 @@ JCE_API bool jce_postfx_get_output_target(const JcePostFXPipeline *pipeline,
  * apply() produced no output this frame. */
 JCE_API void jce_postfx_present(JcePostFXPipeline *pipeline,
                                 uint32_t width, uint32_t height);
+
+/* Present an already-composited display color at its output extent. Caller
+ * owns the view, and retains the source until its submitted frame retires. */
+JCE_API bool jce_postfx_present_texture(JcePostFXPipeline *pipeline,
+    uint16_t view_id, JceTextureHandle color, uint32_t width, uint32_t height);
 
 /* Returns the bgfx framebuffer handle (as raw uint16) currently holding the
  * postfx output texture, or UINT16_MAX if no apply has run.

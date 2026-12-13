@@ -2,6 +2,59 @@
 
 > Game-side UI: RmlUI (HTML/CSS HUD), touch HUD, debug HUD, settings. Plus the ImGui backend used by the editor.
 
+`jce_ui_debug_hud.c` is an optional public document component driven by its
+consumer. The engine F3 toggle, machine statistics and native/Web performance
+panel belong to `application/jce_engine_perf_overlay.h` through `jce_engine.c`.
+Keep that ownership distinct; this document's CSS and public API do not size
+the engine F3 panel. The document retains its authored flex/scroll stylesheet.
+
+## Explicit document content source
+
+`jce_ui_create_with_fs` adds an immutable borrowed FS/policy without growing
+JceUIContextDesc or changing legacy creation. The additive
+`jce_ui_create_with_host_root` binds a copied, immutable existing host directory.
+The OS/path owner normalizes native absolute roots; the UI source caps both root
+and combined content addresses at 1023 bytes. It never mounts a directory or
+falls back to the active FS, global PhysFS, CWD or renderer PAK. Lexical path
+confinement is not a symlink/reparse-point sandbox. Host reads use the existing
+capped allocator and require complete reported bytes before publication.
+`jce_ui_content.{h,c}` owns bounded root-relative admission and explicit source
+reads; Rml file/style/image/custom font routes reuse the same bound predicate. PAK_ONLY uses jce_fs_read_pak_bounded and never consults
+host/global PhysFS or changes active FS. VFS_COMPAT retains existing explicit
+VFS loose semantics. Default OS font roles remain independent; a missing custom
+font never falls back to a host path. Keep source FS/archives alive until UI
+shutdown returns, then unmount. Recreate rather than rebinding a context.
+
+`doc_load_file` retains its logical content URL for relative RCSS/image paths.
+`doc_load_with_url` explicitly applies a bounded logical source URL to already
+admitted markup without rereading a file; its shared memory-load owner preserves
+old documents on failure. Legacy `doc_load` names are not reinterpreted as paths. Rml owns its caches only
+within that backend lifetime. Outstanding file buffers and texture/font owners
+retire after Rml::Shutdown while interfaces remain alive. No worker/provider
+framework is added. The current source helper controls use real archive/VFS and
+counted failure/OOM ports; actual Rml rendering/font/texture consumption requires
+separate native evidence. FS provider decode/size failures do not fall through;
+same-size stored payload CRC is not automatically verified. Product deep archive
+inspection remains separate from reads.
+
+## Render-interface failure ownership
+
+CompileGeometry owns its geometry object until both vector copies succeed. Either
+allocation failure destroys the partial object and returns an invalid handle.
+GenerateTexture retains the created texture only after registry admission; a
+registry allocation failure destroys that unhanded resource once. LoadTexture
+uses the same rollback rule. The registry and destructor hold real bgfx indices.
+Rml texture handles encode index + 1 because bgfx index zero is valid and Rml zero
+means no texture. Render/release reject nonzero handles above UINT16_MAX before
+narrowing; the maximum valid encoding is UINT16_MAX for bgfx index UINT16_MAX-1.
+
+The complete-class render_ownership_controls.cmake fixture injects object/vector,
+backend-memory, creation and registry failures with counted CPU ports. Real vector
+operations use a local counted allocator; there is no process allocator override.
+Four missing-wire variants fail ordinary assertions. This proves caller-side
+ownership and handle forwarding, not physical GPU release, real Rml consumption,
+or whole-application leak/performance behavior.
+
 ## Identity
 
 - **Layer**: L4. C99 + C++ bridges for RmlUI / ImGui.
@@ -55,6 +108,11 @@
 - Don't add a third UI library.
 
 RmlUI document pointer processing uses the same jce_input_primary_pointer owner as the default ECS Canvas. Keep primary press/release state per backend context, retain release coordinates, and preserve other physical mouse buttons and wheel handling. SDL mirror rejection cannot make either UI family mouse-only.
+
+Element lookup returns an invalid handle when an ID is absent. The backend
+records this ordinary optional-control miss at DEBUG; required document/binding
+owners retain their validation and refusal diagnostics. Do not treat an invalid
+handle as a valid optional panel or give it modal/input ownership.
 
 ## Document default fonts and retention
 

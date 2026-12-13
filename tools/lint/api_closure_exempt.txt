@@ -19,6 +19,8 @@
 # ---------------------------------------------------------------------------
 
 application/jce_default_main.inc.h  # a consumer main() TEMPLATE, not a declaration header: it defines SDL_AppInit/Event/Iterate/Quit and is #included exactly once by a game's own main TU. Pulling it into api.h would inject an entry point into every translation unit that includes the engine.
+application/jce_default_scene_overlays.inc.h  # Defines draw helpers that need static application state from jce_default_main.inc.h.
+application/jce_default_store_host.inc.h  # static Store ownership and retirement implementation included exactly once by the opt-in default-main template; it depends on that host's private globals, declares no exported API, and must not inject executable-host implementation into every api.h translation unit.
 
 jce.h  # an ALIAS for <jce/api.h>, kept under the conventional library name so rust-bindgen / cgo / p-invoke find a header at the predictable path. api.h including it would be a cycle; it includes api.h, which is the direction that makes it useful.
 

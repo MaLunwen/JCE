@@ -22,13 +22,22 @@ static float clamp_zoom(float z)
     return z;
 }
 
+static ImVec2 oriented_size(const FvZoomable *p)
+{
+    if (p->quarter_turns & 1) return ImVec2((float)p->content_h, (float)p->content_w);
+    return ImVec2((float)p->content_w, (float)p->content_h);
+}
+
+static float fit_zoom(const FvZoomable *p, ImVec2 avail)
+{
+    ImVec2 size = oriented_size(p);
+    return clamp_zoom(fminf(avail.x / size.x, avail.y / size.y));
+}
+
 void fv_zoomable_fit(const FvZoomable *p, ImVec2 avail)
 {
     if (!p || !p->zoom || p->content_w <= 0 || p->content_h <= 0) return;
-    float sx = avail.x / (float)p->content_w;
-    float sy = avail.y / (float)p->content_h;
-    float fit = (sx < sy) ? sx : sy;
-    *p->zoom = clamp_zoom(fit);
+    *p->zoom = fit_zoom(p, avail);
     if (p->pan_x) *p->pan_x = 0.0f;
     if (p->pan_y) *p->pan_y = 0.0f;
 }
@@ -39,6 +48,25 @@ void fv_zoomable_one_to_one(const FvZoomable *p)
     *p->zoom = 1.0f;
     if (p->pan_x) *p->pan_x = 0.0f;
     if (p->pan_y) *p->pan_y = 0.0f;
+}
+
+/* Keep a fitted image fitted, or rotate the panned view about the canvas
+ * centre so the same source pixel remains under that point at manual zoom. */
+void fv_zoomable_rotate(FvZoomable *p, int step, ImVec2 avail)
+{
+    if (!p || !p->zoom || !p->pan_x || !p->pan_y ||
+        p->content_w <= 0 || p->content_h <= 0 || (step != -1 && step != 1)) return;
+    bool fitted = *p->zoom <= 0.0f ||
+        (*p->pan_x == 0.0f && *p->pan_y == 0.0f &&
+         fabsf(*p->zoom - fit_zoom(p, avail)) < 0.00001f);
+    p->quarter_turns = (p->quarter_turns + step + 4) % 4;
+    if (fitted) {
+        fv_zoomable_fit(p, avail);
+    } else {
+        float old_x = *p->pan_x;
+        *p->pan_x = (float)-step * *p->pan_y;
+        *p->pan_y = (float)step * old_x;
+    }
 }
 
 void fv_render_zoomable(const FvZoomable *p)
@@ -58,8 +86,9 @@ void fv_render_zoomable(const FvZoomable *p)
     float zoom = clamp_zoom(*p->zoom);
     *p->zoom = zoom;
 
-    float disp_w = (float)p->content_w * zoom;
-    float disp_h = (float)p->content_h * zoom;
+    ImVec2 size = oriented_size(p);
+    float disp_w = size.x * zoom;
+    float disp_h = size.y * zoom;
 
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -78,9 +107,13 @@ void fv_render_zoomable(const FvZoomable *p)
         dl->PushClipRect(origin,
                          ImVec2(origin.x + avail.x, origin.y + avail.y),
                          true);
-        dl->AddImage((ImTextureID)(uintptr_t)((uint32_t)p->tex.idx + 1u),
-                     img_pos,
-                     ImVec2(img_pos.x + disp_w, img_pos.y + disp_h));
+        const ImVec2 uv[] = { ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1) };
+        const int first = (4 - p->quarter_turns) & 3;
+        dl->AddImageQuad((ImTextureID)(uintptr_t)((uint32_t)p->tex.idx + 1u),
+                         img_pos, ImVec2(img_pos.x + disp_w, img_pos.y),
+                         ImVec2(img_pos.x + disp_w, img_pos.y + disp_h),
+                         ImVec2(img_pos.x, img_pos.y + disp_h),
+                         uv[first], uv[(first + 1) & 3], uv[(first + 2) & 3], uv[(first + 3) & 3]);
         dl->PopClipRect();
     }
 
@@ -131,14 +164,9 @@ void fv_render_zoomable(const FvZoomable *p)
     if (p->allow_double_click_toggle && hovered
         && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
     {
-        float fit_sx = avail.x / (float)p->content_w;
-        float fit_sy = avail.y / (float)p->content_h;
-        float fit = (fit_sx < fit_sy) ? fit_sx : fit_sy;
         if (fabsf(zoom - 1.0f) < 0.001f) {
             /* Currently 1:1 → fit. */
-            *p->zoom = clamp_zoom(fit);
-            *p->pan_x = 0.0f;
-            *p->pan_y = 0.0f;
+            fv_zoomable_fit(p, avail);
         } else {
             fv_zoomable_one_to_one(p);
         }

@@ -1,5 +1,21 @@
 # cmake/ — shared producer and installed-SDK contracts
 
+JCEBgfxVulkanSwapchain.cmake stages hash-checked Windows provider files.
+Only successful device initialization reports the selected D3D feature
+level or Vulkan device and instance versions. Change the windows-vulkan
+package identity when changing the generated provider.
+
+JCEWebGPU.cmake tracks the WebGPU and WebGL 2 depth priming patches and the
+WebGL depth helper as browser provider staging dependencies.
+Only the browser provider build enables the bridge in jce_depth_priming.c.
+
+JCESDKHelpers.cmake owns the optional linker map and configuration-specific
+target inventory shared by producer and installed SDK consumers. With
+JCE_EMIT_LINK_MAP enabled, executables, shared libraries, modules and static
+archives are listed using CMake's actual target file path. Executables and
+shared objects also receive their platform linker's map option. The Windows
+editor additionally requires its map for the codec-binding verification.
+
 The root private CSM-PCF option remains default OFF. Its existing shared PAK
 exclude argv adds four bounded owned diagnostic name tails only while OFF,
 covering game/editor/embedded-engine PAK recipes. ON-to-OFF reconfiguration
@@ -131,3 +147,40 @@ The existing test_standalone.py controls execute the actual no-cook CMake body
 with real temporary notice bytes and a counted pack-command destination. An
 omitted resource-root wire fails ordinary assertions; these compiler-free
 controls do not certify a produced PAK, native resource linker or About GUI.
+
+The Windows x64 Conan profile builds the pinned Vulkan swapchain port in the provider build directory. Its render pass and attachment sample counts must agree at the requested MSAA level.
+
+The standalone Web module packer compares the encoded sizes of raw blocks, the
+bounded host-side match search and, within its signed position range, the
+Emscripten MiniLZ4 compressor. Each
+compressed block must round-trip through the shipped decoder before publication.
+The host encoder uses larger base64-aligned blocks with a 16-bit match window.
+In browsers with setFromBase64, the loader decodes raw blocks in place and shares
+one temporary byte buffer across compressed blocks of a single module load.
+For the recognized standalone Emscripten bootstrap and document-owned payload,
+streaming compilation consumes decoded blocks from a local Response. Other
+bootstrap shapes and browsers without streaming retain the byte-buffer path.
+Custom instantiation and supplied module bytes retain their existing path.
+Run tools/tests/test_compact_web.cjs with the Emscripten root after changing it.
+
+JCEWebGPU.cmake tracks both jce_webgpu_pacing.h and bgfx-browser-pacing.patch
+as staging inputs so incremental builds pick up controller changes.
+
+JCEWebGPU.cmake tracks jce_webgpu_opaque.h and bgfx-browser-opaque.patch.
+prepare_bgfx.py applies the opaque patch after depth and pacing. The
+specialization remains private to the single-threaded browser provider.
+
+JCEWebGPU.cmake tracks the WebGL fallback material patch and header.
+The staged provider owns the optional program. Never edit cached bgfx inputs.
+
+Track jce_webgpu_shade_batch.h and bgfx-browser-shade-batch.patch as
+browser provider inputs. Apply the batch patch after material staging.
+Track the WebGL 2 binding cache header and patch in the same input list.
+
+JCEBgfxApple.cmake composes JCEBgfxAppleVulkan.cmake and JCEBgfxAppleGL.cmake.
+Test separate and unity builds against the pinned source. Keep the SDL bridge
+and toolchains/jce-apple-gl-context.inc.h synchronized. Bump the corresponding
+Conan provider profile key when changing generated provider sources.
+
+JCEAvifCodec.cmake is scoped to the libavif project and 1.3.0 recipe.
+Validate enabled and disabled selectors with tools/tests/test_avif_codec.py.

@@ -328,7 +328,7 @@ void draw_left_pane(void)
 
     ImGui::Separator();
     ImGui::TextUnformatted(jce_editor_i18n("spriteEditor.manualAdd"));
-    ImGui::InputText("name", s.new_name, sizeof(s.new_name));
+    ImGui::InputText(jce_editor_i18n_id("projectSettings.common.name", "spriteRectName"), s.new_name, sizeof(s.new_name));
     ImGui::InputInt("x", &s.new_x); ImGui::InputInt("y", &s.new_y);
     ImGui::InputInt("w", &s.new_w); ImGui::InputInt("h", &s.new_h);
     if (ImGui::Button(jce_editor_i18n("spriteEditor.addRect"))) {

@@ -8,6 +8,7 @@
 
 #include "jce_sr_batch_tracker.h"
 #include "jce_sr_prim_material_memo.h"
+#include "jce_sr_model_receive.h"
 
 #include <string.h>
 
@@ -173,6 +174,25 @@ static void test_batch_tracker_detects_already_ordered_groups(void)
     TEST_ASSERT_FALSE(jce_sr_batch_tracker_ordered(&tracker));
 }
 
+static void test_model_receive_key_splits_only_policy_and_preserves_every_lod(void)
+{
+    JceSrBatchTracker tracker;
+    jce_sr_batch_tracker_reset(&tracker);
+    for (uint32_t lod = 0u; lod <= UINT16_MAX; ++lod) {
+        TEST_ASSERT_EQUAL_UINT32(lod, jce_sr_model_receive_key((uint16_t)lod, false));
+        TEST_ASSERT_EQUAL_UINT32(lod + UINT32_C(65536),
+            jce_sr_model_receive_key((uint16_t)lod, true));
+    }
+    const uint32_t on = jce_sr_model_receive_key(UINT16_MAX, false);
+    const uint32_t off = jce_sr_model_receive_key(UINT16_MAX, true);
+    jce_sr_batch_tracker_push(&tracker, (uintptr_t)0x1000u, on, 0u);
+    jce_sr_batch_tracker_push(&tracker, (uintptr_t)0x1000u, off, 0u);
+    TEST_ASSERT_FALSE(jce_sr_batch_tracker_single_group(&tracker));
+    TEST_ASSERT_TRUE(jce_sr_batch_tracker_ordered(&tracker));
+    jce_sr_batch_tracker_push(&tracker, (uintptr_t)0x1000u, on, 0u);
+    TEST_ASSERT_FALSE(jce_sr_batch_tracker_ordered(&tracker));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -181,5 +201,6 @@ int main(void)
     RUN_TEST(test_shading_changes_invalidate_material_memo);
     RUN_TEST(test_batch_tracker_only_accepts_one_group_key);
     RUN_TEST(test_batch_tracker_detects_already_ordered_groups);
+    RUN_TEST(test_model_receive_key_splits_only_policy_and_preserves_every_lod);
     return UNITY_END();
 }

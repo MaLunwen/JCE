@@ -6,7 +6,7 @@
  * Controls:
  *   - Mouse wheel: zoom in/out
  *   - Middle-click drag: pan image
- *   - Toolbar: zoom slider, Fit, 1:1, info
+ *   - Toolbar: zoom, Fit, 1:1 and 90-degree left/right rotation
  */
 
 #include "jce_fv_common.h"
@@ -19,6 +19,8 @@
 
 void fv_render_image(FvTab *tab)
 {
+    int rotate = 0;
+    const bool has_image = jce_texture_valid(tab->gpu_tex) && tab->img_w > 0 && tab->img_h > 0;
     /* ── Toolbar ─────────────────────────────────────────────────── */
     {
         /* Open in the user's configured external image editor
@@ -47,16 +49,7 @@ void fv_render_image(FvTab *tab)
         }
         ImGui::SameLine();
         if (ImGui::SmallButton(jce_editor_i18n("viewer.fitToWindow"))) {
-            ImVec2 a = ImGui::GetContentRegionAvail();
-            FvZoomable zp{};
-            zp.content_w = tab->img_w;
-            zp.content_h = tab->img_h;
-            zp.zoom      = &tab->zoom;
-            zp.pan_x     = &tab->pan_x;
-            zp.pan_y     = &tab->pan_y;
-            /* Toolbar consumed ~40px of vertical space; account for it. */
-            if (a.y > 40.0f) a.y -= 40.0f;
-            fv_zoomable_fit(&zp, a);
+            tab->zoom = 0.0f;  /* Fit against the actual canvas after the toolbar. */
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("1:1")) {
@@ -68,6 +61,12 @@ void fv_render_image(FvTab *tab)
         }
     }
 
+    ImGui::BeginDisabled(!has_image);
+    if (ImGui::SmallButton(jce_editor_i18n("viewer.rotateLeft"))) rotate = -1;
+    ImGui::SameLine();
+    if (ImGui::SmallButton(jce_editor_i18n("viewer.rotateRight"))) rotate = 1;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     ImGui::BeginDisabled(!jce_file_viewer_cursor_available(tab->path));
     if (ImGui::SmallButton(jce_editor_i18n(jce_file_viewer_cursor_enabled(tab->path)
             ? "viewer.cursorStop" : "viewer.cursorPreview")))
@@ -83,7 +82,7 @@ void fv_render_image(FvTab *tab)
     ImGui::Separator();
 
     /* ── Image Display (shared zoomable canvas) ──────────────────── */
-    if (jce_texture_valid(tab->gpu_tex) && tab->img_w > 0 && tab->img_h > 0) {
+    if (has_image) {
         FvZoomable zp{};
         zp.tex         = tab->gpu_tex;
         zp.content_w   = tab->img_w;
@@ -93,6 +92,11 @@ void fv_render_image(FvTab *tab)
         zp.pan_y       = &tab->pan_y;
         zp.allow_double_click_toggle = true;
         zp.matte_color = jce_theme::canvas_bg();
+        zp.quarter_turns = tab->image_quarter_turns;
+        if (rotate) {
+            fv_zoomable_rotate(&zp, rotate, ImGui::GetContentRegionAvail());
+            tab->image_quarter_turns = zp.quarter_turns;
+        }
         fv_render_zoomable(&zp);
         jce_file_viewer_cursor_visit(tab->path, ImGui::IsItemHovered());
     } else {
@@ -100,6 +104,8 @@ void fv_render_image(FvTab *tab)
         ImGui::Spacing();
         ImGui::TextColored(JCE_COLOR_TEXT_SECONDARY, "%s",
             jce_editor_i18n("viewer.imageLoadFailed"));
+        if (tab->img_w == 0 && fv_is_heif_ext(tab->ext))
+            ImGui::TextWrapped("%s", jce_editor_i18n("viewer.heifDecodeHint"));
 
         ImGui::Spacing();
         ImGui::TextColored(JCE_COLOR_ACCENT, "%s", jce_editor_i18n("viewer.textureInfo"));

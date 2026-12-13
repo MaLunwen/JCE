@@ -146,7 +146,7 @@ void draw_reflection(void)
     }
 
     ImGui::Separator();
-    ImGui::Text("%s (%u sampler, %u value)",
+    ImGui::Text(jce_editor_i18n("shaderInspector.uniformSummaryFmt"),
                 jce_editor_i18n("shaderInspector.uniforms"),
                 samplers, values);
 
@@ -251,9 +251,12 @@ extern "C" void jce_editor_panel_shader_inspector_content(void)
                              s_varying_path, sizeof(s_varying_path), ".sc");
 
     ImGui::SetNextItemWidth(160.0f);
-    const char *stages[] = { "vertex", "fragment" };
+    static const char *const stages[] = {
+        "shaderInspector.stage.vertex",
+        "shaderInspector.stage.fragment"
+    };
     ImGui::Combo(jce_editor_i18n("shaderInspector.field.stage"),
-                 &s_stage, stages, 2);
+                 &s_stage, jce_editor_i18n_combo(stages, IM_ARRAYSIZE(stages)));
 
     /* Backend list: "the one the editor is running on" first, then every
      * target a persisted graph blob is built for.  Offering all of them is

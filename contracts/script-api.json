@@ -3,12 +3,13 @@
   "_generated_by": "python tools/scriptgen/gen_script_bindings.py --write",
   "_note": "vtable_index is emitted for traceability only. No binding may key off it: the append-only rule plus the min(caller, engine) copy over a zeroed destination is what makes a short host safe, and a slot-indexed binding would defeat it.",
   "declared_totals": {
-    "host_members": 113,
-    "expose": 109,
+    "host_members": 125,
+    "expose": 117,
+    "js_expose": 3,
     "hand_written": 8,
     "constants": 1,
-    "table_keys": 118,
-    "members_reached_by_generated": 108,
+    "table_keys": 126,
+    "members_reached_by_generated": 120,
     "members_reached_only_by_hand_written": 5
   },
   "constants": [
@@ -30,26 +31,26 @@
       "name": "log",
       "vtable": "log",
       "since": 1,
-      "reason": "no-host fallback: the LOG_INFO else-branch at jce_script.c:63 is the only one among the 78"
+      "reason": "no-host fallback: the LOG_INFO else-branch at jce_script.c:155 is the only one among the hand-written bindings; VM C-string input rejects NUL before delivery"
     },
     {
       "name": "asset_read_text",
       "vtable": "read_file",
       "since": 1,
-      "reason": "policy, not glue: script_virtual_asset_path_valid (:67, called :103), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap (jce_script.h:114), jce_free on every exit path. A generated read_file template is a sandbox escape (P0-2)"
+      "reason": "policy, not glue: script_virtual_asset_path_valid (:159, called :197), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap (jce_script.h:114), explicit-length protected Lua copy and jce_free on every exit path. A generated read_file template is a sandbox escape (P0-2)"
     },
     {
       "name": "asset_read_json",
       "vtable": "read_file",
       "since": 1,
-      "reason": "all of asset_read_text (the same script_virtual_asset_path_valid at :220) plus a depth- and node-capped JSON walk, non-finite rejection, the json_null sentinel and distinct string error codes (P0-2)"
+      "reason": "all of asset_read_text (the same script_virtual_asset_path_valid at :345) plus a depth- and node-capped protected JSON walk, guaranteed tree retirement on Lua allocation failure, non-finite rejection, the json_null sentinel and distinct string error codes (P0-2)"
     },
     {
       "name": "play_sound",
       "vtable": "play_sound",
       "since": 1,
       "also_reaches": "play_sound_spatial",
-      "reason": "arity dispatch across two members: lua_gettop at :264 routes to play_sound_spatial (:287) or play_sound (:290); its own comment at :281 concedes top == 3 is ambiguous"
+      "reason": "arity dispatch across two members: lua_gettop at :392 routes to play_sound_spatial (:415) or play_sound (:418); its own comment at :409 concedes top == 3 is ambiguous"
     },
     {
       "name": "start_coroutine",
@@ -2562,6 +2563,322 @@
           "arity": 2
         }
       ],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_available",
+      "vtable": "save_available",
+      "shape": "value_return",
+      "since": 1,
+      "vtable_index": 113,
+      "c_signature": "bool (*)(void *user)",
+      "params": [],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_read",
+      "vtable": "save_read",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free",
+      "vtable_index": 114,
+      "c_signature": "char * (*)(void *user, const char * key)",
+      "params": [
+        {
+          "name": "key",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_write",
+      "vtable": "save_write",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free",
+      "strict": [
+        "create_new"
+      ],
+      "doc": "Asynchronous UTF8 text write. Explicit create_new boolean chooses refusal on existing key versus atomic replacement; accepted is not committed.",
+      "vtable_index": 115,
+      "c_signature": "char * (*)(void *user, const char * key, const char * text, bool create_new)",
+      "params": [
+        {
+          "name": "key",
+          "c_type": "const char *",
+          "role": "in"
+        },
+        {
+          "name": "text",
+          "c_type": "const char *",
+          "role": "in"
+        },
+        {
+          "name": "create_new",
+          "c_type": "bool",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_poll",
+      "vtable": "save_poll",
+      "shape": "owned_string_release",
+      "since": 1,
+      "release": "save_text_free",
+      "doc": "Nonblocking JSON envelope for a fixed16lowerhex request token; pending/completed/cancelled/invalid. Completed includes actual Core result and optional text; poll never consumes. Encoded JSON may exceed raw1MiB text size.",
+      "vtable_index": 116,
+      "c_signature": "char * (*)(void *user, const char * request)",
+      "params": [
+        {
+          "name": "request",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_cancel",
+      "vtable": "save_cancel",
+      "shape": "value_return",
+      "since": 1,
+      "vtable_index": 117,
+      "c_signature": "bool (*)(void *user, const char * request)",
+      "params": [
+        {
+          "name": "request",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "save_release",
+      "vtable": "save_release",
+      "shape": "value_return",
+      "since": 1,
+      "vtable_index": 118,
+      "c_signature": "bool (*)(void *user, const char * request)",
+      "params": [
+        {
+          "name": "request",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "set_local_trs",
+      "vtable": "set_local_trs",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Set local position, degree Euler rotation, and scale with one transform write. Returns false when the entity has no transform or the host lacks this operation.",
+      "vtable_index": 123,
+      "c_signature": "bool (*)(void *user, JceScriptEntity e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz)",
+      "params": [
+        {
+          "name": "e",
+          "c_type": "JceScriptEntity",
+          "role": "in"
+        },
+        {
+          "name": "px",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "py",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "pz",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "rx",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "ry",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "rz",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "sx",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "sy",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "sz",
+          "c_type": "float",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "set_local_affine",
+      "vtable": "set_local_affine",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Set a local TRS transform from its X, Y, Z basis columns and translation. Preserves reflections. Returns false without changing the entity for shear, non-finite or singular inputs, missing transforms, or unavailable hosts.",
+      "vtable_index": 124,
+      "c_signature": "bool (*)(void *user, JceScriptEntity e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz)",
+      "params": [
+        {
+          "name": "e",
+          "c_type": "JceScriptEntity",
+          "role": "in"
+        },
+        {
+          "name": "xx",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "xy",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "xz",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "yx",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "yy",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "yz",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "zx",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "zy",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "zz",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "px",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "py",
+          "c_type": "float",
+          "role": "in"
+        },
+        {
+          "name": "pz",
+          "c_type": "float",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    }
+  ],
+  "js_expose": [
+    {
+      "name": "register_generated_glb",
+      "vtable": "register_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Copy a self-contained static model from a Uint8Array into the renderer. Use a unique generated/ path ending in .glb.",
+      "vtable_index": 120,
+      "c_signature": "bool (*)(void *user, const char * path, const uint8_t * bytes, uint32_t size)",
+      "params": [
+        {
+          "name": "path",
+          "c_type": "const char *",
+          "role": "in"
+        },
+        {
+          "name": "bytes",
+          "c_type": "const uint8_t *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "request_generated_glb",
+      "vtable": "request_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Queue or poll a registered model. Returns 0 for missing, 1 for pending, 2 for ready, and 3 for failed.",
+      "vtable_index": 121,
+      "c_signature": "int (*)(void *user, const char * path)",
+      "params": [
+        {
+          "name": "path",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
+      "nullable_host_member": true
+    },
+    {
+      "name": "release_generated_glb",
+      "vtable": "release_generated_glb",
+      "shape": "value_return",
+      "since": 1,
+      "doc": "Release a generated model after removing entities that reference its path.",
+      "vtable_index": 122,
+      "c_signature": "bool (*)(void *user, const char * path)",
+      "params": [
+        {
+          "name": "path",
+          "c_type": "const char *",
+          "role": "in"
+        }
+      ],
+      "out_params": [],
       "nullable_host_member": true
     }
   ]

@@ -1,3 +1,32 @@
+## Shared Core JSON parsing controls
+
+## Optional Core parser host lease
+
+The existing complete JSON owner fixture extends temporary-epoch controls with
+independent hosts, token/mutex admission failure, zero per-parse tracked heap
+traffic under a host, last-host release with an active parser and waiter,
+repeated/fallback epochs and an SDL restart. Active calls retain the mutex;
+release is not a global idle barrier. A malformed first VFS document followed
+by refused host-fallback admission must report the new failure and retire bytes.
+Actual CLI entry/fatal owners run with typed operation boundaries; their exit
+port is nonreturning and a separate child mode preserves the real exit status.
+Sanitizer, physical graphics, whole-tool SDK and whole-frame claims stay separate.
+
+
+The complete Core owner runs against real cJSON and JceMutex providers. Typed
+ports count admission/retirement and pause one parser until a second real
+thread reaches its blocking-mutex boundary. An omitted-guard control refuses
+its second overlapping vendor call before ordinary assertions fail, so the
+negative oracle does not rely on causing a cJSON data race or crash. Four
+bounded workers exercise ordinary/strict/file success and failure, followed by
+caller-thread diagnostic isolation. Mutex-creation refusal and sequential
+recreation cover failed/finished epochs; no Engine/window/GPU is initialized.
+The standalone entry reuses explicit SDK, dependency and immutable Unity caches.
+Its benchmark disables observation counters during timing, then reports separate
+mutex counts and always-on JCE heap allocation deltas; cJSON CRT and SDL/native
+allocations are outside that counter. These are scoped CPU tests, not TSan,
+arbitrary scheduling, application pixels or whole-frame performance acceptance.
+
 # tests/AGENTS.md — JCE Unit Test Tree
 
 Windows XP compatibility projects under `tests/compatibility/` are isolated
@@ -447,6 +476,12 @@ HarfBuzz reference, separately from Canvas screenshot review.
 
 
 ## Installed-SDK consumer regressions
+
+Cinderwatch's check-shadow-frame-cost.cjs accepts CINDERWATCH_PERF_QUEUE_TRACE
+in isolated paced WebGPU gameplay diagnostics. Host mode (host) observes
+existing promises. Timestamp mode (gpu) adds GPU markers and reads once
+after the timed window. Keep both separate from uninstrumented comparisons.
+Run node --test tests/consumers/cinderwatch/tools/test-webgpu-paced-queue.cjs.
 
 `tests/consumers/<project>/` owns complete public-SDK regression applications,
 their project-specific fixtures and tools. It is distinct from native unit
@@ -1256,3 +1291,86 @@ are not passing negatives. `tools/tests/test_xp_flecs_os.py` only prepares bound
 source mutations/manifests; `tools/build/xp_flecs.py` owns repeatable native
 production and optional local execution. Static imports, host CPU controls and
 XP guest runs retain separate evidence; none alone qualifies the full Editor.
+
+Cloud shape rejection controls are registered in
+`renderer/cloud_shape_rejection_controls.cmake`. The complete actual noise and
+shadow owners retain byte parity with the old full-work order, including optical
+gain, callback/cancel behavior and sliced maps. A transparent counted base-noise
+port additionally checks exact height/coverage boundaries with valid [0,1]
+dependency returns. Old-fullwork and epsilon-widened gates must compile and fail
+ordinary unchanged assertions. These engine unit/contract CPU controls do not
+certify native GPU output, Windows Editor frame time or cross-compiler bitwise
+identity; the existing noise/coverage/shadow property targets remain separate.
+
+
+## Installed persistence surface
+
+The out-of-tree tests/sdk_smoke consumer includes api.h and resolves the public
+compact text, lease, HostStore and Runtime constructor exports using invalid or
+empty owners, without creating a user save namespace. Its actual descriptor
+refuses prepare_exit once, accepts the second attempt and checks that count in
+exit. This proves matched-header/archive linkage and callback retry when executed;
+it does not certify an old by-value factory object, final host release, native
+save IO or a graphical application. Keep final host ACK and game persistence
+acceptance independent of the app.exit marker.
+
+consumers/cinderwatch/tools/check-frame-stability.py compares Edge Three.js,
+WASM WebGL 2 and WebGPU with Windows D3D11 and Vulkan by default.
+Use --desktop-backends auto,d3d12,d3d11,vulkan,opengl for the full matrix.
+The actual renderer, device, camera and battle state must match the fixture.
+An incomplete replay is invalid even with exit code zero. --desktop-kpi runs
+a separate pass and saves profiles under profile/<backend>. Backend times
+are latched observations and may repeat. Never add them to the frame wall
+time. Use --passive for monitored native windows without activation.
+Use --observe-gl with --passive and an explicit opengl request to validate
+a missing PCI model via Windows 3D engine activity and the child PID.
+The measured vendor and device must agree with all available context IDs.
+The desktop-only --desktop-reference path uses an existing frame-cost.json
+as a battle reference. Its browser timings stay out of the Windows scores.
+Specify --adapter, --size and fresh --output. Reuse the recorded --seed.
+Cinderwatch switches the opaque tile root on board transitions. Only
+generated/boards/ or models/boards/ with the opaque board material qualify.
+When measuring this path use a generated seed and retain the packed roster
+as an independent control.
+CINDERWATCH_BENCH_SEED selects the browser fixture. CINDERWATCH_REPLAY_SAMPLES
+sets the native trace length with CPU submission diagnostics enabled.
+Keep serialized submit timings separate from paced intervals. Hidden windows
+measure drawable-size workloads and cannot establish display presentation.
+
+The frame stability runner defaults to headless Edge and hidden native windows.
+Use --fullscreen only for explicitly requested foreground tests. On a failed
+visible stage stop the sequence without bringing a window forward. Verify this
+with consumers/cinderwatch/tools/test_frame_stability.py using mock launches.
+For circle separation changes run the QuickJS VM suite, build-battle.cjs --check
+and check-waves.cjs against the original project. The last check exercises the
+script fallback. Validate the native math path independently.
+
+For WebGL transient buffer changes use check-browser-memory.cjs with one
+WebGL backend, --gl-resources --soak-frames=4800 --size=2560x1600 and the
+same CINDERWATCH_BENCH_SEED as the frame runner. Check prewarm counters
+separately. Test the hook with node --test on test-webgl-object-lifetime.cjs.
+These diagnostic counts are neither GPU memory measurements nor frame timings.
+
+The Cinderwatch frame runner's --passive mode uses headless Edge and
+tools/validation/passive_window.py for nonactivating native runs. Keep it
+mutually exclusive with --fullscreen. Stop on failure and retain passive.json.
+Default measurements continue to use hidden windows.
+
+For jce.math.scanFloat32, test native QuickJS views, nonfinite values,
+signed zero and resizable buffers in test_jce_script_vm_js.c. Check the
+optional JS call boundary and fallback with check-procedural-board-glb.cjs.
+Use build-battle.cjs --check after editing a source script.
+
+For jce.math.transformFlatTriangles, test subview offsets, short, detached,
+shared and resized buffers, alias rejection and degenerate faces in
+test_jce_script_vm_js.c. Compare generated board and tower GLB bytes on
+QuickJS with and without the helper. Node fallback tests alone exercise
+only the script implementation. Regenerate battle.jcejs via build-battle.cjs.
+
+Cinderwatch uses the public opaque depth hint on both browser backends.
+The shader pair stays owned until application shutdown. Its browser URL
+regression checks the actual canvas and first replay tick with navigator.gpu
+available, and simulates adapter rejection only for the fallback case.
+Read the admitted browser renderer through consumers/cinderwatch/tools/browser-renderer.cjs.
+Run node --test tests/consumers/cinderwatch/tools/test-browser-renderer.cjs
+when the runtime version label changes. Keep the actual canvas check independent.

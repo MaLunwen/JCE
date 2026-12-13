@@ -75,21 +75,40 @@ struct PanelState {
     enum PlayStage { PLAY_IDLE, PLAY_COOKING, PLAY_BUILDING, PLAY_LAUNCH_READY,
         PLAY_RUNNING, PLAY_DONE, PLAY_FAILED };
     PlayStage play_stage = PLAY_IDLE;
+    bool play_project_build = false;
     char play_fail_msg[256]{};
 } s_bp;
 JceBuildStatus st{};
 bool dispatch_accepted = false;
 int run_count = 0;
+bool native_project = true, ran_exact_artifact = false;
+std::string run_path, run_cwd;
+const void *jce_editor_project_get() { return native_project ? &native_project : nullptr; }
+bool jce_editor_project_is_engine_workspace() { return !native_project; }
 bool start_build_via_script() { return dispatch_accepted; }
 const char *jce_editor_i18n(const char *) { return "%s"; }
 void jce_build_manager_get_status(JceBuildStatus *out)
-{ out->state = g_build.state; std::snprintf(out->last_error, sizeof out->last_error, "%s", g_build.last_error.c_str()); }
+{
+    out->state = g_build.state;
+    std::snprintf(out->last_error, sizeof out->last_error, "%s", g_build.last_error.c_str());
+    std::snprintf(out->artifact_path, sizeof out->artifact_path, "%s", g_build.artifact_path.c_str());
+}
 struct JceEditorConfig { char game_executable_path[256]{}, game_working_directory[256]{}; };
 struct JceRunConfig { char executable_path[256]{}, working_directory[256]{};
-    bool capture_stdout = false, capture_stderr = false; };
+    bool capture_stdout = false, capture_stderr = false, exact_build_artifact = false; };
 void jce_editor_config_load(JceEditorConfig *cfg)
-{ std::snprintf(cfg->game_executable_path, sizeof cfg->game_executable_path, "old-success.exe"); }
-bool jce_run_manager_start(const JceRunConfig *) { ++run_count; return true; }
+{
+    std::snprintf(cfg->game_executable_path, sizeof cfg->game_executable_path, "old-success.exe");
+    std::snprintf(cfg->game_working_directory, sizeof cfg->game_working_directory, "old-directory");
+}
+bool jce_run_manager_start(const JceRunConfig *cfg)
+{
+    ++run_count;
+    ran_exact_artifact = cfg->exact_build_artifact;
+    run_path = cfg->executable_path;
+    run_cwd = cfg->working_directory;
+    return true;
+}
 
 #include JCE_TEST_BUILD_REQUEST_ACTUAL_HEADER
 
@@ -112,6 +131,7 @@ void reset_fixture()
     g_build.asset_bom_path = "old/bom"; g_build.dist_audit_path = "old/audit";
     g_build.log.append_line("old transcript");
     s_bp = PanelState{}; st = {}; dispatch_accepted = false; run_count = 0;
+    native_project = true; ran_exact_artifact = false; run_path.clear(); run_cwd.clear();
 }
 void check_current_refusal(const char *reason)
 {
@@ -186,8 +206,37 @@ TEST_CASE("both Play entry points require dispatch acceptance before consuming o
         dispatch_play_build(); CHECK(s_bp.play_stage == PanelState::PLAY_BUILDING);
         advance_play_build(); CHECK(run_count == 0);
         g_build.state = JCE_BUILD_SUCCEEDED;
+        g_build.artifact_path = "current-project/build/Game Product.exe";
         jce_build_manager_get_status(&st);
-        advance_play_build(); CHECK(s_bp.play_stage == PanelState::PLAY_LAUNCH_READY);
-        advance_play_build(); CHECK(run_count == 1);
+        advance_play_build(); CHECK(s_bp.play_stage == PanelState::PLAY_RUNNING);
+        CHECK(run_count == 1);
+        CHECK(ran_exact_artifact);
+        CHECK(run_path == g_build.artifact_path);
+        CHECK(run_cwd.empty());
+    }
+}
+
+TEST_CASE("native Play refuses a missing artifact, while workspace Play keeps its configured launcher")
+{
+    for (bool project : {true, false}) {
+        reset_fixture();
+        native_project = project;
+        dispatch_accepted = true;
+        g_build.state = JCE_BUILD_RUNNING;
+        dispatch_play_build();
+        g_build.state = JCE_BUILD_SUCCEEDED;
+        g_build.artifact_path.clear();
+        jce_build_manager_get_status(&st);
+        advance_play_build();
+        if (project) {
+            CHECK(s_bp.play_stage == PanelState::PLAY_FAILED);
+            CHECK(run_count == 0);
+        } else {
+            CHECK(s_bp.play_stage == PanelState::PLAY_RUNNING);
+            CHECK(run_count == 1);
+            CHECK_FALSE(ran_exact_artifact);
+            CHECK(run_path == "old-success.exe");
+            CHECK(run_cwd == "old-directory");
+        }
     }
 }

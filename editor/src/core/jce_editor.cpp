@@ -6,9 +6,13 @@
  */
 
 #include "jce_editor.h"
+#include "jce_editor_document_launch.h"
 #include "jce_editor_key_event.h"
+#include "jce_editor_external_files.h"
+#include "jce_editor_external_session.h"
 #include "jce_editor_viewport_work.h"
 #include "jce_editor_hotkey_diag.h"
+#include "jce_editor_game_ui_diag.h"
 #include "viewers/jce_file_viewer.h"
 
 #include <cstdlib>
@@ -112,10 +116,16 @@ static struct {
     bool        frame_kpi_shot_done; /* JCE_KPI_SHOT one-shot guard */
     uint32_t    autoplay_frame;
 
+    jce_editor_files::Session external_files;
     JceEditorScreenshotOwner screenshot;
     JceEditorScreenshotSlot screenshot_slot;
     float       autosave_accum;   /* seconds since last autosave tick */
 } s_editor;
+
+jce_editor_files::Session &jce_editor_files::session()
+{
+    return s_editor.external_files;
+}
 
 /* Launch-only presence selectors; the editor lifecycle owns their snapshots. */
 static void editor_launch_diagnostics_begin(void)
@@ -467,7 +477,8 @@ bool jce_editor_init(const JcePakArchive *pak, JceWindow *window)
      * only "Last scene" (0) reopens it.  "Empty" and "Show picker" used
      * to reopen the last scene anyway — the pref only gated the Welcome
      * dialog, never this restore.  JCE_SCENE (QA/profiling) always wins. */
-    const bool restore_last = have_ecfg && ecfg.startup_mode == 0;
+    const bool document_launch = jce_editor_document_launch_requested();
+    const bool restore_last = !document_launch && have_ecfg && ecfg.startup_mode == 0;
     const char *restore_path =
         jce_route_explicit_scene
             ? (jce_route_explicit_valid ? env_scene : nullptr)
@@ -483,7 +494,7 @@ bool jce_editor_init(const JcePakArchive *pak, JceWindow *window)
                          || (getenv("JCE_STRESS_SKINNED") != NULL);
     bool will_restore = !force_demo && (restore_path != NULL);
     const bool initial_will_restore = will_restore;
-    jce_editor_state_init(/*with_demo_scene=*/!will_restore);
+    jce_editor_state_init(/*with_demo_scene=*/!will_restore && (!document_launch || force_demo));
     jce_editor_panels_init();
     jce_run_manager_init();
     jce_build_manager_init();
@@ -729,7 +740,7 @@ bool jce_editor_init(const JcePakArchive *pak, JceWindow *window)
 
 void jce_editor_shutdown(void)
 {
-    if (!s_editor.initialized) return;
+    if (!s_editor.initialized) { jce_editor_external_clear(); return; }
 
     /* Closing the observer does not certify an unfinished backend write. */
     s_editor.screenshot.interactive = false;
@@ -788,7 +799,7 @@ void jce_editor_shutdown(void)
     }
 
     ImGui::DestroyContext();
-    memset(&s_editor, 0, sizeof(s_editor));
+    s_editor = {};
 
     LOG_INFO(LOG_TAG, "editor shutdown");
 }
@@ -807,8 +818,29 @@ bool jce_editor_process_event(const JceEvent *event)
 
     if (!s_editor.active) return false;
 
+    if (jce_editor_external_event(*event, s_editor.window)) return true;
+
     jce_editor_game_input_bridge_handle_event(
         jce_editor_game_input_bridge_shared(), event);
+
+    if (jce_editor_game_ui_diag_enabled()) {
+        const bool key_event = event->type == JCE_EVENT_KEY_DOWN || event->type == JCE_EVENT_KEY_UP;
+        const bool relevant_key = key_event && (event->key.scancode == JCE_KEY_ESCAPE ||
+            event->key.scancode == JCE_KEY_M || event->key.scancode == JCE_KEY_J);
+        const bool focus_event = event->type == JCE_EVENT_WINDOW_FOCUS_LOST ||
+                                 event->type == JCE_EVENT_WINDOW_FOCUS_GAINED;
+        auto &diag = jce_editor_game_ui_diag_state();
+        const int frame = ImGui::GetFrameCount();
+        if ((relevant_key || focus_event) && jce_editor_game_ui_diag_event_take(
+                diag, true, frame, relevant_key ? (int)event->key.scancode : 0)) {
+            const auto &v = jce_editor_game_input_bridge_shared()->viewport;
+            jce_log_write(JCE_LOG_LEVEL_INFO,"editor-input",__FILE__,__LINE__,
+                "game_ui_diag raw seq=%u frame=%d type=%d key=%d down=%d app_lost=%d visible=%d keyboard=%d pointer_focus=%d captured=%d",
+                diag.sequence,frame,(int)event->type,diag.key,
+                event->type == JCE_EVENT_KEY_DOWN ? 1 : 0,io.AppFocusLost ? 1 : 0,
+                v.visible ? 1 : 0,v.keyboard_focused ? 1 : 0,v.focused ? 1 : 0,v.captured ? 1 : 0);
+        }
+    }
 
     /* When the Game View has captured the cursor (FPS-look mode using SDL
      * relative-mouse-mode), the OS still emits absolute MOUSE_MOTION events
@@ -1874,8 +1906,7 @@ void jce_editor_update(JceWindow *window)
        (jce_editor_pref_touchpad_h_invert). No global flip here. */
 
     /* Render-admitted modal capture maintenance. Never move to CPU services. */
-    jce_editor_scene_render_maintenance(w > 0 && h > 0 &&
-        (!io.AppFocusLost || jce_editor_viewport_capture_requested(false)));
+    jce_editor_scene_render_maintenance(w > 0 && h > 0);
 
     /* Draw editor panels.  ed_layout spans the whole UI build INCLUDING the
      * Scene/Game view panels (which run the scene_render inside); subtract

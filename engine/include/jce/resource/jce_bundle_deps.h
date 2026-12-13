@@ -67,7 +67,9 @@ typedef struct JceBundleDepList {
 /* Explicit dependency contract used when a runtime reference cannot be
  * derived from typed scene/descriptor data (for example a path selected by a
  * script at runtime).  `assets` are strict build inputs; missing
- * `optional_assets` are reported but do not fail the build. */
+ * `optional_assets` are reported but do not fail the build. shader_profiles and
+ * optional_shader_profiles map shader suffixes to required and optional arrays,
+ * respectively. Target-independent inspection returns the union of groups. */
 typedef struct JceBundleDependencyDocument {
     JceBundleDepList assets;
     JceBundleDepList optional_assets;

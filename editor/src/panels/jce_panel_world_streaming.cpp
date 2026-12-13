@@ -813,7 +813,7 @@ void draw_preview_section(JceSceneStreamingSettings &st)
     ImGui::Text("%s", jce_editor_i18n_or("panel.streaming.preview.counts",
                                          "Chunks loaded:"));
     ImGui::SameLine();
-    ImGui::Text("%u / %u  (%u pending, %u entities)", loaded, total, pending, ents);
+    ImGui::Text(jce_editor_i18n("worldStreaming.loadSummaryFmt"), loaded, total, pending, ents);
 
     /* ── Residency / VRAM (large-world-opt VRAM ceiling) ──────────────────
      * Estimated residency = the streaming system's budget accounting (real GPU

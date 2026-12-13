@@ -51,6 +51,14 @@ namespace actual_brdf {
 #include JCE_TEST_PBR_POINT_COMMON
 }
 #undef PI
+using actual_brdf::jce_punctual_attenuation;
+
+namespace overflow_shader {
+using actual_brdf::cookTorranceBRDFWrap;
+constexpr int JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW = 9;
+std::array<vec4, 2 * JCE_MAX_FIXED_POINT_LIGHT_OVERFLOW> u_pointOverflowLights;
+#include JCE_TEST_PBR_POINT_OVERFLOW
+}
 
 void equal_vector(vec3 a, vec3 b)
 {
@@ -58,6 +66,53 @@ void equal_vector(vec3 a, vec3 b)
     CHECK(std::isfinite(b.x)); CHECK(std::isfinite(b.y)); CHECK(std::isfinite(b.z));
     CHECK(a.x==b.x); CHECK(a.y==b.y); CHECK(a.z==b.z);
 }
+// Compile the shader's opt-in GGX path separately from the stock controls.
+namespace correlated {
+using std::sqrt;
+using std::exp2;
+using std::max;
+float max(float a, double b) { return std::max(a, static_cast<float>(b)); }
+vec3 mix(vec3 a, vec3 b, float w) { return a*(1.0f-w) + b*w; }
+#define JCE_PBR_LAMBERT_CORRELATED_GGX 1
+#include JCE_TEST_PBR_POINT_COMMON
+#undef JCE_PBR_LAMBERT_CORRELATED_GGX
+#undef PI
+}
+
+TEST_CASE("prepared GGX surface matches the per-light formula across view and material changes")
+{
+    const vec3 N{0,0,1}, albedo{0.23f,0.67f,0.41f}, F0{0.09f,0.04f,0.12f};
+    const float pi = 3.14159265359f;
+    for (float view : {-0.3f, 0.0f, 0.001f, 0.7f, 1.0f})
+    for (float rough : {0.1f, 0.45f, 0.95f, 1.0f})
+    for (float metal : {0.0f, 0.25f, 1.0f}) {
+        const vec3 V = normalize({1,0,view});
+        const auto surface = correlated::jce_prepare_ggx(N,V,albedo,metal,rough);
+        for (float light : {-0.3f, 0.0f, 0.001f, 0.7f, 1.0f})
+        for (float wrap : {0.0f, 0.35f, 1.0f}) {
+            const vec3 L = normalize({0,1,light});
+            const vec3 H = normalize(V+L);
+            const float nl = clamp(dot(N,L),0.0f,1.0f);
+            const float nv = clamp(dot(N,V),0.0f,1.0f);
+            const float nh = clamp(dot(N,H),0.0f,1.0f);
+            const float vh = clamp(dot(V,H),0.0f,1.0f);
+            const float alpha = rough*rough;
+            const float a2 = alpha*alpha;
+            const float d = nh*nh*(a2-1.0f)+1.0f;
+            const float distribution = (a2/pi)/(d*d);
+            const float a = nl*std::sqrt(nv*nv*(1.0f-a2)+a2);
+            const float b = nv*std::sqrt(nl*nl*(1.0f-a2)+a2);
+            const float visibility = 0.5f/max(a+b,1e-6f);
+            const float weight = std::exp2((-5.55473f*vh-6.98316f)*vh);
+            const vec3 fresnel = correlated::mix(F0,vec3_splat(1.0f),weight);
+            const vec3 diffuse = albedo*((1.0f-metal)/pi);
+            const float wrapped = clamp((dot(N,L)+wrap)/(1.0f+wrap),0.0f,1.0f);
+            equal_vector(correlated::jce_ggx_light(N,V,L,F0,surface,wrap),
+                diffuse*wrapped + fresnel*(distribution*visibility*nl));
+        }
+    }
+}
+
 struct ShadowCall { int point, slot; bool cube; };
 struct RadianceCall { int point; vec3 value; };
 struct Counts {
@@ -76,12 +131,12 @@ struct PointUniforms {
     }
 };
 struct Inputs {
-    vec4 u_lightCounts, u_normalScale, u_lookWrap;
+    vec4 u_lightCounts, u_normalScale, u_lookWrap, u_lookRim;
     PointUniforms u_pointLights;
     std::array<vec4,4> u_pointShadowSlot, u_pointCubeBaseSlot;
     std::array<int,16> local_slots, cube_slots;
     std::array<float,64> local_visibility, cube_visibility;
-    vec3 v_worldpos{0,0,0}, N{0,0,1}, V{0,0,1};
+    vec3 v_worldpos{0,0,0}, baseNormal{0.6f,0,0.8f}, N{0,0,1}, V{0,0,1};
     vec3 F0{0.04f,0.08f,0.12f}, albedo{0.7f,0.4f,0.2f}, Lo;
     float metallic = 0.25f, roughness = 0.5f;
     Counts counts;
@@ -109,7 +164,7 @@ struct Inputs {
     {
         const int index=u_pointLights.point;
         counts.shadow.push_back({index,slot,cube});
-        equal_vector(position,v_worldpos); equal_vector(normal,N);
+        equal_vector(position,v_worldpos); equal_vector(normal,baseNormal);
         equal_vector(light,u_pointLights.words.at(static_cast<unsigned>(index)*2).xyz());
         CHECK(std::isfinite(ndot)); CHECK(ndot>=0); CHECK(ndot<=1);
         if (slot<0) return 1;
@@ -192,6 +247,78 @@ void compare(const Inputs &in, unsigned count, const std::vector<int> &retained)
 }
 }
 
+TEST_CASE("shared punctual math retains legacy and supports finite inverse-square cutoff")
+{
+    constexpr float radius2 = 6400.0f, softening = 1.6f;
+    for (float d2 : {0.0f, 1.0f, 100.0f, 6400.0f, 9000.0f}) {
+        const float old_radial = std::max(0.0f, 1.0f - d2 / radius2);
+        CHECK(jce_punctual_attenuation(d2, radius2, 0.0f) == old_radial * old_radial);
+        const double quartic = std::max(0.0, 1.0 - std::pow(double(d2) / radius2, 2.0));
+        CHECK(jce_punctual_attenuation(d2, radius2, softening) ==
+            doctest::Approx(quartic * quartic / (double(d2) + softening)).epsilon(1.0e-6));
+    }
+    for (float cone : {0.0f, 0.25f, 1.0f})
+        CHECK(actual_brdf::jce_punctual_spot_weight(cone, 0.0f) == cone);
+    CHECK(actual_brdf::jce_punctual_spot_weight(0.25f, softening) == 0.15625f);
+    CHECK(actual_brdf::jce_punctual_spot_weight(0.0f, softening) == 0.0f);
+    CHECK(actual_brdf::jce_punctual_spot_weight(1.0f, softening) == 1.0f);
+}
+
+TEST_CASE("actual fixed point loop consumes the softened profile and preserves shadow sampling")
+{
+    Inputs in;
+    in.u_lightCounts.y = 2;
+    in.u_lookRim.w = 1.6f;
+    in.point(0, 10.0f, 80.0f, {1,0.5f,0.25f}, 1500.0f, 3, 7);
+    in.point(1, 80.0f, 80.0f);
+    const auto now = evaluate<Current>(in);
+    REQUIRE(now.counts.radiance.size() == 1);
+    CHECK(now.counts.radiance[0].value.x == doctest::Approx(
+        1500.0f * jce_punctual_attenuation(100.0f, 6400.0f, 1.6f) * in.cube_visibility[7]));
+    check_work(now, in, 2, {0});
+}
+
+TEST_CASE("nine fixed overflow points reproduce the ordinary unshadowed BRDF in order")
+{
+    Inputs primary;
+    primary.u_lightCounts.y = 16;
+    primary.point(0, 1.0f, 80.0f, {1, 0.5f, 0.25f}, 900.0f, -1, 4);
+    for (unsigned i = 1; i < 16; ++i)
+        primary.point(i, 0.5f, 1.0f, {0.1f, 0.02f, 0.1f});
+    for (float softening : {0.0f, 1.6f}) {
+        primary.u_lookRim.w = softening;
+        const auto base = evaluate<Current>(primary);
+        REQUIRE(base.counts.shadow.size() == 16);
+        CHECK(base.counts.shadow.front().cube);
+
+        Inputs ordinary;
+        ordinary.Lo = base.total;
+        ordinary.u_lookRim.w = softening;
+        ordinary.u_lookWrap.x = 0.35f;
+        ordinary.u_normalScale.w = 1.0f;
+        float inside = std::nextafter(1.0f, 0.0f);
+        const std::array<float, 9> distances{0.25f, 0.5f, 2.0f, 1.0f, inside,
+            0.75f, 0.125f, 1.0f, 0.6f};
+        for (unsigned i = 0; i < distances.size(); ++i) {
+            ordinary.point(i, distances[i], 1.0f, {1, 0.5f + 0.03f * i, 0.1f}, 2.0f + i);
+            overflow_shader::u_pointOverflowLights[i * 2] = ordinary.u_pointLights.words[i * 2];
+            overflow_shader::u_pointOverflowLights[i * 2 + 1] = ordinary.u_pointLights.words[i * 2 + 1];
+        }
+        for (int count = 0; count <= 9; ++count) {
+            CAPTURE(softening);
+            CAPTURE(count);
+            ordinary.u_lightCounts.y = float(count);
+            const auto reference = evaluate<Current>(ordinary);
+            const auto overflow = overflow_shader::jce_accumulate_fixed_point_overflow(
+                base.total, count, ordinary.v_worldpos, ordinary.N, ordinary.V,
+                ordinary.F0, ordinary.albedo, ordinary.metallic, ordinary.roughness,
+                ordinary.u_lookWrap.x, softening);
+            equal_vector(overflow, reference.total);
+            if (count == 9) CHECK(overflow.y > base.total.y);
+        }
+    }
+}
+
 TEST_CASE("actual point loop keeps empty inside exact-radius and outside boundaries")
 {
     Inputs empty;
@@ -272,4 +399,66 @@ TEST_CASE("actual unshadowed point slots keep inside contribution and avoid zero
             in.point(i,outside?radii[i]*2:radii[i]*0.5f,radii[i]);
         compare(in,3,outside?std::vector<int>{}:std::vector<int>{0,1,2});
     }
+}
+
+namespace {
+vec3 operator-(vec3 a) { return {-a.x, -a.y, -a.z}; }
+using actual_brdf::jce_punctual_spot_weight;
+
+struct SpotPrefix {
+    vec4 u_iesParams, u_lightCounts, u_lookRim;
+    vec3 v_worldpos;
+    std::array<vec4, 16> u_spotLights{};
+    std::array<vec3, 4> output{};
+    unsigned reached = 0;
+    void record(int index, vec3 radiance)
+    {
+        reached |= 1u << index;
+        output.at(static_cast<unsigned>(index)) = radiance;
+    }
+    void light(unsigned index, float distance, float outerCos)
+    {
+        u_spotLights.at(index*4) = {0, 0, distance, 1};
+        u_spotLights.at(index*4+1) = {0, 0, -1, 2};
+        u_spotLights.at(index*4+2) = {1, 0.5f, 0.25f, 1};
+        u_spotLights.at(index*4+3) = {outerCos, 0, 0, 0};
+    }
+#define JCE_SHADER_COMPATIBILITY 0
+    void withCookies()
+    {
+#include JCE_TEST_PBR_SPOT_PREFIX
+    }
+#define JCE_PBR_NO_COOKIE_ARRAY 1
+    void withoutCookies()
+    {
+#include JCE_TEST_PBR_SPOT_PREFIX
+    }
+#undef JCE_PBR_NO_COOKIE_ARRAY
+#undef JCE_SHADER_COMPATIBILITY
+};
+
+TEST_CASE("spot cutoff keeps the last positive contribution and all derivative users")
+{
+    for (float softening : {0.0f, 1.6f}) {
+        SpotPrefix source;
+        source.u_lightCounts.z = 4;
+        source.u_lookRim.w = softening;
+        source.light(0, 1, 0.5f);
+        source.light(1, 0.5f, 1);
+        source.light(2, std::nextafter(1.0f, 0.0f), 0.5f);
+        source.light(3, 0.5f, std::nextafter(1.0f, 0.0f));
+        SpotPrefix reference = source;
+        reference.withCookies();
+        CHECK(reference.reached == 15u);
+        CHECK(reference.output[2].x > 0);
+        CHECK(reference.output[3].x > 0);
+        for (float ies : {0.0f, 1.0f}) {
+            SpotPrefix actual = source;
+            actual.u_iesParams.x = ies;
+            actual.withoutCookies();
+            CHECK(actual.reached == (ies > 0 ? 15u : 12u));
+            for (unsigned i=0; i<4; ++i) equal_vector(actual.output[i], reference.output[i]);
+        }
+    }
+}
 }

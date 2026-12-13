@@ -168,6 +168,7 @@ void main()
     vec3 toLightDir = safe_normalize_vec3(-u_dirLights[shadowDirIndex * 2].xyz,
                                           vec3(0.0, 1.0, 0.0));
 #endif
+    vec3 toViewer = jce_pbr_to_viewer(u_cameraPos.xyz, v_worldpos);
     vec3 baseNormal = normalize(v_normal);
 
     if (u_normalScale.y > 0.0)
@@ -179,8 +180,7 @@ void main()
         // up-facing double-sided quad passed !gl_FrontFacing on its VISIBLE
         // side, shaded as its back face (N flipped away from the sun) and
         // rendered dark regardless of texture or lights.
-        vec3 dsToCam = u_cameraPos.xyz - v_worldpos;
-        if (dot(baseNormal, dsToCam) < 0.0)
+        if (dot(baseNormal, toViewer) < 0.0)
             baseNormal = -baseNormal;
     }
 
@@ -217,85 +217,60 @@ void main()
         else if (fragDepth < u_csmSplits.y)  cascade = 1;
         else if (fragDepth < u_csmSplits.z)  cascade = 2;
 
-        int sel_cascade = cascade;
-        shadow = sample_csm_shadow(cascade, v_worldpos, baseNormal, toLightDir);
-
-        // Cascade FALLTHROUGH: view-depth buckets a fragment into a cascade, but
-        // the depth slab and the cascade's light-space square are differently
-        // shaped, so a fragment can land just outside its bucket's square
-        // (sample returns <0).  Step out to wider/farther cascades so a
-        // shadow-receiving fragment is never wrongly left fully lit — that hard
-        // out-of-square boundary was the triangular bright wedge ("阴影三角").
-        if (shadow < 0.0 && cascade < 3) { cascade = cascade + 1; shadow = sample_csm_shadow(cascade, v_worldpos, baseNormal, toLightDir); }
-        if (shadow < 0.0 && cascade < 3) { cascade = cascade + 1; shadow = sample_csm_shadow(cascade, v_worldpos, baseNormal, toLightDir); }
-        if (shadow < 0.0 && cascade < 3) { cascade = cascade + 1; shadow = sample_csm_shadow(cascade, v_worldpos, baseNormal, toLightDir); }
-
-        // Cascade-boundary blend — only when the depth-selected cascade actually
-        // covered the fragment (skip after a fallthrough, where the split range
-        // no longer matches the cascade we ended up sampling).
-        if (shadow >= 0.0 && cascade == sel_cascade && cascade < 3)
+        int firstCascade = cascade;
+        bool blendNeighbour = false;
+        float splitBlend = 0.0;
+        float squareEdge = 1.0;
+        // Walk outward until covered, then optionally read the adjacent cascade.
+        // A single call site keeps the full PCSS/PCF kernel in one shader body.
+#if BGFX_SHADER_LANGUAGE_HLSL
+        for (int attempt = 0; attempt < 4; ++attempt)
+#else
+        while (true)
+#endif
         {
-            float split_start = 0.0;
-            float split_end = u_csmSplits.x;
-            if (cascade == 1) {
-                split_start = u_csmSplits.x;
-                split_end = u_csmSplits.y;
-            } else if (cascade == 2) {
-                split_start = u_csmSplits.y;
-                split_end = u_csmSplits.z;
-            }
-
-            float split_span = split_end - split_start;
-            if (split_span > 0.001)
+            float sampleValue = sample_csm_shadow(cascade, v_worldpos, baseNormal, toLightDir);
+            if (blendNeighbour)
             {
-                float blend_fraction = clamp(u_csmParams.y, 0.0, 0.35);
-                float blend_range = max(split_span * blend_fraction, 0.001);
-                // Blend entirely within current cascade to prevent
-                // 50%->100% discontinuity at cascade boundaries.
-                float blend = smoothstep(split_end - blend_range,
-                                         split_end,
-                                         fragDepth);
-
-                if (blend > 0.0001)
+                if (sampleValue >= 0.0)
                 {
-                    float next_shadow = sample_csm_shadow(cascade + 1,
-                                                          v_worldpos,
-                                                          baseNormal,
-                                                          toLightDir);
-                    // Only blend toward a neighbour that actually covers it.
-                    if (next_shadow >= 0.0)
-                        shadow = mix(shadow, next_shadow, blend);
+                    if (splitBlend > 0.0001)
+                        shadow = mix(shadow, sampleValue, splitBlend);
+                    if (squareEdge < 0.08)
+                        shadow = mix(sampleValue, shadow, clamp(squareEdge / 0.08, 0.0, 1.0));
                 }
+                break;
             }
-        }
 
-        // Cascade SQUARE-EDGE blend (complements the depth-split blend above,
-        // which only helps along the view-depth axis): with a coplanar
-        // mega-caster (e.g. a flat ground plane toggled to cast shadows),
-        // each cascade's bias balances its own texel size, but that balance
-        // is DISCONTINUOUS across the light-space square's XY edge — a
-        // straight knife-line step across receivers at every cascade seam.
-        // Cross-fade to the next cascade over the outer 8% of the square.
-        if (shadow >= 0.0 && cascade < 3)
-        {
-            vec4 edgeClip = csm_clip_for_cascade(cascade, v_worldpos);
-            vec2 edgeUv   = edgeClip.xy / edgeClip.w * 0.5 + 0.5;
-            float sqEdge  = min(min(edgeUv.x, 1.0 - edgeUv.x),
-                                min(edgeUv.y, 1.0 - edgeUv.y));
-            if (sqEdge < 0.08)
+            shadow = sampleValue;
+            if (shadow >= 0.0)
             {
-                float edge_shadow = sample_csm_shadow(cascade + 1,
-                                                      v_worldpos,
-                                                      baseNormal,
-                                                      toLightDir);
-                if (edge_shadow >= 0.0)
-                    shadow = mix(edge_shadow, shadow,
-                                 clamp(sqEdge / 0.08, 0.0, 1.0));
+                dbgCascade = float(cascade);
+                if (cascade == 3) break;
+                if (cascade == firstCascade)
+                {
+                    float splitStart = cascade == 0 ? 0.0 :
+                        (cascade == 1 ? u_csmSplits.x : u_csmSplits.y);
+                    float splitEnd = cascade == 0 ? u_csmSplits.x :
+                        (cascade == 1 ? u_csmSplits.y : u_csmSplits.z);
+                    float span = splitEnd - splitStart;
+                    if (span > 0.001)
+                    {
+                        float fraction = clamp(u_csmParams.y, 0.0, 0.35);
+                        float range = max(span * fraction, 0.001);
+                        splitBlend = smoothstep(splitEnd - range, splitEnd, fragDepth);
+                    }
+                }
+                vec4 clip = csm_clip_for_cascade(cascade, v_worldpos);
+                vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+                squareEdge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                blendNeighbour = splitBlend > 0.0001 || squareEdge < 0.08;
+                if (!blendNeighbour) break;
             }
+            if (cascade == 3) break;
+            ++cascade;
         }
 
-        // No cascade covers this fragment (beyond the shadow range): fully lit.
-        dbgCascade = (shadow < 0.0) ? -1.0 : float(cascade);
         if (shadow < 0.0) shadow = 1.0;
 
         // SHADOW-DISTANCE FADE: smoothly fade shadow -> lit as the fragment
@@ -311,50 +286,7 @@ void main()
     }
     else if (shadowEnabled)
     {
-        // Legacy single shadow map fallback (PCF 3x3).
-        // Normal-offset bias in world space before light-space projection.
-        float leg_ndotl = max(dot(baseNormal, toLightDir), 0.0);
-        float leg_sin = sqrt(max(1.0 - leg_ndotl * leg_ndotl, 0.0));
-        vec3 biased_worldpos = v_worldpos + baseNormal * u_csmParams.z * max(leg_sin, 0.15);
-
-        vec4 shadowClip = mul(u_shadowVP, vec4(biased_worldpos, 1.0));
-        vec3 shadowNDC  = shadowClip.xyz / shadowClip.w;
-        vec2 shadowUV   = shadowNDC.xy * 0.5 + 0.5;
-#if !BGFX_SHADER_LANGUAGE_GLSL
-        shadowUV.y = 1.0 - shadowUV.y;
-#endif
-        float shadowZ   = toShadowDepth(shadowNDC.z);
-        float leg_slope = leg_sin / max(leg_ndotl, 0.1);
-        float shadowBias = max(u_csmParams.x, 1.0 / 2048.0)
-                         * 1.5 * (1.0 + leg_slope * 4.0);
-        shadowBias = min(shadowBias, 0.01);
-
-        if (shadowUV.x >= 0.0 && shadowUV.x <= 1.0 &&
-            shadowUV.y >= 0.0 && shadowUV.y <= 1.0 &&
-            shadowZ >= 0.0 && shadowZ <= 1.0)
-        {
-            // Tier 0 (u_shadowQuality): single hard tap on the legacy
-            // single-map path too — same rule as sample_csm_shadow.
-            if (u_shadowQuality.x < 0.5)
-            {
-                float depth0 = texture2D(s_shadowMap, shadowUV).r;
-                shadow = (shadowZ - shadowBias > depth0) ? 0.0 : 1.0;
-            }
-            else
-            {
-                vec2 texelSize = vec2_splat(max(u_csmParams.x, 1.0 / 2048.0));
-                float sum = 0.0;
-                for (int sy = -1; sy <= 1; sy++)
-                {
-                    for (int sx = -1; sx <= 1; sx++)
-                    {
-                        float depth = texture2D(s_shadowMap, shadowUV + vec2(float(sx), float(sy)) * texelSize).r;
-                        sum += (shadowZ - shadowBias > depth) ? 0.0 : 1.0;
-                    }
-                }
-                shadow = sum / 9.0;
-            }
-        }
+        shadow = single_directional_shadow(v_worldpos, v_normal, baseNormal, toLightDir);
     }
 #endif  /* JCE_NO_CSM */
 
@@ -522,7 +454,7 @@ void main()
     }
 
     // --- View direction ---
-    vec3 V = normalize(u_cameraPos.xyz - v_worldpos);
+    vec3 V = normalize(toViewer);
 
     // --- F0: reflectance at normal incidence ---
     vec3 F0 = vec3_splat(0.04);
@@ -534,6 +466,9 @@ void main()
 #if defined(JCE_PBR_GL21_STOCK)
 #include "fs_pbr_gl21_lighting.sh"
 #else
+#ifdef JCE_PBR_LAMBERT_CORRELATED_GGX
+    JceGgxSurface directSurface = jce_prepare_ggx(N, V, albedo, metallic, roughness);
+#endif
 #ifdef JCE_TOON
     bool toonAtlasOn = u_toonAtlas[0].w > 0.5;
     // R direct light, G MatCap, B body glint or face structure, A ramp row.
@@ -554,7 +489,7 @@ void main()
 
         vec3 radiance = lightColor * intensity;
 
-#if !JCE_SHADER_COMPATIBILITY
+#if !JCE_SHADER_COMPATIBILITY && !defined(JCE_PBR_NO_COOKIE_ARRAY)
         // ── P3-E.5b: directional light cookie projection ───────────
         // Only the directional light selected by u_cookieDirParams.z
         // receives the cookie sampler bind (v1 single-bind shared
@@ -630,7 +565,11 @@ void main()
             }
         }
 #else
+#ifdef JCE_PBR_LAMBERT_CORRELATED_GGX
+        Lo += jce_ggx_light(N, V, lightDir, F0, directSurface, u_lookWrap.x) * radiance * lightShadow;
+#else
         Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance * lightShadow;
+#endif
 #endif
     }
 
@@ -657,8 +596,8 @@ void main()
     // The light list + per-light params come from the SINGLE combined cluster
     // texture (s_cluster) that jce_forwardplus uploaded; the froxel index is
     // derived from gl_FragCoord + v_viewdepth using formulas that mirror
-    // jce_light_cluster.c bit-for-bit.  Attenuation / cone math is byte-
-    // identical to the brute-force path so this is a CULLING change only.
+    // jce_light_cluster.c bit-for-bit.  Attenuation / cone math is shared
+    // with the brute-force path so this is a CULLING change only.
     //
     // NOTE: this variant drops the per-spot IES profile (s_iesLut was freed
     // for s_cluster on stage 14) — documented MVP tradeoff behind the toggle.
@@ -739,19 +678,18 @@ void main()
             vec3 lightDir = toLight / max(dist, 0.0001);
 
             // Distance attenuation — SAME formula as the brute-force path.
-            float attenuation = clamp(1.0 - (dist * dist) / (radius * radius), 0.0, 1.0);
-            attenuation *= attenuation;
+            float attenuation = jce_punctual_attenuation(dist * dist, radius * radius, u_lookRim.w);
 
             vec3 radiance = lightColor * intensity * attenuation;
 
-            // Spot cone — SAME smoothstep(outerCos, innerCos, dot(L,-dir)).
+            // Spot cone — same profile as the fixed light path.
             // Point lights (ltype < 0.5) skip the cone entirely.
             if (ltype > 0.5)
             {
                 float theta = dot(lightDir, -spotDir);
                 float epsilon = innerCos - outerCos;
                 float cone = clamp((theta - outerCos) / max(epsilon, 0.0001), 0.0, 1.0);
-                radiance *= cone;
+                radiance *= jce_punctual_spot_weight(cone, u_lookRim.w);
             }
 
             // Local (spot/point) shadow — reuse the same atlas path.  The
@@ -760,7 +698,11 @@ void main()
             // — shadowed lights still come through the directional/CSM path).
             // (Shadow-slot threading into the cluster params is a v2 follow-up.)
 
+#ifdef JCE_PBR_LAMBERT_CORRELATED_GGX
+            Lo += jce_ggx_light(N, V, lightDir, F0, directSurface, u_lookWrap.x) * radiance;
+#else
             Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance;
+#endif
         }
     }
 #else
@@ -777,13 +719,15 @@ void main()
 
         vec3 toLight  = lightPos - v_worldpos;
         float dist    = length(toLight);
+        // Compare the same squared distances as the cutoff before normalizing.
+        if (dist * dist >= radius * radius) continue;
         vec3 lightDir = toLight / max(dist, 0.0001);
 
         // Distance attenuation with radius falloff
-        float attenuation = clamp(1.0 - (dist * dist) / (radius * radius), 0.0, 1.0);
-        attenuation *= attenuation;
+        float attenuation = jce_punctual_attenuation(dist * dist, radius * radius, u_lookRim.w);
 
-        if (attenuation == 0.0) continue;
+        // Both the wrapped diffuse and the unwrapped specular vanish on this side.
+        if (attenuation == 0.0 || (u_lookWrap.x >= 0.0 && dot(N, lightDir) <= -u_lookWrap.x)) continue;
 
         vec3 radiance = lightColor * intensity * attenuation;
 
@@ -805,15 +749,27 @@ void main()
             float _cbF = (_pl == 0) ? _cbV.x :
                          (_pl == 1) ? _cbV.y :
                          (_pl == 2) ? _cbV.z : _cbV.w;
-            float _nd = max(dot(N, lightDir), 0.0);
+            // Offset the shadow receiver on the mesh surface. Normal maps only perturb lighting.
+            float _nd = max(dot(baseNormal, lightDir), 0.0);
             if (_cbF >= 0.0)
-                radiance *= samplePointCubeShadow(int(_cbF), v_worldpos, N, lightPos, _nd);
+                radiance *= samplePointCubeShadow(int(_cbF), v_worldpos, baseNormal, lightPos, _nd);
             else
-                radiance *= sampleLocalShadow(int(_pslotF), v_worldpos, N, lightPos, _nd);
+                radiance *= sampleLocalShadow(int(_pslotF), v_worldpos, baseNormal, lightPos, _nd);
         }
 
+#ifdef JCE_PBR_LAMBERT_CORRELATED_GGX
+        Lo += jce_ggx_light(N, V, lightDir, F0, directSurface, u_lookWrap.x) * radiance;
+#else
         Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance;
+#endif
     }
+
+    // --- Optional point light overflow ---
+#ifdef JCE_FIXED_POINT_OVERFLOW_ENABLED
+    if (u_areaParams.z > 0.0)
+        Lo = jce_accumulate_fixed_point_overflow(Lo, int(u_areaParams.z), v_worldpos,
+            N, V, F0, albedo, metallic, roughness, u_lookWrap.x, u_lookRim.w);
+#endif
 
     // --- Spot lights ---
     int numSpotLights = int(u_lightCounts.z);
@@ -831,20 +787,27 @@ void main()
 
         vec3 toLight  = lightPos - v_worldpos;
         float dist    = length(toLight);
+#if JCE_SHADER_COMPATIBILITY || defined(JCE_PBR_NO_COOKIE_ARRAY)
+        // With neither cookie nor IES sampling there are no implicit gradients
+        // downstream in this light. Keep all derivative users on the full path.
+        if (u_iesParams.x <= 0.5 && dist * dist >= radius * radius) continue;
+#endif
         vec3 lightDir = toLight / max(dist, 0.0001);
 
+#if JCE_SHADER_COMPATIBILITY || defined(JCE_PBR_NO_COOKIE_ARRAY)
+        if (u_iesParams.x <= 0.5 && dot(lightDir, -spotDir) <= outerCos) continue;
+#endif
         // Distance attenuation with radius falloff
-        float attenuation = clamp(1.0 - (dist * dist) / (radius * radius), 0.0, 1.0);
-        attenuation *= attenuation;
+        float attenuation = jce_punctual_attenuation(dist * dist, radius * radius, u_lookRim.w);
 
-        // Cone attenuation: smoothstep between outer and inner
+        // Cone attenuation uses the selected punctual profile.
         float theta = dot(lightDir, -spotDir);
         float epsilon = innerCos - outerCos;
         float cone = clamp((theta - outerCos) / max(epsilon, 0.0001), 0.0, 1.0);
 
-        vec3 radiance = lightColor * intensity * attenuation * cone;
+        vec3 radiance = lightColor * intensity * attenuation * jce_punctual_spot_weight(cone, u_lookRim.w);
 
-#if !JCE_SHADER_COMPATIBILITY
+#if !JCE_SHADER_COMPATIBILITY && !defined(JCE_PBR_NO_COOKIE_ARRAY)
         // ── P3-E.5: light cookie projection ────────────────────────
         /* EVERY spot light with a slot, not just the one that won the
          * sampler.  u_spotLights[i*4+3].y is this light's own atlas layer and
@@ -926,16 +889,24 @@ void main()
             radiance *= ies;
         }
 
+        // Cookie and IES samples above retain their original derivatives.
+        if (attenuation == 0.0 || cone == 0.0 ||
+            (u_lookWrap.x >= 0.0 && dot(N, lightDir) <= -u_lookWrap.x)) continue;
+
         // ── P1: local spot shadow ──────────────────────────────────
         // (select the slot without dynamic vec4 indexing for ES compat)
         float _spotSlotF = (i == 0) ? u_spotShadowSlot.x :
                            (i == 1) ? u_spotShadowSlot.y :
                            (i == 2) ? u_spotShadowSlot.z : u_spotShadowSlot.w;
         if (u_normalScale.w < 0.5)   /* per-renderer Receive Shadows */
-            radiance *= sampleLocalShadow(int(_spotSlotF), v_worldpos, N, lightPos,
-                                          max(dot(N, lightDir), 0.0));
+            radiance *= sampleLocalShadow(int(_spotSlotF), v_worldpos, baseNormal, lightPos,
+                                          max(dot(baseNormal, lightDir), 0.0));
 
+#ifdef JCE_PBR_LAMBERT_CORRELATED_GGX
+        Lo += jce_ggx_light(N, V, lightDir, F0, directSurface, u_lookWrap.x) * radiance;
+#else
         Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance;
+#endif
     }
 #endif // JCE_FORWARDPLUS
 

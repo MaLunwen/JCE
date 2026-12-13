@@ -227,7 +227,7 @@ extern "C" void jce_editor_panel_static_batch_content(void)
     ImGui::Text("%s: %u \xE2\x86\x92 %u",
                 jce_editor_i18n("panel.staticBatch.draws"),
                 merged + alone, groups + alone);
-    ImGui::TextDisabled("%s: %u dynamic, %u no mesh, %u disabled, %u unresolved",
+    ImGui::TextDisabled(jce_editor_i18n("panel.staticBatch.skippedFmt"),
                         jce_editor_i18n("panel.staticBatch.skipped"),
                         g_sb.scan.skipped_dynamic, g_sb.scan.skipped_no_mesh,
                         g_sb.scan.skipped_disabled, g_sb.scan.skipped_unresolved);
@@ -253,8 +253,7 @@ extern "C" void jce_editor_panel_static_batch_content(void)
         ImGui::TextWrapped("%s", g_sb.status);
     }
     if (g_sb.have_last) {
-        ImGui::TextDisabled("%s: %u \xE2\x86\x92 %u draws, %u group(s), "
-                            "%u verts, %u tris",
+        ImGui::TextDisabled(jce_editor_i18n("panel.staticBatch.resultFmt"),
                             jce_editor_i18n("panel.staticBatch.result"),
                             g_sb.last.draws_before, g_sb.last.draws_after,
                             g_sb.last.groups_written, g_sb.last.vertices,

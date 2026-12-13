@@ -1,0 +1,5 @@
+# Only the pinned recipe supplies boolean codec selectors. Preserve host flags.
+[conf]
+libavif/1.3.0:tools.cmake.cmaketoolchain:extra_variables*={"CMAKE_PROJECT_libavif_INCLUDE": "{{ profile_dir | replace('\\', '/') }}/../../cmake/JCEAvifCodec.cmake"}
+libavif/1.3.0:tools.info.package_id:confs+=["user.jce:avif_codec"]
+libavif/1.3.0:user.jce:avif_codec=system-selectors-v1

@@ -1,0 +1,282 @@
+--- a/renderer_gl.cpp
++++ b/renderer_gl.cpp
+@@ -8,6 +8,7 @@
+ #if (BGFX_CONFIG_RENDERER_OPENGLES || BGFX_CONFIG_RENDERER_OPENGL)
+ #	include "renderer_gl.h"
+ #	include "jce_webgl_material.h"
++#	include "jce_webgl_bindings.h"
+ #	include <bx/timer.h>
+ #	include "emscripten.h"
+ #	include <emscripten/html5_webgl.h>
+@@ -3397,8 +3398,9 @@
+ 			dump(layout);
+ 		}
+ 
+-		void destroyVertexLayout(VertexLayoutHandle /*_handle*/) override
+-		{
++		void destroyVertexLayout(VertexLayoutHandle _handle) override
++		{
++			m_bindings.retire([_handle](const JceWebGlVertexKey& k) { return k.layout == _handle.idx; }, releaseArray);
+ 		}
+ 
+ 		void createVertexBuffer(VertexBufferHandle _handle, const Memory* _mem, VertexLayoutHandle _layoutHandle, uint16_t _flags) override
+@@ -3958,6 +3960,7 @@
+ 
+ 			if (m_samplerObjectSupport)
+ 			{
++				m_bindings.known = 0;
+ 				GL_CHECK(glBindSampler(0, 0) );
+ 			}
+ 		}
+@@ -4437,8 +4440,112 @@
+ 		// handoff, including the handoff at the start of every submit.
+ 		void makeCurrent(SwapChainGL* _chain)
+ 		{
++			// setFrameBuffer also calls makeCurrent for ordinary FBO changes.
++			// Sampler bindings belong to the context, not the framebuffer.
++			if (m_glctx.m_current != _chain)
++			{
++				m_bindings.known = 0;
++			}
+ 			m_knownDivisors = 0;
+ 			m_glctx.makeCurrent(_chain);
++		}
++
++		static void bindInstancePointer(const ProgramGL& program, uint32_t ii, uint32_t stride, uint32_t offset)
++		{
++			const uint32_t baseVertex = offset + program.m_instanceOffset[ii];
++			GL_CHECK(glVertexAttribPointer(program.m_instanceData[ii], 4, GL_FLOAT, GL_FALSE, stride, (void*)(uintptr_t)baseVertex) );
++		}
++
++		static void releaseArray(GLuint id)
++		{
++			GL_CHECK(glDeleteVertexArrays(1, &id) );
++		}
++
++		void retireBuffer(GLuint id)
++		{
++			if (id)
++			{
++				m_bindings.retire([id](const JceWebGlVertexKey& k) {
++					return k.vertex == id || k.instance == id || k.index == id;
++				}, releaseArray);
++			}
++		}
++
++		bool bindCachedArray(const RenderDraw& draw, ProgramGL& program, ProgramGL*& bound)
++		{
++			if (!m_gles3 || NULL != m_glctx.m_current || 1 != draw.m_streamMask || 0 == program.m_id)
++			{
++				return false;
++			}
++
++			const auto& stream = draw.m_stream[0];
++			const auto& vb = m_vertexBuffers[stream.m_handle.idx];
++			const auto layout = isValid(stream.m_layoutHandle) ? stream.m_layoutHandle : vb.m_layoutHandle;
++			const GLuint index = isValid(draw.m_indexBuffer) ? m_indexBuffers[draw.m_indexBuffer.idx].m_id : 0;
++			const GLuint inst = isValid(draw.m_instanceDataBuffer) ? m_vertexBuffers[draw.m_instanceDataBuffer.idx].m_id : 0;
++			const JceWebGlVertexKey key = {program.m_id, vb.m_id, layout.idx, stream.m_startVertex,
++				index, inst, draw.m_instanceDataStride};
++			auto* entry = m_bindings.acquire(key);
++			if (!entry)
++			{
++				return false;
++			}
++
++			// Keep the default VAO's lazy attribute tracking separate. A following
++			// uncached draw will explicitly rebind its inputs, even on the same program.
++			if (bound)
++			{
++				bound->unbindAttributes();
++				bound->unbindInstanceData();
++				bound = nullptr;
++			}
++			if (entry->id)
++			{
++				GL_CHECK(glBindVertexArray(entry->id) );
++				if (inst && entry->offset != draw.m_instanceDataOffset)
++				{
++					// A transient instance stream advances within the same GPU buffer.
++					// Its attributes are already enabled with divisor one on this VAO.
++					GL_CHECK(glBindBuffer(GL_ARRAY_BUFFER, inst) );
++					for (uint32_t ii = 0; -1 != program.m_instanceData[ii]; ++ii)
++					{
++						bindInstancePointer(program, ii, key.stride, draw.m_instanceDataOffset);
++					}
++					entry->offset = draw.m_instanceDataOffset;
++				}
++				return true;
++			}
++
++			GL_CHECK(glGenVertexArrays(1, &entry->id) );
++			if (!entry->id)
++			{
++				return false;
++			}
++			applyLazyEnabledVertexAttributes();
++			const auto enabled = s_currentlyEnabledVertexAttribArrays;
++			const auto known = m_knownDivisors;
++			const auto divisors = m_instanceDivisors;
++			initLazyEnabledVertexAttributes();
++			m_knownDivisors = 0;
++			GL_CHECK(glBindVertexArray(entry->id) );
++			if (index)
++			{
++				GL_CHECK(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index) );
++			}
++			program.bindAttributesBegin();
++			GL_CHECK(glBindBuffer(GL_ARRAY_BUFFER, vb.m_id) );
++			program.bindAttributes(m_vertexLayouts[layout.idx], stream.m_startVertex);
++			if (inst)
++			{
++				GL_CHECK(glBindBuffer(GL_ARRAY_BUFFER, inst) );
++				program.bindInstanceData(draw.m_instanceDataStride, draw.m_instanceDataOffset);
++				entry->offset = draw.m_instanceDataOffset;
++			}
++			program.bindAttributesEnd();
++			s_currentlyEnabledVertexAttribArrays = enabled;
++			m_knownDivisors = known;
++			m_instanceDivisors = divisors;
++			return true;
+ 		}
+ 
+ 		void setAttributeDivisor(GLuint _location, GLuint _divisor)
+@@ -4459,6 +4566,8 @@
+ 
+ 		void invalidateCache()
+ 		{
++			m_bindings.known = 0;
++			m_bindings.retire([](const JceWebGlVertexKey&) { return true; }, releaseArray);
+ 			m_knownDivisors = 0;
+ 			if (m_samplerObjectSupport)
+ 			{
+@@ -4566,14 +4675,21 @@
+ 						}
+ 					}
+ 
++					m_bindings.known = 0; // insertion can replace a sampler
+ 					m_samplerStateCache.add(hash, SamplerGL{sampler});
+ 				}
+ 
+-				GL_CHECK(glBindSampler(_stage, sampler) );
++				if (m_bindings.bindSampler(_stage, sampler))
++				{
++					GL_CHECK(glBindSampler(_stage, sampler) );
++				}
+ 			}
+ 			else
+ 			{
+-				GL_CHECK(glBindSampler(_stage, 0) );
++				if (m_bindings.bindSampler(_stage, 0))
++				{
++					GL_CHECK(glBindSampler(_stage, 0) );
++				}
+ 			}
+ 		}
+ 
+@@ -5102,6 +5218,7 @@
+ 		float m_maxAnisotropyDefault;
+ 		int32_t m_maxMsaa;
+ 		GLuint m_vao;
++		JceWebGlBindings m_bindings;
+ 		uint32_t m_knownDivisors = 0;
+ 		uint32_t m_instanceDivisors = 0;
+ 		uint16_t m_maxLabelLen;
+@@ -5394,6 +5511,7 @@
+ 		if (0 != m_id)
+ 		{
+ 			s_renderGL->setProgram(0);
++			s_renderGL->m_bindings.retire([this](const JceWebGlVertexKey& k) { return k.program == m_id; }, RendererContextGL::releaseArray);
+ 			GL_CHECK(glDeleteProgram(m_id) );
+ 			m_id = 0;
+ 		}
+@@ -5767,8 +5885,7 @@
+ 			GLint loc = m_instanceData[ii];
+ 			lazyEnableVertexAttribArray(loc);
+ 
+-			const uint32_t baseVertex = _baseVertex + m_instanceOffset[ii];
+-			GL_CHECK(glVertexAttribPointer(loc, 4, GL_FLOAT, GL_FALSE, _stride, (void*)(uintptr_t)baseVertex) );
++			RendererContextGL::bindInstancePointer(*this, ii, _stride, _baseVertex);
+ 			s_renderGL->setAttributeDivisor(loc, 1);
+ 		}
+ 	}
+@@ -5813,12 +5930,14 @@
+ 	void IndexBufferGL::destroy()
+ 	{
+ 		GL_CHECK(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0) );
++		s_renderGL->retireBuffer(m_id);
+ 		GL_CHECK(glDeleteBuffers(1, &m_id) );
+ 	}
+ 
+ 	void VertexBufferGL::destroy()
+ 	{
+ 		GL_CHECK(glBindBuffer(m_target, 0) );
++		s_renderGL->retireBuffer(m_id);
+ 		GL_CHECK(glDeleteBuffers(1, &m_id) );
+ 	}
+ 
+@@ -7882,6 +8001,7 @@
+ 		}
+ 
+ 		makeCurrent(NULL);
++		m_bindings.known = 0; // external users can bind samplers between submissions
+ 
+ 		BGFX_GL_PROFILER_BEGIN_LITERAL("rendererSubmit", kColorView);
+ 
+@@ -7918,7 +8038,10 @@
+ 		{
+ 			BGFX_PROFILER_SCOPE("bgfx/Update transient vertex buffer", kColorResource);
+ 			TransientVertexBuffer* vb = _render->m_transientVb;
+-			m_vertexBuffers[vb->handle.idx].update(0, _render->m_vboffset, vb->data, true);
++			// Discard destroys the GL name, retiring every VAO that references
++			// this transient stream. As for indices, update only the used prefix
++			// in command order and keep the storage through the next submission.
++			m_vertexBuffers[vb->handle.idx].update(0, _render->m_vboffset, vb->data, false);
+ 		}
+ 
+ 		_render->sort();
+@@ -8672,7 +8795,10 @@
+ 						}
+ 					}
+ 
+-					{
++					const bool cachedArray = bindCachedArray(draw, program, boundProgram);
++					if (!cachedArray)
++					{
++						bindAttribs |= nullptr == boundProgram;
+ 						if (UINT32_MAX != draw.m_streamMask)
+ 						{
+ 							for (BitMaskToIndexIteratorT it(draw.m_streamMask); !it.isDone(); it.next() )
+@@ -8682,6 +8808,12 @@
+ 								if (currentState.m_stream[idx].m_handle.idx != draw.m_stream[idx].m_handle.idx)
+ 								{
+ 									currentState.m_stream[idx].m_handle = draw.m_stream[idx].m_handle;
++									bindAttribs = true;
++								}
++
++								if (currentState.m_stream[idx].m_layoutHandle.idx != draw.m_stream[idx].m_layoutHandle.idx)
++								{
++									currentState.m_stream[idx].m_layoutHandle = draw.m_stream[idx].m_layoutHandle;
+ 									bindAttribs = true;
+ 								}
+ 
+@@ -8767,7 +8899,7 @@
+ 						}
+ 					}
+ 
+-					if (0 != currentState.m_streamMask)
++					if (0 != draw.m_streamMask)
+ 					{
+ 						uint32_t numVertices = draw.m_numVertices;
+ 
+@@ -8957,6 +9089,10 @@
+ 						statsNumInstances[primIndex]      += numInstances;
+ 						statsNumIndices += numIndices;
+ 					}
++					if (cachedArray)
++					{
++						GL_CHECK(glBindVertexArray(0) );
++					}
+ 				}
+ 			}
+ 

@@ -1,7 +1,7 @@
 # CMakeLists.txt — Build AOSP libhevc decoder as a static library.
 #
 # Custom CMake replacing the upstream one (which assumes GCC/Linux).
-# Supports MSVC, GCC, and Clang on x86_64 and aarch64.
+# Uses SIMD on supported targets and a scalar C dispatch table on Web/ARM32.
 
 cmake_minimum_required(VERSION 3.20)
 project(libhevcdec C)
@@ -9,7 +9,7 @@ project(libhevcdec C)
 # Enable ASM language for the .s files used on aarch64 (and other arches).
 # Some cross-compile toolchains don't auto-install CMAKE_ASM_COMPILE_OBJECT;
 # the parent project provides a fallback rule before this subdir is added.
-if(NOT MSVC)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT MSVC AND NOT APPLE AND NOT EMSCRIPTEN)
     enable_language(ASM)
 endif()
 
@@ -86,6 +86,13 @@ if(WIN32)
     list(APPEND LIBHEVC_COMMON_SRCS "${JCE_CODEC_PORT_DIR}/jce_libhevc_threads_win32.c")
 else()
     list(APPEND LIBHEVC_COMMON_SRCS "${HEVC_ROOT}/common/ithread.c")
+endif()
+
+# The ARM no-NEON selector installs only generic C functions. Use it on
+# WebAssembly and 32-bit ARM, where neither x86 nor AArch64 SIMD is linked.
+set(_hevc_scalar FALSE)
+if(EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|ARM|armv[4-8].*|ARMV[4-8].*)$")
+    set(_hevc_scalar TRUE)
 endif()
 
 # ── Platform-specific SIMD sources ────────────────────────────────
@@ -223,7 +230,7 @@ target_include_directories(libhevcdec PUBLIC
     "${HEVC_ROOT}/common"
     "${HEVC_ROOT}/decoder")
 
-if(EMSCRIPTEN OR (MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$") OR (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"))
+if(_hevc_scalar OR (MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$") OR (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"))
     # Generic platform macros header (no SSE/NEON/GCC-asm dependencies)
     target_include_directories(libhevcdec PUBLIC "${JCE_CODEC_PORT_DIR}/libhevc")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i[3-6]86)$")
@@ -239,8 +246,8 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
 endif()
 
 # ── Preprocessor defines ──────────────────────────────────────────
-if(EMSCRIPTEN)
-    target_compile_definitions(libhevcdec PRIVATE DEFAULT_ARCH=D_ARCH_GENERIC)
+if(_hevc_scalar)
+    target_compile_definitions(libhevcdec PRIVATE DISABLE_NEON DISABLE_NEONINTR DEFAULT_ARCH=D_ARCH_ARM_NONEON)
 elseif((MSVC OR APPLE) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     # MSVC ARM64 / Apple arm64: treat as ARMv8 generic (pure-C, no NEON/GAS asm).
     # ARMV8 selects the simpler ARMV8 branch in the function selector (av8 → noneon stub).
@@ -269,7 +276,7 @@ endif()
 # ── Decoder function selector for MSVC ARM64 (generic/no-NEON path) ──────────
 # On MSVC ARM64 we skip the arm/ and arm64/ SIMD sources, so we must supply
 # the noneon function selector that sets all decode function pointers to C impls.
-if((MSVC OR APPLE) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(_hevc_scalar OR ((MSVC OR APPLE) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"))
     target_sources(libhevcdec PRIVATE
         "${HEVC_ROOT}/decoder/arm/ihevcd_function_selector.c"
         "${HEVC_ROOT}/decoder/arm/ihevcd_function_selector_noneon.c")

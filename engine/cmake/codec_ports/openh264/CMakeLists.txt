@@ -16,6 +16,9 @@ file(GLOB OH_COMMON_SRCS
 file(GLOB OH_DEC_CORE_SRCS
     "${OH_ROOT}/codec/decoder/core/src/*.cpp")
 
+# JCE: adapt the pinned OpenH264 reference pool without mutating its vendor tree.
+include("${CMAKE_CURRENT_LIST_DIR}/JCEOpenH264RefCapacity.cmake")
+
 # ── Decoder API plus ─────────────────────────────────────────────
 set(OH_DEC_PLUS_SRCS
     "${OH_ROOT}/codec/decoder/plus/src/welsDecoderExt.cpp")

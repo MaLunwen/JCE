@@ -23,6 +23,7 @@ static JceAppDesc @JCE_PROJECT_TARGET@_get_desc(void)
     d.update        = app_update;
     d.draw          = app_draw;
     d.exit          = app_exit;
+    d.prepare_exit  = app_prepare_exit;
     d.window_width  = 1280;
     d.window_height = 720;
     return d;

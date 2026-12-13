@@ -36,7 +36,7 @@ _jce_frame_obs_extract(_frame_obs_tail "${_frame_obs_game}"
 string(APPEND _frame_obs_wire "static void actual_tail() { JceSceneRenderer *engine_sr=jce_editor_get_scene_renderer();\n${_frame_obs_tail}\n}\n")
 _jce_frame_obs_extract(_frame_obs_request "${_frame_obs_panel}"
     "    jce_editor_game_render_observation_request(canvas_w, canvas_h);" "    uint16_t tex_idx = viewport_work ?")
-string(APPEND _frame_obs_wire "static void actual_request(bool viewport_work) { uint32_t canvas_w=1000, canvas_h=700;\n${_frame_obs_request}}\n")
+string(APPEND _frame_obs_wire "static void actual_request(bool viewport_work, JceEditorViewportPolicyReason viewport_policy = JceEditorViewportPolicyReason::Admitted) { uint32_t canvas_w=1000, canvas_h=700;\n${_frame_obs_request}}\n")
 _jce_frame_obs_extract(_frame_obs_image "${_frame_obs_panel}"
     "        ImGui::Image(tid, view_size, uv0, uv1);" "    } else {\n        ImGui::Dummy(view_size);")
 string(APPEND _frame_obs_wire "static void actual_image(uint16_t tex_idx) { ImTextureID tid=tex_idx+1u; ImVec2 view_size{1000,700}, uv0{0,0}, uv1{1,1};\n${_frame_obs_image}}\n")

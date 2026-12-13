@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Generic metadata-only owner; shared with its explicit SDK/Core standalone.
+set(JCE_PROJECT_IDENTITY_CORE_TARGET jce_core)
+include("${CMAKE_SOURCE_DIR}/tests/resource/project_identity/controls.cmake")
+unset(JCE_PROJECT_IDENTITY_CORE_TARGET)
+
 # ----------------------------------------------------------------------- #
 #  L2 (resource) unit tests.                                              #
 #                                                                         #
@@ -8,6 +13,30 @@ cmake_minimum_required(VERSION 3.20)
 #  library; xxHash is required for path-hash computation in cooked PAKs   #
 #  so it is added explicitly here (the engine keeps xxhash PRIVATE).      #
 # ----------------------------------------------------------------------- #
+
+# Per-clip audio import options.  The entire cook-time policy for sound was
+# one hardcoded size heuristic with no per-asset override in either
+# direction, so a 2.1 MB footstep set paid a decode on every trigger and a
+# 1.9 MB ambience loop was expanded to raw PCM in the PAK.  Every failure
+# this module can have is SILENT -- a key read under the wrong name, a
+# refusal that lands on zeros instead of defaults, an unknown mode falling
+# through to "cook" -- and all of them just make the PAK the wrong size.
+# Needs engine/src/resource on the include path for the internal header.
+jce_add_unit_test(test_jce_audio_import_settings
+    SOURCES test_jce_audio_import_settings.c
+    LINK    jce_core jce_resource)
+target_include_directories(test_jce_audio_import_settings PRIVATE
+    "${CMAKE_SOURCE_DIR}/engine/src/resource"
+    "${CMAKE_SOURCE_DIR}/engine/src"
+    # jce_test_file_util.h is a header-only LF-writing helper that happens to
+    # live under tests/application.  Reached rather than copied: a second
+    # copy would be a second answer to "how does a test write a fixture",
+    # and this one already knows that write_text() emits CRLF on Windows.
+    "${CMAKE_SOURCE_DIR}/tests/application")
+
+if(JCE_TEST_SUITE STREQUAL "midi")
+    return()
+endif()
 
 jce_add_unit_test(test_jce_pak_loader
     SOURCES test_jce_pak_loader.c
@@ -179,7 +208,7 @@ if(TARGET jce_tool_cli_io)
     _jce_cook_exact_mutation("${_cook_policy}"
         "case JCE_COOK_PLATFORM_WEB:\n        return JCEASSET_TEXFMT_RGBA8;"
         "case JCE_COOK_PLATFORM_WEB:\n        return JCEASSET_TEXFMT_ASTC_4x4;" _cook_old_policy)
-    _jce_cook_exact_mutation("${_cook_bundle}" "uint32_t writer_revision = 4u;"
+    _jce_cook_exact_mutation("${_cook_bundle}" "uint32_t writer_revision = 7u;"
         "uint32_t writer_revision = 3u;" _cook_old_bundle_salt)
     _jce_cook_exact_mutation("${_cook_cli}" "uint8_t sv = 3u;"
         "uint8_t sv = 2u;" _cook_old_cli_salt)
@@ -419,6 +448,16 @@ if(TARGET jce_pak)
     set(_csn_have_pak YES)
 endif()
 
+if(TARGET jce_pak AND Python3_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME jce_pak_incremental_equivalence
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_pack_incremental.py"
+                "$<TARGET_FILE:jce_pak>")
+    set_tests_properties(jce_pak_incremental_equivalence PROPERTIES
+        TIMEOUT 120 LABELS "unit" JCE_TEST_KIND integration
+        ENVIRONMENT "${JCE_TEST_ENVIRONMENT}")
+    set_property(GLOBAL APPEND PROPERTY JCE_TESTS_WITH_ENV jce_pak_incremental_equivalence)
+endif()
+
 if(_csn_have_cook AND _csn_have_pak)
     message(STATUS
         "cook trap gate: WIRED — jce_cook and jce_pak will cook and pack the "
@@ -507,26 +546,6 @@ jce_add_unit_test(test_jce_atlas_pack
     SOURCES test_jce_atlas_pack.c
     LINK    jce_core jce_resource)
 
-# Per-clip audio import options.  The entire cook-time policy for sound was
-# one hardcoded size heuristic with no per-asset override in either
-# direction, so a 2.1 MB footstep set paid a decode on every trigger and a
-# 1.9 MB ambience loop was expanded to raw PCM in the PAK.  Every failure
-# this module can have is SILENT -- a key read under the wrong name, a
-# refusal that lands on zeros instead of defaults, an unknown mode falling
-# through to "cook" -- and all of them just make the PAK the wrong size.
-# Needs engine/src/resource on the include path for the internal header.
-jce_add_unit_test(test_jce_audio_import_settings
-    SOURCES test_jce_audio_import_settings.c
-    LINK    jce_core jce_resource)
-target_include_directories(test_jce_audio_import_settings PRIVATE
-    "${CMAKE_SOURCE_DIR}/engine/src/resource"
-    "${CMAKE_SOURCE_DIR}/engine/src"
-    # jce_test_file_util.h is a header-only LF-writing helper that happens to
-    # live under tests/application.  Reached rather than copied: a second
-    # copy would be a second answer to "how does a test write a fixture",
-    # and this one already knows that write_text() emits CRLF on Windows.
-    "${CMAKE_SOURCE_DIR}/tests/application")
-
 # Authored value curves (the Curve Editor's documents, read back).  Every
 # defect this reader can have LOOKS LIKE A WORKING CURVE -- an unscaled
 # Hermite tangent is still smooth, a CONSTANT segment read as LINEAR is still
@@ -582,7 +601,7 @@ endif()
 if(TARGET jce_tool_cli_io)
     jce_add_unit_test(test_jce_pak_selected_archive
         KIND integration
-        SOURCES test_jce_pak_selected_archive.c
+        SOURCES test_jce_pak_selected_archive.c "${CMAKE_SOURCE_DIR}/tools/cli/jce_pak_reuse.c"
             "${CMAKE_SOURCE_DIR}/tools/jce_pak.c"
         LINK jce_core jce_resource jce_platform jce_tool_cli_io
             cjson::cjson xxHash::xxhash zstd::libzstd_static
@@ -596,13 +615,13 @@ if(TARGET jce_tool_cli_io)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/tools/jce_pak.c")
     file(READ "${CMAKE_SOURCE_DIR}/tools/jce_pak.c" _pak_bom_source)
-    string(REGEX MATCHALL [[p = sources\[s\]\.rel_path]]
+    string(REGEX MATCHALL [[p = bindings\[i\]\.source->rel_path]]
         _pak_bom_name_wires "${_pak_bom_source}")
     list(LENGTH _pak_bom_name_wires _pak_bom_name_wire_count)
     if(NOT _pak_bom_name_wire_count EQUAL 1)
         message(FATAL_ERROR "Expected one actual verified pack BOM address wire")
     endif()
-    string(REPLACE "p = sources[s].rel_path;" "p = NULL;"
+    string(REPLACE "p = bindings[i].source->rel_path;" "p = NULL;"
         _pak_bom_mutant "${_pak_bom_source}")
     if("${_pak_bom_mutant}" STREQUAL "${_pak_bom_source}")
         message(FATAL_ERROR "Actual pack BOM address mutation was not applied")
@@ -611,7 +630,7 @@ if(TARGET jce_tool_cli_io)
     jce_test_write_if_changed("${_pak_bom_mutant_file}" "${_pak_bom_mutant}")
     jce_add_unit_test(test_jce_pak_selected_archive_missing_bom_source_names
         KIND integration
-        SOURCES test_jce_pak_selected_archive.c "${_pak_bom_mutant_file}"
+        SOURCES test_jce_pak_selected_archive.c "${CMAKE_SOURCE_DIR}/tools/cli/jce_pak_reuse.c" "${_pak_bom_mutant_file}"
         LINK jce_core jce_resource jce_platform jce_tool_cli_io
             cjson::cjson xxHash::xxhash zstd::libzstd_static
         INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/tools")
@@ -637,7 +656,7 @@ if(TARGET jce_tool_cli_io)
     jce_test_write_if_changed("${_pak_host_target_file}" "${_pak_host_target_mutant}")
     jce_add_unit_test(test_jce_pak_selected_archive_old_host_target
         KIND integration
-        SOURCES test_jce_pak_selected_archive.c "${_pak_host_target_file}"
+        SOURCES test_jce_pak_selected_archive.c "${CMAKE_SOURCE_DIR}/tools/cli/jce_pak_reuse.c" "${_pak_host_target_file}"
         LINK jce_core jce_resource jce_platform jce_tool_cli_io
             cjson::cjson xxHash::xxhash zstd::libzstd_static
         INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/tools")
@@ -679,7 +698,7 @@ if(TARGET jce_tool_cli_io)
         jce_test_write_if_changed("${_read_file}" "${_read_mutant}")
         jce_add_unit_test(test_jce_pak_selected_archive_${_read_variant}
             KIND integration
-            SOURCES test_jce_pak_selected_archive.c "${_read_file}"
+            SOURCES test_jce_pak_selected_archive.c "${CMAKE_SOURCE_DIR}/tools/cli/jce_pak_reuse.c" "${_read_file}"
             LINK jce_core jce_resource jce_platform jce_tool_cli_io
                 cjson::cjson xxHash::xxhash zstd::libzstd_static
             INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/tools")
@@ -718,12 +737,12 @@ if(TARGET jce_pak AND NOT CMAKE_CROSSCOMPILING)
     file(READ "${CMAKE_SOURCE_DIR}/tools/jce_pak.c" _pak_suffix_source)
     set(_pak_suffix_refusal [=[            if (a.exclude_suffix_count >= 16) {
                 fprintf(stderr, "[jce_pak] --exclude-suffix accepts at most 16 values\n");
-                exit(1);
+                pak_fail_exit(1);
             }
             if (strlen(val) >= sizeof(a.exclude_suffixes[0])) {
                 fprintf(stderr, "[jce_pak] --exclude-suffix value is %zu bytes; maximum %zu bytes\n",
                         strlen(val), sizeof(a.exclude_suffixes[0]) - 1);
-                exit(1);
+                pak_fail_exit(1);
             }
 ]=])
     string(REPLACE "${_pak_suffix_refusal}" "" _pak_suffix_mutant "${_pak_suffix_source}")

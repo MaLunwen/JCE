@@ -12,7 +12,7 @@
  *
  * This header does NOT include SDL.  The SDL3 callback backend lives
  * in engine/src/application/jce_main_sdl.c (compiled into jce_application), which
- * calls back into the application-defined factory `jce_app_get_desc`.
+ * calls the application-defined fixed-signature registration entry.
  *
  * Phase A ABI firewall — see THIRD_PARTY_LICENSES.md and the engine
  * cross-platform contract.  Treat this header as the only public
@@ -29,25 +29,37 @@
 JCE_EXTERN_C_BEGIN
 
 /*
- * The application must provide exactly one definition of this symbol.
- * The JCE_MAIN() macro below generates it by forwarding to a
- * user-named factory.  Defining it manually is also legal.
+ * Deprecated lockstep-only by-value factory declaration, retained for explicit
+ * legacy consumers. Stock SDL/JNI hosts no longer call it and JCE_MAIN does not
+ * emit it. An old hand-written factory/object must be rebuilt/migrated to the
+ * registration entry below; there is deliberately no weak-symbol fallback.
  */
 JCE_API JceAppDesc jce_app_get_desc(void);
+
+/** Application-provided stable entry, emitted in exactly one application TU.
+ * Register through jce_engine_set_app_desc_sized with the producer's sizeof;
+ * the SDK must never receive JceAppDesc by value across this boundary.
+ * A manual implementation must perform that same sized registration before
+ * Engine creation. A legacy factory object lacking this symbol fails to link.
+ * The v1 entry signature is independent of future descriptor tail growth. */
+JCE_API void JCE_CALL jce_app_register_desc_v1(void);
 
 JCE_EXTERN_C_END
 
 /*
  * JCE_MAIN(get_desc_fn)
  *
- * Emits a `jce_app_get_desc` definition that forwards to the
- * user-named factory.  Place this in exactly one application TU.
+ * Emits only the required fixed-signature entry. The private get_desc_fn and
+ * this macro TU must use the same descriptor headers; rebuild both together.
+ * The existing sized setter owns prefix copying/defaults. Old entry hosts also
+ * fail to link new macro objects, which do not emit the deprecated factory.
  */
 #define JCE_MAIN(get_desc_fn)                                  \
     JceAppDesc get_desc_fn(void);                              \
-    JceAppDesc jce_app_get_desc(void)                          \
+    void JCE_CALL jce_app_register_desc_v1(void)                \
     {                                                          \
-        return get_desc_fn();                                  \
+        JceAppDesc desc = get_desc_fn();                        \
+        jce_engine_set_app_desc_sized(&desc, sizeof desc);       \
     }
 
 #endif /* JCE_MAIN_H */

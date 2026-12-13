@@ -44,6 +44,16 @@ typedef enum {
 JCE_API bool jce_host_get_user_folder(JceUserFolder kind,
                                       char *dst, size_t cap);
 
+/** Resolve the official per-user application data directory through the host
+ * adapter. org/app are explicit, nonempty ASCII letters/digits/spaces, without
+ * leading/trailing spaces. No name, CWD or executable-derived fallback exists.
+ * The adapter may create the org/app directory. Copies the complete normalized
+ * absolute UTF-8 path or clears a valid output and returns false. No truncation.
+ * Environment configuration must remain frozen during this call. SDL storage
+ * is released internally; callers own only their supplied output buffer. */
+JCE_API bool JCE_CALL jce_host_get_app_data_folder(
+    const char *org, const char *app, char *out, size_t capacity);
+
 /* Maximum number of mounted drive roots jce_host_list_drives can fill.
  * Windows has at most 26 (A:-Z:); on POSIX there is always exactly one
  * "root" ("/"), so 32 is comfortably larger than any real case. */

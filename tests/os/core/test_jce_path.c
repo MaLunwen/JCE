@@ -44,6 +44,7 @@ static void controlled_path_free(void *pointer)
 #define jce_path_join controlled_jce_path_join
 #define jce_path_replace_extension controlled_jce_path_replace_extension
 #define jce_path_normalize controlled_jce_path_normalize
+#define jce_path_normalize_host_absolute controlled_jce_path_normalize_host_absolute
 #define jce_path_relative controlled_jce_path_relative
 #include "os/core/jce_path.c"
 #undef jce_malloc
@@ -660,6 +661,152 @@ static void test_normalize_existing_prefix_rules_are_preserved(void)
     TEST_ASSERT_EQUAL_UINT(0, g_allocations);
 }
 
+/* Native host qualification shares the production normalization owner. */
+static void assert_host_absolute_rejected(const char *path)
+{
+    char out[128] = "stale";
+    TEST_ASSERT_FALSE_MESSAGE(jce_path_normalize_host_absolute(
+        out, sizeof out, path), path ? path : "NULL");
+    TEST_ASSERT_EQUAL_STRING("", out);
+}
+
+static void test_host_absolute_native_roots_and_parent_boundary(void)
+{
+    char out[128];
+#if JCE_PLATFORM_WINDOWS
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "c:\\project\\tmp\\..\\game\\."));
+    TEST_ASSERT_EQUAL_STRING("c:/project/game", out);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(out, sizeof out, "D:/"));
+    TEST_ASSERT_EQUAL_STRING("D:/", out);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "\\\\server\\share\\a\\..\\b//."));
+    TEST_ASSERT_EQUAL_STRING("//server/share/b", out);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "//server/share/"));
+    TEST_ASSERT_EQUAL_STRING("//server/share", out);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "//server/share/a/.."));
+    TEST_ASSERT_EQUAL_STRING("//server/share", out);
+    assert_host_absolute_rejected("//server/share/../escape");
+    assert_host_absolute_rejected("//server/share/a/../../escape");
+    assert_host_absolute_rejected("D:/../escape");
+#else
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "/project//tmp/../game/."));
+    TEST_ASSERT_EQUAL_STRING("/project/game", out);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(out, sizeof out, "/"));
+    TEST_ASSERT_EQUAL_STRING("/", out);
+    /* A colon is an ordinary POSIX name byte, not a URL/drive policy. */
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        out, sizeof out, "/project/name:part/../other:part"));
+    TEST_ASSERT_EQUAL_STRING("/project/other:part", out);
+    assert_host_absolute_rejected("/../escape");
+    assert_host_absolute_rejected("/a/../../escape");
+#endif
+    TEST_ASSERT_EQUAL_UINT(0, g_allocations);
+}
+
+static void test_host_absolute_rejects_non_native_and_incomplete_roots(void)
+{
+    assert_host_absolute_rejected(NULL);
+    assert_host_absolute_rejected("");
+    assert_host_absolute_rejected("relative/game");
+    assert_host_absolute_rejected("C:");
+    assert_host_absolute_rejected("C:game");
+    assert_host_absolute_rejected("D:../game");
+    assert_host_absolute_rejected("\\project");
+#if JCE_PLATFORM_WINDOWS
+    static const char *const invalid[] = {
+        "/project", "\\", "//", "//server", "//server/",
+        "///server/share", "//server//share", "//./share", "//../share",
+        "//server/.", "//server/..", "//ser:ver/share", "//server/sh?re",
+        "//server/sh*re", "//server/sh\"re", "//server/sh|re",
+        "//server/sh<re", "//server/sh>re", "//server/sh\001re",
+        "\\\\?\\C:\\game", "\\\\?\\UNC\\server\\share",
+        "\\\\.\\pipe\\name", "C::/game", "1:/game"
+    };
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
+        assert_host_absolute_rejected(invalid[i]);
+#else
+    assert_host_absolute_rejected("C:/project");
+    assert_host_absolute_rejected("C:\\project");
+#endif
+    TEST_ASSERT_EQUAL_UINT(0, g_allocations);
+}
+
+static void test_host_absolute_alias_and_exact_capacity(void)
+{
+#if JCE_PLATFORM_WINDOWS
+    const char *path = "//server/share/a/./b/../c";
+    const char *expected = "//server/share/a/c";
+#else
+    const char *path = "/project/a/./b/../c";
+    const char *expected = "/project/a/c";
+#endif
+    char buffer[128];
+    snprintf(buffer, sizeof buffer, "%s", path);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        buffer, sizeof buffer, buffer));
+    TEST_ASSERT_EQUAL_STRING(expected, buffer);
+    TEST_ASSERT_EQUAL_UINT(0, g_allocations);
+    snprintf(buffer + 16, sizeof buffer - 16, "%s", path);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        buffer, sizeof buffer, buffer + 16));
+    TEST_ASSERT_EQUAL_STRING(expected, buffer);
+    TEST_ASSERT_EQUAL_UINT(0, g_allocations);
+    snprintf(buffer, sizeof buffer, "%s", path);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        buffer + 2, strlen(expected) + 1, buffer));
+    TEST_ASSERT_EQUAL_STRING(expected, buffer + 2);
+    TEST_ASSERT_EQUAL_UINT(1, g_allocations);
+    TEST_ASSERT_EQUAL_UINT(1, g_frees);
+
+    char small[128] = "stale";
+    TEST_ASSERT_FALSE(jce_path_normalize_host_absolute(
+        small, strlen(expected), expected));
+    TEST_ASSERT_EQUAL_STRING("", small);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(
+        small, strlen(expected) + 1, expected));
+    TEST_ASSERT_EQUAL_STRING(expected, small);
+    TEST_ASSERT_FALSE(jce_path_normalize_host_absolute(NULL, 0, path));
+    TEST_ASSERT_FALSE(jce_path_normalize_host_absolute(small, 0, path));
+    TEST_ASSERT_EQUAL_STRING(expected, small);
+}
+
+static void test_host_absolute_overlap_oom_preserves_input(void)
+{
+#if JCE_PLATFORM_WINDOWS
+    char buffer[128] = "C:/project/a/../game";
+#else
+    char buffer[128] = "/project/a/../game";
+#endif
+    char before[sizeof buffer];
+    memcpy(before, buffer, sizeof buffer);
+    g_fail_allocation = true;
+    TEST_ASSERT_FALSE(jce_path_normalize_host_absolute(
+        buffer + 1, sizeof buffer - 1, buffer));
+    TEST_ASSERT_EQUAL_MEMORY(before, buffer, sizeof buffer);
+    TEST_ASSERT_EQUAL_UINT(1, g_allocations);
+    TEST_ASSERT_EQUAL_UINT(0, g_frees);
+}
+
+static void test_host_absolute_has_no_fixed_path_length_cap(void)
+{
+#if JCE_PLATFORM_WINDOWS
+    char path[2048] = "C:/";
+#else
+    char path[2048] = "/";
+#endif
+    char out[sizeof path];
+    for (unsigned i = 0; i < 650; ++i) strcat(path, "a/");
+    strcat(path, "tail");
+    TEST_ASSERT_TRUE(strlen(path) > 1024);
+    TEST_ASSERT_TRUE(jce_path_normalize_host_absolute(out, sizeof out, path));
+    TEST_ASSERT_EQUAL_STRING(path, out);
+    TEST_ASSERT_EQUAL_UINT(0, g_allocations);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -713,5 +860,10 @@ int main(void)
     RUN_TEST(test_normalize_relative_parents_do_not_cancel_each_other);
     RUN_TEST(test_normalize_more_than_256_segments_pop_actual_tail);
     RUN_TEST(test_normalize_existing_prefix_rules_are_preserved);
+    RUN_TEST(test_host_absolute_native_roots_and_parent_boundary);
+    RUN_TEST(test_host_absolute_rejects_non_native_and_incomplete_roots);
+    RUN_TEST(test_host_absolute_alias_and_exact_capacity);
+    RUN_TEST(test_host_absolute_overlap_oom_preserves_input);
+    RUN_TEST(test_host_absolute_has_no_fixed_path_length_cap);
     return UNITY_END();
 }

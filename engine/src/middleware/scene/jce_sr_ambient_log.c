@@ -27,9 +27,10 @@ void jce_sr_apply_resolved_ambient(JceSceneRenderer *sr, jce_vec3 amb,
         return;
     jce_light_env_set_ambient(sr->light_env, amb, ai);
 
-    /* The level is chosen by JCE_LOG_AMBIENT, and that is not a style choice.
-     * JCE_DIST compiles LOG_INFO out, and JCESDKHelpers.cmake puts
-     * JCE_DIST=1 on every SDK consumer exe -- so an INFO line here would be
+    /* Ordinary changes are DEBUG; resolved RGB already includes any sky fill,
+     * while the source label identifies the selected authored base.
+     * JCE_DIST compiles LOG_DEBUG out, and JCESDKHelpers.cmake puts
+     * JCE_DIST=1 on every SDK consumer exe -- so a DEBUG line here would be
      * readable in the editor and silent in the shipped game, i.e. mute in
      * exactly the half of the comparison it exists to make.  Set
      * JCE_LOG_AMBIENT=1 in both hosts to get the line out of both. */
@@ -64,7 +65,7 @@ void jce_sr_apply_resolved_ambient(JceSceneRenderer *sr, jce_vec3 amb,
                  source, (double)amb.x, (double)amb.y, (double)amb.z,
                  (double)ai, sky_fill ? "yes" : "no");
     else
-        LOG_INFO(LOG_TAG,
+        LOG_DEBUG(LOG_TAG,
                  "ambient from %s rgb=(%.4f, %.4f, %.4f) intensity=%.4f "
                  "sky_fill=%s",
                  source, (double)amb.x, (double)amb.y, (double)amb.z,

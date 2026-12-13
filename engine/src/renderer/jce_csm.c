@@ -6,7 +6,7 @@
  */
 
 #include <jce/os/core/jce_profiler.h>
-#include <jce/renderer/jce_csm.h>
+#include "jce_csm_internal.h"
 #include <math.h>
 #include <string.h>
 
@@ -38,6 +38,23 @@ void jce_csm_compute(JceCsmData *out,
                      const jce_vec3 *caster_aabb_min,
                      const jce_vec3 *caster_aabb_max)
 {
+    const JceCsmProjection projection = {
+        .mode = JCE_CAMERA_PERSPECTIVE,
+        .lens.perspective = {fov_deg, aspect},
+    };
+    jce_csm_compute_projected(out, cascade_count, near_plane, far_plane, &projection,
+                              camera_view, light_dir, homogeneous_depth, shadow_map_size,
+                              split_lambda, caster_aabb_min, caster_aabb_max);
+}
+
+void jce_csm_compute_projected(JceCsmData *out, uint32_t cascade_count,
+                              float near_plane, float far_plane,
+                              const JceCsmProjection *projection,
+                              const jce_mat4 *camera_view, const jce_vec3 *light_dir,
+                              bool homogeneous_depth, uint16_t shadow_map_size,
+                              float split_lambda, const jce_vec3 *caster_aabb_min,
+                              const jce_vec3 *caster_aabb_max)
+{
     if (!out || !camera_view || !light_dir) return;
     JCE_PROFILE_ZONE_N("CSM::Compute");
     if (cascade_count < 1) cascade_count = 1;
@@ -53,8 +70,15 @@ void jce_csm_compute(JceCsmData *out,
      * view space keeps camera position/rotation rounding out of the half-metre
      * radius buckets (a bucket change changes the entire shadow texel grid). */
     jce_mat4 inv_view = jce_m4_inverse(camera_view);
-    const float tan_half = tanf(fov_deg * 0.5f * JCE_DEG2RAD);
+    const bool ortho = projection->mode == JCE_CAMERA_ORTHO;
+    const float tan_half = ortho ? 0.0f
+        : tanf(projection->lens.perspective.fov_deg * 0.5f * JCE_DEG2RAD);
     const float map_size = shadow_map_size > 0 ? (float)shadow_map_size : 2048.0f;
+    const bool snap_center = !ortho || map_size > 2.0f;
+    /* The center can move by half a texel along both light-plane axes. Keep
+     * the whole orthographic slice enclosed even when its radius hits a bucket. */
+    const float snap_guard = ortho && snap_center
+        ? 1.0f / (1.0f - 1.41421356f / map_size) : 1.0f;
 
     jce_vec3 ld = jce_v3_normalize(*light_dir);
 
@@ -86,13 +110,14 @@ void jce_csm_compute(JceCsmData *out,
         float zn = out->splits[c];
         float zf = out->splits[c + 1];
 
-        /* A symmetric perspective slice has its corner centroid on -Z.
-         * Far corners bound the sphere because zf >= zn.  Evaluate the same
-         * centroid/radius without subtracting large world-space positions. */
+        /* The centroid of either symmetric slice lies on -Z. Perspective
+         * corners widen with depth; both orthographic faces use the camera's
+         * fixed half extents. Fit in view space before transforming the center. */
         const float mid_z = (zn + zf) * 0.5f;
         const float half_depth = (zf - zn) * 0.5f;
-        const float half_height = zf * tan_half;
-        const float half_width = half_height * aspect;
+        const float half_height = ortho ? projection->lens.ortho.half_height : zf * tan_half;
+        const float half_width = ortho ? projection->lens.ortho.half_width
+                                      : half_height * projection->lens.perspective.aspect;
         jce_vec4 cw = jce_m4_mul_v4(&inv_view, jce_v4(0, 0, -mid_z, 1));
         jce_vec3 center = jce_v3(cw.x, cw.y, cw.z);
         float radius = sqrtf(half_width * half_width +
@@ -106,7 +131,7 @@ void jce_csm_compute(JceCsmData *out,
          * enough to absorb single-frame fov/aspect/split float jitter so
          * that texel_size below stays bit-exact across frames during
          * pure camera rotation. */
-        radius = ceilf(radius * 2.0f) * 0.5f;
+        radius = ceilf(radius * snap_guard * 2.0f) * 0.5f;
 
         /* Snap cascade center onto the world-anchored light-space texel grid.
          * Only the atlas-plane axes need texel snapping. Quantising the
@@ -116,7 +141,7 @@ void jce_csm_compute(JceCsmData *out,
         float cx = jce_v3_dot(center, right_ws);
         float cy = jce_v3_dot(center, up_ws);
         const float cz = jce_v3_dot(center, ld);
-        if (texel_size > 0.0f) {
+        if (snap_center && texel_size > 0.0f) {
             cx = floorf(cx / texel_size + 0.5f) * texel_size;
             cy = floorf(cy / texel_size + 0.5f) * texel_size;
             center = jce_v3_add(jce_v3_add(jce_v3_scale(right_ws, cx),

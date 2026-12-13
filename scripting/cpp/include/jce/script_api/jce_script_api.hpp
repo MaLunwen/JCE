@@ -203,21 +203,24 @@ inline constexpr std::uint32_t overlap_box_layer_mask = 0;
  *        by walking the object's child list (jce_scene_components_render.c
  *        parse_line_renderer)
  *    log
- *        no-host fallback: the LOG_INFO else-branch at jce_script.c:63 is the
- *        only one among the 78
+ *        no-host fallback: the LOG_INFO else-branch at jce_script.c:155 is
+ *        the only one among the hand-written bindings; VM C-string input
+ *        rejects NUL before delivery
  *    asset_read_text
- *        policy, not glue: script_virtual_asset_path_valid (:67, called
- *        :103), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap
- *        (jce_script.h:114), jce_free on every exit path. A generated
- *        read_file template is a sandbox escape (P0-2)
+ *        policy, not glue: script_virtual_asset_path_valid (:159, called
+ *        :197), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap
+ *        (jce_script.h:114), explicit-length protected Lua copy and jce_free
+ *        on every exit path. A generated read_file template is a sandbox
+ *        escape (P0-2)
  *    asset_read_json
  *        all of asset_read_text (the same script_virtual_asset_path_valid at
- *        :220) plus a depth- and node-capped JSON walk, non-finite rejection,
- *        the json_null sentinel and distinct string error codes (P0-2)
+ *        :345) plus a depth- and node-capped protected JSON walk, guaranteed
+ *        tree retirement on Lua allocation failure, non-finite rejection, the
+ *        json_null sentinel and distinct string error codes (P0-2)
  *    play_sound
- *        arity dispatch across two members: lua_gettop at :264 routes to
- *        play_sound_spatial (:287) or play_sound (:290); its own comment at
- *        :281 concedes top == 3 is ambiguous
+ *        arity dispatch across two members: lua_gettop at :392 routes to
+ *        play_sound_spatial (:415) or play_sound (:418); its own comment at
+ *        :409 concedes top == 3 is ambiguous
  *    start_coroutine
  *        Lua VM machinery: lua_newthread / lua_xmove / luaL_ref / lua_resume;
  *        owns s->coros[]
@@ -1485,6 +1488,169 @@ public:
         std::array<float, 2> out{};
         jce_script_api_get_viewport_size(h_, out.data());
         return out;
+    }
+
+    /* jce.save_available -- shape: value_return, since 1
+     */
+    [[nodiscard]] bool save_available() const noexcept
+    {
+        return jce_script_api_save_available(h_);
+    }
+
+    /* jce.save_read -- shape: owned_string_release, since 1
+     * Returns an owned copy, or nullopt when the host has no answer. Nothing
+     * to free: the C ABI released the host's string through `save_text_free`
+     * before returning. A result longer than kOwnedStringInlineBytes-1 costs
+     * a SECOND call to the host -- the string was already released and there
+     * is no other way to reach the tail.
+     */
+    [[nodiscard]] std::optional<std::string> save_read(CStr key) const
+    {
+        char inl[kOwnedStringInlineBytes];
+        const int n = jce_script_api_save_read(h_, key.c_str(), inl, static_cast<int>(sizeof inl));
+        if (n < 0)
+            return std::nullopt;
+        if (n < kOwnedStringInlineBytes)
+            return std::string(inl, static_cast<std::size_t>(n));
+        /* The inline buffer was too small.  The C ABI copied what
+         * fitted and RELEASED the host's string before returning,
+         * so the tail is unreachable and the only way to get it is
+         * to ask again.  That second ask is a second HOST CALL and
+         * is visible in the differential's trace.  What that
+         * second ask costs is measured by the C++ suite, which is
+         * not part of this repository -- so the property is named
+         * here rather than cited: an unresolvable name reads the
+         * same whether the test is missing or renamed.
+         */
+        std::string big(static_cast<std::size_t>(n), '\0');
+        int m = jce_script_api_save_read(h_, key.c_str(), big.data(), n + 1);
+        if (m < 0)
+            return std::nullopt;
+        if (m > n)
+            m = n;   /* the host answered longer the second time */
+        big.resize(static_cast<std::size_t>(m));
+        return big;
+    }
+
+    /* jce.save_write -- shape: owned_string_release, since 1
+     * Asynchronous UTF8 text write. Explicit create_new boolean chooses
+     * refusal on existing key versus atomic replacement; accepted is not
+     * committed.
+     * The manifest marks create_new `strict` -- Lua type-checks it because
+     * Lua cannot do so at compile time. Here the parameter IS a bool and the
+     * compiler is the check, so nothing is emitted for it.
+     * Returns an owned copy, or nullopt when the host has no answer. Nothing
+     * to free: the C ABI released the host's string through `save_text_free`
+     * before returning. A result longer than kOwnedStringInlineBytes-1 costs
+     * a SECOND call to the host -- the string was already released and there
+     * is no other way to reach the tail.
+     */
+    [[nodiscard]] std::optional<std::string> save_write(CStr key, CStr text,
+                                                        bool create_new) const
+    {
+        char inl[kOwnedStringInlineBytes];
+        const int n = jce_script_api_save_write(h_, key.c_str(), text.c_str(), create_new, inl, static_cast<int>(sizeof inl));
+        if (n < 0)
+            return std::nullopt;
+        if (n < kOwnedStringInlineBytes)
+            return std::string(inl, static_cast<std::size_t>(n));
+        /* The inline buffer was too small.  The C ABI copied what
+         * fitted and RELEASED the host's string before returning,
+         * so the tail is unreachable and the only way to get it is
+         * to ask again.  That second ask is a second HOST CALL and
+         * is visible in the differential's trace.  What that
+         * second ask costs is measured by the C++ suite, which is
+         * not part of this repository -- so the property is named
+         * here rather than cited: an unresolvable name reads the
+         * same whether the test is missing or renamed.
+         */
+        std::string big(static_cast<std::size_t>(n), '\0');
+        int m = jce_script_api_save_write(h_, key.c_str(), text.c_str(), create_new, big.data(), n + 1);
+        if (m < 0)
+            return std::nullopt;
+        if (m > n)
+            m = n;   /* the host answered longer the second time */
+        big.resize(static_cast<std::size_t>(m));
+        return big;
+    }
+
+    /* jce.save_poll -- shape: owned_string_release, since 1
+     * Nonblocking JSON envelope for a fixed16lowerhex request token;
+     * pending/completed/cancelled/invalid. Completed includes actual Core
+     * result and optional text; poll never consumes. Encoded JSON may exceed
+     * raw1MiB text size.
+     * Returns an owned copy, or nullopt when the host has no answer. Nothing
+     * to free: the C ABI released the host's string through `save_text_free`
+     * before returning. A result longer than kOwnedStringInlineBytes-1 costs
+     * a SECOND call to the host -- the string was already released and there
+     * is no other way to reach the tail.
+     */
+    [[nodiscard]] std::optional<std::string> save_poll(CStr request) const
+    {
+        char inl[kOwnedStringInlineBytes];
+        const int n = jce_script_api_save_poll(h_, request.c_str(), inl, static_cast<int>(sizeof inl));
+        if (n < 0)
+            return std::nullopt;
+        if (n < kOwnedStringInlineBytes)
+            return std::string(inl, static_cast<std::size_t>(n));
+        /* The inline buffer was too small.  The C ABI copied what
+         * fitted and RELEASED the host's string before returning,
+         * so the tail is unreachable and the only way to get it is
+         * to ask again.  That second ask is a second HOST CALL and
+         * is visible in the differential's trace.  What that
+         * second ask costs is measured by the C++ suite, which is
+         * not part of this repository -- so the property is named
+         * here rather than cited: an unresolvable name reads the
+         * same whether the test is missing or renamed.
+         */
+        std::string big(static_cast<std::size_t>(n), '\0');
+        int m = jce_script_api_save_poll(h_, request.c_str(), big.data(), n + 1);
+        if (m < 0)
+            return std::nullopt;
+        if (m > n)
+            m = n;   /* the host answered longer the second time */
+        big.resize(static_cast<std::size_t>(m));
+        return big;
+    }
+
+    /* jce.save_cancel -- shape: value_return, since 1
+     */
+    [[nodiscard]] bool save_cancel(CStr request) const noexcept
+    {
+        return jce_script_api_save_cancel(h_, request.c_str());
+    }
+
+    /* jce.save_release -- shape: value_return, since 1
+     */
+    [[nodiscard]] bool save_release(CStr request) const noexcept
+    {
+        return jce_script_api_save_release(h_, request.c_str());
+    }
+
+    /* jce.set_local_trs -- shape: value_return, since 1
+     * Set local position, degree Euler rotation, and scale with one transform
+     * write. Returns false when the entity has no transform or the host lacks
+     * this operation.
+     */
+    [[nodiscard]] bool set_local_trs(Entity e, float px, float py, float pz,
+                                     float rx, float ry, float rz, float sx,
+                                     float sy, float sz) const noexcept
+    {
+        return jce_script_api_set_local_trs(h_, e, px, py, pz, rx, ry, rz, sx, sy, sz);
+    }
+
+    /* jce.set_local_affine -- shape: value_return, since 1
+     * Set a local TRS transform from its X, Y, Z basis columns and
+     * translation. Preserves reflections. Returns false without changing the
+     * entity for shear, non-finite or singular inputs, missing transforms, or
+     * unavailable hosts.
+     */
+    [[nodiscard]] bool set_local_affine(Entity e, float xx, float xy, float xz,
+                                        float yx, float yy, float yz, float zx,
+                                        float zy, float zz, float px, float py,
+                                        float pz) const noexcept
+    {
+        return jce_script_api_set_local_affine(h_, e, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz);
     }
 
 private:

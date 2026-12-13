@@ -31,6 +31,7 @@
 #include <jce/os/core/jce_defs.h>
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 JCE_EXTERN_C_BEGIN
@@ -104,6 +105,14 @@ typedef struct JcePlatformBackend {
  * (created if missing).  Returns NULL on failure (bad dir / OOM).  Reloads any
  * previously persisted state found in `data_dir`. */
 JCE_API JcePlatformServices *jce_platform_init_local(const char *data_dir);
+
+/* Compact LOCAL blob/text store under an explicit fully qualified host path.
+ * Rejects relative/oversized paths, creates its cloudsaves directory, and never
+ * reads/writes services.json or allocates achievement/stat/leaderboard tables.
+ * Caller owns shutdown and serializes operations; this does not acquire a
+ * process writer lease, infer project identity or resolve user directories. */
+JCE_API JcePlatformServices *JCE_CALL jce_platform_init_local_saves(
+    const char *absolute_data_dir);
 
 /* Initialise with a caller-supplied backend vtable (Steam/EOS/etc.).  `config`
  * is passed verbatim to backend->create.  The vtable is copied; the caller may
@@ -195,6 +204,47 @@ JCE_API bool JCE_CALL jce_platform_save_delete(JcePlatformServices *svc, const c
  * out_names=NULL to just count.  Returns the number of slots. */
 JCE_API int  JCE_CALL jce_platform_save_list(JcePlatformServices *svc,
                                              char *out_names, int cap, int name_stride);
+
+/* Bounded UTF-8 text slots. Only the authentic compact LOCAL-saves context
+ * supports these additions; legacy/full LOCAL and custom vtables are unchanged.
+ * Keys are exact 1..64 bytes of [a-z0-9_-], mapped to blob slot text-<key>.
+ * No normalization, aliases, path discovery, JSON parsing or schema repair. */
+#define JCE_PLATFORM_TEXT_KEY_MAX_BYTES 64u
+#define JCE_PLATFORM_TEXT_MAX_BYTES (1024u * 1024u)
+typedef enum JcePlatformTextStatus {
+    JCE_PLATFORM_TEXT_OK = 0,
+    JCE_PLATFORM_TEXT_NOT_FOUND = 1,
+    JCE_PLATFORM_TEXT_EXISTS = 2,
+    JCE_PLATFORM_TEXT_UNAVAILABLE = 3,
+    JCE_PLATFORM_TEXT_INVALID_ARGUMENT = 4,
+    JCE_PLATFORM_TEXT_TOO_LARGE = 5,
+    JCE_PLATFORM_TEXT_INVALID_TEXT = 6,
+    JCE_PLATFORM_TEXT_IO_ERROR = 7,
+    JCE_PLATFORM_TEXT_NO_MEMORY = 8
+} JcePlatformTextStatus;
+typedef enum JcePlatformTextWriteMode {
+    JCE_PLATFORM_TEXT_CREATE_NEW = 0,
+    JCE_PLATFORM_TEXT_REPLACE = 1
+} JcePlatformTextWriteMode;
+
+/* Clears outputs first. OK returns jce_malloc-owned bytes, length excluding
+ * the extra NUL; release with jce_free, never vendor/CRT free. Empty is OK.
+ * NOT_FOUND requires a pre-read absolute host ABSENT probe. UNKNOWN/ambiguous
+ * IO is IO_ERROR; NO_MEMORY denotes only known owned-allocation refusal.
+ * Caller must free a prior output before reusing its output slot. */
+JCE_API JcePlatformTextStatus JCE_CALL jce_platform_save_text_read(
+    JcePlatformServices *svc, const char *key, size_t key_size,
+    char **out_text, size_t *out_size);
+
+/* Text is <=1 MiB, strict UTF-8 without embedded NUL; NULL/0 means empty.
+ * CREATE_NEW never falls back to replace. EXISTS requires known pre-attempt
+ * presence; a failed exclusive write may leave a partial new file and is
+ * IO_ERROR, not EXISTS/NOT_FOUND. REPLACE explicitly authorizes overwrite or
+ * upsert, not compare-and-swap. Successful write is not an fsync/power-loss
+ * guarantee. HostStore/caller owns writer exclusion and JSON validation. */
+JCE_API JcePlatformTextStatus JCE_CALL jce_platform_save_text_write(
+    JcePlatformServices *svc, const char *key, size_t key_size,
+    const char *text, size_t text_size, JcePlatformTextWriteMode mode);
 
 JCE_EXTERN_C_END
 

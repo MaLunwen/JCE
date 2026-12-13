@@ -8,6 +8,7 @@
 
 #include "jce_component_registry_internal.h"
 #include "jce_scene_line_colors_internal.h"
+#include "jce_scene_mesh_colors_internal.h"
 #include <jce/os/core/jce_json.h>
 #include <cjson/cJSON.h>
 #include <string.h>
@@ -81,19 +82,31 @@ bool jce_scene_component_apply_json(JceScene *scene, JceEntity entity,
     const JceComponentDesc *descriptor = jce_component_desc(component);
     if (!descriptor || !descriptor->parse) return false;
 
-    cJSON *patch = cJSON_Parse(json);
+    /* The descriptor and current target are checked on every call. A miss,
+     * absent component or ineligible renderer follows the normal JSON path. */
+    const bool mesh = strcmp(descriptor->name, "MeshRenderer") == 0;
+    const bool existing_mesh = mesh && descriptor->has && descriptor->has(scene, entity);
+    if (existing_mesh &&
+        scene_mesh_try_color_patch(scene, entity, NULL, json))
+        return true;
+
+    cJSON *patch = jce_json_parse(json, 0);
     if (!patch) return false;
     if (!cJSON_IsObject(patch)) { cJSON_Delete(patch); return false; }
 
     const cJSON *patch_fields = component_patch_payload(patch);
-    if (!descriptor->has || !descriptor->has(scene, entity)) {
+    if (mesh ? !existing_mesh : (!descriptor->has || !descriptor->has(scene, entity))) {
         descriptor->parse(scene, entity, patch_fields);
         cJSON_Delete(patch);
         return true;
     }
-    /* Registry resolution preserves the existing component aliases. Only an
-     * existing LineRenderer with an unambiguous numeric colour patch can skip
-     * the disposable serialization/merge/reparse of its point coordinates. */
+    /* Resolve aliases and absent-component defaults before considering
+     * the bounded typed colour paths. Unsupported inputs use the full merge. */
+    if (mesh &&
+        scene_mesh_try_color_patch(scene, entity, patch_fields, json)) {
+        cJSON_Delete(patch);
+        return true;
+    }
     if (strcmp(descriptor->name, "LineRenderer") == 0 &&
         scene_line_try_color_patch(scene, entity, patch_fields)) {
         cJSON_Delete(patch);

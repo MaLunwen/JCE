@@ -426,7 +426,8 @@ JceTextureHandle jce_scene_renderer_apply_fullscreen_effects(
         frame = sr_fullscreen_frame_desc(sr, scene, camera, item->entity,
             current, scene_depth, width, height,
             (uint16_t)(view_id_base + i), viewport_slot, dt_sec, frame_index);
-        current = jce_fullscreen_effect_apply(slot->pipeline, &pass, &frame);
+        current = jce_fullscreen_effect_apply_with_renderer(
+            slot->pipeline, &pass, &frame, sr->renderer);
         jce_fullscreen_effect_get_status(slot->pipeline, &pass_status);
         if (pass_status.result == JCE_FULLSCREEN_EFFECT_RESULT_APPLIED) {
             ++stage->applied_count;

@@ -32,6 +32,7 @@ bool jce_render_readback_format_supported(JceRenderFormat format)
     return false;
 }
 uint32_t jce_rcb_host_frame_index(void) { return 0; }
+void jce_renderer_caps_record_device(const char *payload) { (void)payload; }
 void jce_renderer_caps_api_capture_trace(const char *line)
 { ++port.metadata;snprintf(port.captured,sizeof(port.captured),"%s",line); }
 #define getenv trace_env

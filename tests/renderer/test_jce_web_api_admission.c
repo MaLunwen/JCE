@@ -8,6 +8,7 @@
 #include JCE_WEB_API_OWNER
 #include "renderer/jce_renderer_bgfx_callback.h"
 #include "renderer/jce_renderer_launch_policy_internal.h"
+#include "renderer/jce_renderer_display_adapter_internal.h"
 #include <bgfx/c99/bgfx.h>
 static JceWebGlContextSnapshot observed;
 static bool available;
@@ -15,7 +16,8 @@ static unsigned reads, shutdowns, joins, releases, active_accepts;
 static JceRendererWebApiState state;
 static bool read_context(JceWebGlContextSnapshot *out){++reads;*out=observed;return available;}
 static bool actual_web_admit(void){return jce_renderer_web_api_admit(&state,read_context);}
-static JceRendererBackend from_bgfx_type(JceRendererBackend backend){return backend;}
+static bgfx_renderer_type_t selected_backend;
+static bgfx_renderer_type_t selected_backend_port(void){return selected_backend;}
 static bool active_accept(void){++active_accepts;return true;}
 static void shutdown_port(void){++shutdowns;}
 static void join_port(void *owner,int reason){(void)owner;(void)reason;++joins;}
@@ -38,9 +40,13 @@ static struct {uint32_t frame_index,offscreen_submission_index;int allocation_tr
 #define gl_ladder_release release_port
 #define jce_rcb_cpu_profiler_attempt_end attempt_end_port
 #define renderer_launch_diagnostics_observe launch_observer_port
-static bool actual_post_init(JceRendererBackend type)
+#define bgfx_get_renderer_type selected_backend_port
+static bool actual_post_init(bgfx_renderer_type_t type, bgfx_renderer_type_t selected)
 {
     JceRendererApiInfo api;
+    JceRendererDisplayAdapterState *display_adapter = NULL;
+    int gl_maximum = 46, gl_rung = 0;
+    selected_backend = selected;
     /* This admission-only caller does not request optional presentation
      * outputs. Keep their real types for the unchanged actual success tail;
      * complete init-attempt fixtures own their publication assertions. */
@@ -50,7 +56,11 @@ static bool actual_post_init(JceRendererBackend type)
     bgfx_init_t init = {0};
     const JceRendererLaunchDiagnostics *launch = NULL;
 #include JCE_WEB_API_INIT_TAIL
+retry_adapter:
+    TEST_FAIL_MESSAGE("unexpected adapter retry in Web admission fixture");
+    return false;
 }
+#undef bgfx_get_renderer_type
 #undef jce_renderer_caps_api_admit_web_context
 #undef jce_renderer_caps_api_accept_active_backend
 #undef bgfx_shutdown
@@ -75,7 +85,7 @@ static void cleared(void)
 }
 static void web2_uses_embedded_gles_and_actual_glsl(void)
 {
-    TEST_ASSERT_TRUE(actual_post_init(JCE_BACKEND_OPENGLES));
+    TEST_ASSERT_TRUE(actual_post_init(BGFX_RENDERER_TYPE_OPENGLES, BGFX_RENDERER_TYPE_OPENGLES));
     JceRendererApiInfo info=jce_renderer_get_api_info();TEST_ASSERT_TRUE(info.runtime_version_verified);
     TEST_ASSERT_TRUE(info.shader_language_version_verified);TEST_ASSERT_EQUAL_UINT16(3,info.runtime_version.major);
     TEST_ASSERT_EQUAL_UINT16(2,info.runtime_version.minor);TEST_ASSERT_EQUAL_UINT16(2,info.shader_language_version.minor);
@@ -83,7 +93,7 @@ static void web2_uses_embedded_gles_and_actual_glsl(void)
 }
 static void unavailable_init_refuses_and_cleans_exactly_once(void)
 {
-    available=false;TEST_ASSERT_FALSE(actual_post_init(JCE_BACKEND_OPENGLES));cleared();
+    available=false;TEST_ASSERT_FALSE(actual_post_init(BGFX_RENDERER_TYPE_OPENGLES, BGFX_RENDERER_TYPE_OPENGLES));cleared();
     TEST_ASSERT_EQUAL_UINT(0,active_accepts);TEST_ASSERT_EQUAL_UINT(1,shutdowns);
     TEST_ASSERT_EQUAL_UINT(1,joins);TEST_ASSERT_EQUAL_UINT(1,releases);
 }
@@ -98,7 +108,7 @@ static void known_web1_below_floor_cannot_reach_active_accept(void)
 {
     observed.webgl_major=1;strcpy(observed.api,"WebGL 1.0 (OpenGL ES 2.0 fixture)");
     strcpy(observed.shading,"WebGL GLSL ES 1.00 fixture");
-    TEST_ASSERT_FALSE(actual_post_init(JCE_BACKEND_OPENGLES));cleared();TEST_ASSERT_EQUAL_UINT(0,active_accepts);
+    TEST_ASSERT_FALSE(actual_post_init(BGFX_RENDERER_TYPE_OPENGLES, BGFX_RENDERER_TYPE_OPENGLES));cleared();TEST_ASSERT_EQUAL_UINT(0,active_accepts);
     TEST_ASSERT_EQUAL_UINT(1,shutdowns);
 }
 static void malformed_or_mixed_snapshot_cannot_publish(void)
@@ -129,8 +139,30 @@ static void changed_epoch_or_replacement_never_blindly_carries(void)
 }
 static void native_or_noop_boundaries_do_not_read_web_provider(void)
 {
-    available=false;TEST_ASSERT_TRUE(actual_post_init(JCE_BACKEND_NOOP));
+    available=false;TEST_ASSERT_TRUE(actual_post_init(BGFX_RENDERER_TYPE_NOOP, BGFX_RENDERER_TYPE_NOOP));
     TEST_ASSERT_EQUAL_UINT(0,reads);TEST_ASSERT_EQUAL_UINT(1,active_accepts);TEST_ASSERT_EQUAL_UINT(0,shutdowns);
+}
+static void webgpu_mismatch_requires_an_explicit_webgl_attempt(void)
+{
+    /* An implicit provider switch cannot count as a successful WebGPU
+     * attempt. Release it before probing the explicit fallback context. */
+    TEST_ASSERT_FALSE(actual_post_init(BGFX_RENDERER_TYPE_WEBGPU, BGFX_RENDERER_TYPE_OPENGLES));
+    TEST_ASSERT_FALSE(state.admitted);
+    TEST_ASSERT_EQUAL_UINT(0, reads);
+    TEST_ASSERT_EQUAL_UINT(0, active_accepts);
+    TEST_ASSERT_EQUAL_UINT(1, shutdowns);
+    TEST_ASSERT_EQUAL_UINT(1, joins);
+    TEST_ASSERT_EQUAL_UINT(1, releases);
+    TEST_ASSERT_TRUE(actual_post_init(BGFX_RENDERER_TYPE_OPENGLES, BGFX_RENDERER_TYPE_OPENGLES));
+    TEST_ASSERT_TRUE(state.admitted);
+    TEST_ASSERT_EQUAL_UINT(1, reads);
+    available = false;
+    TEST_ASSERT_FALSE(actual_post_init(BGFX_RENDERER_TYPE_OPENGLES, BGFX_RENDERER_TYPE_OPENGLES));
+    TEST_ASSERT_EQUAL_UINT(2, reads);
+    TEST_ASSERT_EQUAL_UINT(1, active_accepts);
+    TEST_ASSERT_EQUAL_UINT(2, shutdowns);
+    TEST_ASSERT_EQUAL_UINT(2, joins);
+    TEST_ASSERT_EQUAL_UINT(2, releases);
 }
 static void repeated_current_observation_keeps_identity_without_republication(void)
 {
@@ -163,6 +195,7 @@ int main(void)
     RUN_TEST(loss_clears_then_restore_requires_lifecycle_readmission);
     RUN_TEST(changed_epoch_or_replacement_never_blindly_carries);
     RUN_TEST(native_or_noop_boundaries_do_not_read_web_provider);
+    RUN_TEST(webgpu_mismatch_requires_an_explicit_webgl_attempt);
     RUN_TEST(repeated_current_observation_keeps_identity_without_republication);
     RUN_TEST(trace_failure_and_identity_close_without_gpu_claim);return UNITY_END();
 }

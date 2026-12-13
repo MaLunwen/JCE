@@ -1686,6 +1686,115 @@ static void mock_viewport_size(void *user, float out_wh[2])
     out_wh[1] = (float)(h + 1u) + 0.25f;
 }
 
+static bool mock_save_available(void *user)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_available");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_available()");
+    mock_emit(line);
+    return g_mode != JCE_MOCK_MODE_MISS;
+}
+
+static char *mock_save_read(void *user, const char * key)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_read");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_read(key=%s)",
+             mock_str(key));
+    mock_emit(line);
+    if (g_mode == JCE_MOCK_MODE_MISS)
+        return NULL;
+    return mock_alloc_string("save_read", g_long_strings ? OWNED_LONG_EXTRA : 0u);
+}
+
+static char *mock_save_write(void *user, const char * key, const char * text, bool create_new)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_write");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_write(key=%s, text=%s, create_new=%s)",
+             mock_str(key), mock_str(text), (create_new ? "true" : "false"));
+    mock_emit(line);
+    if (g_mode == JCE_MOCK_MODE_MISS)
+        return NULL;
+    return mock_alloc_string("save_write", g_long_strings ? OWNED_LONG_EXTRA : 0u);
+}
+
+static char *mock_save_poll(void *user, const char * request)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_poll");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_poll(request=%s)",
+             mock_str(request));
+    mock_emit(line);
+    if (g_mode == JCE_MOCK_MODE_MISS)
+        return NULL;
+    return mock_alloc_string("save_poll", g_long_strings ? OWNED_LONG_EXTRA : 0u);
+}
+
+static bool mock_save_cancel(void *user, const char * request)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_cancel");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_cancel(request=%s)",
+             mock_str(request));
+    mock_emit(line);
+    return g_mode != JCE_MOCK_MODE_MISS;
+}
+
+static bool mock_save_release(void *user, const char * request)
+{
+    char line[1024];
+    unsigned h = mock_hash("save_release");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL save_release(request=%s)",
+             mock_str(request));
+    mock_emit(line);
+    return g_mode != JCE_MOCK_MODE_MISS;
+}
+
+static bool mock_set_local_trs(void *user, JceScriptEntity e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz)
+{
+    char line[1024];
+    unsigned h = mock_hash("set_local_trs");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL set_local_trs(e=%llu, px=%.9g, py=%.9g, pz=%.9g, rx=%.9g, ry=%.9g, rz=%.9g, sx=%.9g, sy=%.9g, sz=%.9g)",
+             (unsigned long long)e, (double)px, (double)py, (double)pz, (double)rx, (double)ry, (double)rz, (double)sx, (double)sy, (double)sz);
+    mock_emit(line);
+    return g_mode != JCE_MOCK_MODE_MISS;
+}
+
+static bool mock_set_local_affine(void *user, JceScriptEntity e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz)
+{
+    char line[1024];
+    unsigned h = mock_hash("set_local_affine");
+
+    (void)user;
+    (void)h;
+    snprintf(line, sizeof line, "CALL set_local_affine(e=%llu, xx=%.9g, xy=%.9g, xz=%.9g, yx=%.9g, yy=%.9g, yz=%.9g, zx=%.9g, zy=%.9g, zz=%.9g, px=%.9g, py=%.9g, pz=%.9g)",
+             (unsigned long long)e, (double)xx, (double)xy, (double)xz, (double)yx, (double)yy, (double)yz, (double)zx, (double)zy, (double)zz, (double)px, (double)py, (double)pz);
+    mock_emit(line);
+    return g_mode != JCE_MOCK_MODE_MISS;
+}
+
 static void mock_json_free(void *user, char *s)
 {
     char line[1024];
@@ -1696,6 +1805,19 @@ static void mock_json_free(void *user, char *s)
     snprintf(line, sizeof line, "CALL json_free(alloc#%d)", id);
     mock_emit(line);
     free(s);
+    g_live_strings--;
+}
+
+static void mock_save_text_free(void *user, char *text)
+{
+    char line[1024];
+    int id;
+
+    (void)user;
+    id = mock_alloc_id(text);
+    snprintf(line, sizeof line, "CALL save_text_free(alloc#%d)", id);
+    mock_emit(line);
+    free(text);
     g_live_strings--;
 }
 
@@ -1816,9 +1938,19 @@ JCE_MOCK_EXPORT const JceScriptHost *jce_mock_host(int mode)
     g_host.stat_get = mock_stat_get;
     g_host.stat_flush = mock_stat_flush;
     g_host.viewport_size = mock_viewport_size;
+    g_host.save_available = mock_save_available;
+    g_host.save_read = mock_save_read;
+    g_host.save_write = mock_save_write;
+    g_host.save_poll = mock_save_poll;
+    g_host.save_cancel = mock_save_cancel;
+    g_host.save_release = mock_save_release;
+    g_host.set_local_trs = mock_set_local_trs;
+    g_host.set_local_affine = mock_set_local_affine;
     g_host.json_free = mock_json_free;
+    g_host.save_text_free = mock_save_text_free;
     if (mode == JCE_MOCK_MODE_NORELEASE) {
         g_host.json_free = NULL;
+        g_host.save_text_free = NULL;
     }
     return &g_host;
 }

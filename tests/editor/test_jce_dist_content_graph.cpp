@@ -427,7 +427,7 @@ TEST_CASE("actual Dist manager adapter separates secure payloads from confidenti
     jce_archive_set_process_key(nullptr);
 }
 
-TEST_CASE("Dist shares canonical prepared runtime configuration roots and dependency closure")
+TEST_CASE("Dist keeps project RP authority while sharing other prepared roots")
 {
     StockGraphFixture fixture;
     fixture.write_stock();
@@ -436,8 +436,8 @@ TEST_CASE("Dist shares canonical prepared runtime configuration roots and depend
     REQUIRE(jce_fs_host_create_directory((fixture.resources + "/data").c_str()));
     REQUIRE(jce_fs_host_create_directory((fixture.project + "/.jce").c_str()));
     REQUIRE(jce_fs_host_create_directory((fixture.project + "/Settings").c_str()));
-    REQUIRE(write_text(fixture.project + "/Settings/RenderPipeline.rp.json",
-        "{\"marker\":\"wrong-authored-rp\"}"));
+    static const char authored_rp[] = "{\"marker\":\"authored-rp\"}";
+    REQUIRE(write_text(fixture.project + "/Settings/RenderPipeline.rp.json", authored_rp));
     static const char source_rs[] = "{\"rendering\":{\"look\":{\"lutPath\":\"data/look.bin\"}},\"marker\":\"source-rs\"}";
     static const char prepared_rp[] = "{\"marker\":\"prepared-rp\"}";
     static const char authored_input[] = "{\"marker\":\"authored-input\"}";
@@ -470,10 +470,50 @@ TEST_CASE("Dist shares canonical prepared runtime configuration roots and depend
     CHECK(project_settings->content_id == jce_archive_content_hash(authored_project, sizeof(authored_project) - 1));
     CHECK(physics->content_id == jce_archive_content_hash(prepared_physics, sizeof(prepared_physics) - 1));
     CHECK(rs->content_id == jce_archive_content_hash(source_rs, sizeof(source_rs) - 1));
-    CHECK(rp->content_id == jce_archive_content_hash(prepared_rp, sizeof(prepared_rp) - 1));
+    CHECK(rp->content_id == jce_archive_content_hash(authored_rp, sizeof(authored_rp) - 1));
+    CHECK(std::string(rp->bytes.begin(), rp->bytes.end()) == authored_rp);
     CHECK(input->content_id == jce_archive_content_hash(authored_input, sizeof(authored_input) - 1));
     CHECK(std::string(lut->bytes.begin(), lut->bytes.end()) == "source-lut");
     CHECK(graph.confidential_paths.empty());
+}
+
+TEST_CASE("Dist forwards project RP conflicts to the public packer")
+{
+    StockGraphFixture fixture;
+    fixture.write_stock();
+    REQUIRE(jce_fs_host_create_directory((fixture.project + "/Settings").c_str()));
+    REQUIRE(jce_fs_host_create_directory((fixture.resources + "/settings").c_str()));
+    REQUIRE(write_text(fixture.project + "/Settings/RenderPipeline.rp.json",
+                       "{\"enable_bloom\":true}"));
+    REQUIRE(write_text(fixture.resources + "/settings/render_pipeline.rp.json",
+                       "{\"enable_bloom\":false}"));
+    JceDistContentGraph graph;
+    std::string error;
+    CHECK_FALSE(fixture.build(&graph, &error));
+    CHECK(error.find("conflicts with canonical resource") != std::string::npos);
+    CHECK_FALSE(jce_fs_host_exists_file(fixture.owned.path("generated/content_graph/dist_graph.jbundle").c_str()));
+}
+
+TEST_CASE("Dist ignores prepared-only RP but retains canonical-source-only compatibility")
+{
+    StockGraphFixture fixture;
+    fixture.write_stock();
+    const std::string prepared = fixture.owned.path("prepared");
+    REQUIRE(jce_fs_host_create_directory((prepared + "/settings").c_str()));
+    REQUIRE(write_text(prepared + "/settings/render_pipeline.rp.json", "{\"marker\":\"old-cooked\"}"));
+    JceDistContentGraph graph;
+    std::string error;
+    REQUIRE(jce_dist_content_graph_build(fixture.project, fixture.owned.path("generated"),
+        fixture.owned.path("reports"), 0, nullptr, nullptr, &graph, &error, fixture.sdk, prepared));
+    CHECK(find_asset(graph, "settings/render_pipeline.rp.json") == nullptr);
+    REQUIRE(jce_fs_host_create_directory((fixture.resources + "/settings").c_str()));
+    static const char canonical_rp[] = "{\"enable_bloom\":true}";
+    REQUIRE(write_text(fixture.resources + "/settings/render_pipeline.rp.json", canonical_rp));
+    REQUIRE(jce_dist_content_graph_build(fixture.project, fixture.owned.path("generated"),
+        fixture.owned.path("reports"), 0, nullptr, nullptr, &graph, &error, fixture.sdk, prepared));
+    const auto *rp = find_asset(graph, "settings/render_pipeline.rp.json");
+    REQUIRE(rp != nullptr);
+    CHECK(std::string(rp->bytes.begin(), rp->bytes.end()) == canonical_rp);
 }
 
 TEST_CASE("prepared roots compose existing required assets and reject later missing chosen bytes")
@@ -490,7 +530,7 @@ TEST_CASE("prepared roots compose existing required assets and reject later miss
     const std::string scene = source + "/scenes/main.scene";
     REQUIRE(write_text(scene, "{\"entities\":[]}"));
     REQUIRE(write_text(source + "/data/keep.bin", "existing-root"));
-    const std::string chosen = prepared + "/settings/render_pipeline.rp.json";
+    const std::string chosen = prepared + "/physics_layers.json";
     REQUIRE(write_text(chosen, "{}"));
     const char *scenes[] = {scene.c_str()};
     const char *existing[] = {"data/keep.bin"};
@@ -513,21 +553,21 @@ TEST_CASE("prepared roots compose existing required assets and reject later miss
     REQUIRE(jce_project_prepared_assets_bind(project, &options, &inputs, &error, prepared));
     REQUIRE(options.always_included_count == 2);
     CHECK(std::strcmp(options.always_included[0], "data/keep.bin") == 0);
-    CHECK(std::strcmp(options.always_included[1], "settings/render_pipeline.rp.json") == 0);
+    CHECK(std::strcmp(options.always_included[1], "physics_layers.json") == 0);
     REQUIRE(jce_bundle_pack_run(&options, nullptr, nullptr) == 0);
     JceArchive *bundle = jce_archive_open_file((output + "/prepared_probe.jbundle").c_str());
     REQUIRE(bundle != nullptr);
     CHECK(jce_archive_find(bundle, "data/keep.bin") != nullptr);
-    CHECK(jce_archive_find(bundle, "settings/render_pipeline.rp.json") != nullptr);
+    CHECK(jce_archive_find(bundle, "settings/render_pipeline.rp.json") == nullptr);
     CHECK(jce_archive_find(bundle, "render_settings.json") == nullptr);
     CHECK(jce_archive_find(bundle, "settings/input_actions.json") == nullptr);
     CHECK(jce_archive_find(bundle, "settings/project-settings.json") == nullptr);
-    CHECK(jce_archive_find(bundle, "physics_layers.json") == nullptr);
+    CHECK(jce_archive_find(bundle, "physics_layers.json") != nullptr);
     jce_archive_close(bundle);
     REQUIRE(jce_fs_host_remove_file(chosen.c_str()));
     std::string first_error;
     CHECK(jce_bundle_pack_run(&options, capture_first_pack_error, &first_error) != 0);
-    CHECK(first_error.find("settings/render_pipeline.rp.json") != std::string::npos);
+    CHECK(first_error.find("physics_layers.json") != std::string::npos);
 }
 
 TEST_CASE("environment project produces a complete Dist graph")

@@ -9,7 +9,7 @@ enum class JceEditorViewportRenderReason {
     ResourcesRefused = 7, Incomplete = 8, SceneLoading = 9
 };
 enum class JceEditorViewportPolicyReason {
-    Admitted = 0, Capture = 1, InvalidLayout = 2, FocusLost = 3,
+    Admitted = 0, Capture = 1, InvalidLayout = 2, /* 3 reserved for historical focus-loss reports */
     Clipped = 4, Hidden = 5, Collapsed = 6
 };
 

@@ -3,6 +3,7 @@
 #include <jce/os/core/jce_hash.h>
 #include <jce/os/core/jce_profiler.h>
 #include <jce/renderer/jce_shaders.h>
+#include "jce_renderer_internal.h"
 
 #include <bgfx/c99/bgfx.h>
 
@@ -466,7 +467,7 @@ static bool ensure_program(JceFullscreenEffectPipeline *pipeline,
         strcmp(pipeline->loaded_shader, shader) == 0)
         return true;
     if (pipeline->program.idx != UINT16_MAX)
-        bgfx_destroy_program(pipeline->program);
+        jce_shader_program_destroy((JceShaderHandle){pipeline->program.idx});
     pipeline->program.idx = UINT16_MAX;
     pipeline->loaded_shader[0] = '\0';
     loaded = shader_load_program_overlay_named(pipeline->shader_dev_dir,
@@ -580,7 +581,7 @@ void jce_fullscreen_effect_destroy(JceFullscreenEffectPipeline *pipeline)
     if (!pipeline) return;
     destroy_targets(pipeline);
     if (pipeline->program.idx != UINT16_MAX)
-        bgfx_destroy_program(pipeline->program);
+        jce_shader_program_destroy((JceShaderHandle){pipeline->program.idx});
     if (pipeline->quad_vb.idx != UINT16_MAX)
         bgfx_destroy_vertex_buffer(pipeline->quad_vb);
     if (pipeline->quad_ib.idx != UINT16_MAX)
@@ -617,7 +618,7 @@ void jce_fullscreen_effect_set_shader_dev_dir(
     copy_bounded(pipeline->shader_dev_dir,
                  sizeof(pipeline->shader_dev_dir), next);
     if (pipeline->program.idx != UINT16_MAX)
-        bgfx_destroy_program(pipeline->program);
+        jce_shader_program_destroy((JceShaderHandle){pipeline->program.idx});
     pipeline->program.idx = UINT16_MAX;
     pipeline->loaded_shader[0] = '\0';
     jce_fullscreen_effect_reset_history(pipeline);
@@ -636,10 +637,11 @@ static JceTextureHandle fail_apply(JceFullscreenEffectPipeline *pipeline,
     return frame ? frame->scene_color : JCE_INVALID_TEXTURE;
 }
 
-JceTextureHandle jce_fullscreen_effect_apply(
+static JceTextureHandle fullscreen_submit(
     JceFullscreenEffectPipeline *pipeline,
     const JceFullscreenEffectPassDesc *pass,
-    const JceFullscreenEffectFrameDesc *frame)
+    const JceFullscreenEffectFrameDesc *frame,
+    const JceRenderer *renderer, bool present)
 {
     JceFullscreenEffectPassDesc clean;
     JceFullscreenEffectUniforms uniforms;
@@ -690,7 +692,7 @@ JceTextureHandle jce_fullscreen_effect_apply(
     jce_fullscreen_effect_target_extent(clean.resolution_scale,
                                         frame->width, frame->height,
                                         &output_width, &output_height);
-    if (!ensure_targets(pipeline, output_width, output_height,
+    if (!present && !ensure_targets(pipeline, output_width, output_height,
                         clean.output_format))
         return fail_apply(pipeline, &clean, frame,
                           color_format_valid(clean.output_format)
@@ -708,7 +710,7 @@ JceTextureHandle jce_fullscreen_effect_apply(
     JCE_PROFILE_ZONE_N("FullscreenEffect::Apply");
     write_index = pipeline->write_index;
     history_index = (uint8_t)(1u - write_index);
-    target = pipeline->output_target[write_index];
+    target.idx = present ? UINT16_MAX : pipeline->output_target[write_index].idx;
     scene_color.idx = jce_gfx_texture_valid(frame->scene_color)
         ? frame->scene_color.idx : pipeline->fallback_texture.idx;
     scene_depth.idx = jce_gfx_texture_valid(frame->scene_depth)
@@ -770,6 +772,7 @@ JceTextureHandle jce_fullscreen_effect_apply(
     bgfx_set_vertex_buffer(0, pipeline->quad_vb, 0, 4);
     bgfx_set_index_buffer(pipeline->quad_ib, 0, 6);
     bgfx_set_state(state, 0);
+    jce_renderer_bind_custom_frame_params(renderer, pipeline->program.idx);
     bgfx_submit(frame->view_id, pipeline->program, 0, BGFX_DISCARD_ALL);
 
     pipeline->history_key = key;
@@ -781,7 +784,49 @@ JceTextureHandle jce_fullscreen_effect_apply(
     pipeline->status.output_height = output_height;
     pipeline->status.history_valid = history_valid;
     JCE_PROFILE_ZONE_END;
+    if (present) return JCE_INVALID_TEXTURE;
     return (JceTextureHandle){ pipeline->output_texture[write_index].idx };
+}
+
+JceTextureHandle jce_fullscreen_effect_apply_with_renderer(
+    JceFullscreenEffectPipeline *pipeline,
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame,
+    const JceRenderer *renderer)
+{
+    return fullscreen_submit(pipeline, pass, frame, renderer, false);
+}
+
+bool jce_fullscreen_effect_can_present(
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame)
+{
+    return pass && frame && pass->struct_size == sizeof(*pass) &&
+           frame->struct_size == sizeof(*frame) &&
+           pass->version == JCE_FULLSCREEN_EFFECT_ABI_VERSION &&
+           pass->insertion == JCE_FULLSCREEN_EFFECT_HDR_BEFORE_POSTFX &&
+           pass->enabled && !pass->use_history && pass->resolution_scale == 1.0f &&
+           pass->blend == JCE_FULLSCREEN_EFFECT_REPLACE &&
+           pass->output_format == JCE_RENDER_FORMAT_RGBA8 &&
+           frame->width && frame->height && frame->width <= 8192 && frame->height <= 8192;
+}
+
+bool jce_fullscreen_effect_present(
+    JceFullscreenEffectPipeline *pipeline,
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame)
+{
+    if (!pipeline || !jce_fullscreen_effect_can_present(pass, frame)) return false;
+    (void)fullscreen_submit(pipeline, pass, frame, NULL, true);
+    return pipeline->status.result == JCE_FULLSCREEN_EFFECT_RESULT_APPLIED;
+}
+
+JceTextureHandle jce_fullscreen_effect_apply(
+    JceFullscreenEffectPipeline *pipeline,
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame)
+{
+    return jce_fullscreen_effect_apply_with_renderer(pipeline, pass, frame, NULL);
 }
 
 void jce_fullscreen_effect_reset_history(

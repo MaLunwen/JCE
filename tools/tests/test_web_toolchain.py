@@ -11,6 +11,29 @@ from tools.build import web_toolchain as web
 ROOT = Path(__file__).resolve().parents[2]
 
 
+class WebProviderTests(unittest.TestCase):
+    def test_automatic_and_explicit_provider_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory).resolve() / "src"
+            for name in ("bgfx/src/amalgamated.cpp", "bx/include/bx/bx.h", "bimg/include/bimg/bimg.h"):
+                file = source / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            with patch.object(web.subprocess, "run") as query:
+                query.return_value.stdout = str(source.parent) + "\n"
+                notes = []
+                expected = ["-DJCE_WEBGPU_BROWSER=ON", f"-DJCE_WEBGPU_BGFX_SOURCE_ROOT={source}"]
+                self.assertEqual(web.browser_provider_args(None, {}, notes.append), expected)
+                self.assertIn("--folder=source", query.call_args.args[0])
+                self.assertEqual(web.browser_provider_args(source, {}, notes.append), expected)
+                off = ["-DJCE_WEBGPU_BROWSER=OFF", "-UJCE_WEBGPU_BGFX_SOURCE_ROOT"]
+                self.assertEqual(web.browser_provider_args(None, {"JCE_WEBGL_ONLY":"1"}, notes.append), off)
+                self.assertEqual(query.call_count, 1)
+                query.return_value.stdout = ""
+                self.assertEqual(web.browser_provider_args(None, {}, notes.append), off)
+                self.assertIn("WARNING", notes[-1])
+
+
 class WebToolchainTests(unittest.TestCase):
     def setUp(self):
         output = ROOT / "build/tests/0134-web-toolchain"

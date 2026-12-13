@@ -30,3 +30,9 @@ python tools/audit/check_script_language_catalog.py
 姿态而读取、解码并写回整个组件，以免同时覆盖其他所有者的字段。自定义 ScriptHost
 回调遵循其自身明确的 patch 语义。以原输入和数学运算为对照，通过实际 VM 验证
 组件缺失及外部字段变化；计数宿主端口不能证明原生合并器或 FPS。
+
+动画参数调用与原生代码使用同一份公开
+[动画状态机契约](../../../contracts/animation-state-machine.md)。
+遵循其中的 wire、类型与运算符映射、AND 条件、声明顺序优先级和锁存 trigger。
+退出门限使用速度缩放的秒数；活跃 blend 不支持抢占。不要假定存在 AnyState
+或按片段时长归一化的结束判断。

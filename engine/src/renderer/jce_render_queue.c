@@ -19,6 +19,7 @@
 
 #include "os/core/jce_memory.h"
 #include "jce_instance_upload.h"
+#include "jce_render_queue_internal.h"
 
 #include <bgfx/c99/bgfx.h>
 #include <stdlib.h>
@@ -35,17 +36,22 @@
 
 typedef struct {
     JceDrawCmd cmd;
-    /* Explicit-instancing payload (NULL = simple, batchable entry). */
-    void    *inst_data;          /* owned copy, freed on clear/destroy */
+    size_t      inst_offset;      /* byte offset in the queue-owned upload copy */
     uint32_t inst_count;
     uint16_t inst_stride_vec4;
-    uint16_t inst_persist_vb;    /* dynamic-VB idx+1 (0 = transient from inst_data) */
+    uint16_t inst_persist_vb;    /* dynamic-VB idx+1 (0 = transient from inst_offset) */
 } JceRqEntry;
 
 struct JceRenderQueue {
     JceRqEntry *entries;
     uint32_t    count;
     uint32_t    capacity;
+    /* Entries may move during sort or growth. Offsets remain valid in both cases. */
+    uint8_t    *inst_bytes;
+    size_t      inst_used;
+    size_t      inst_capacity;
+    uint32_t    explicit_count;
+    uint32_t    copied_count;
     JceRenderQueueStats last_stats;
     JceRqBindMaterialFn bind_material;
     void               *bind_material_user;
@@ -75,11 +81,9 @@ static int cmp_back_to_front(const void *a, const void *b)
      * on top -- the same direction as Unity's renderQueue and Godot's
      * render_priority, so an author moving between them is not surprised.
      * Neutral is 0, which is what a zeroed JceDrawCmd already carries. */
-    if (ca->priority != cb->priority)
-        return (ca->priority < cb->priority) ? -1 : 1;
-    if (ca->depth > cb->depth) return -1;
-    if (ca->depth < cb->depth) return  1;
-    return 0;
+    return jce_rq_compare_transparent(
+        (JceRqTransparentKey){ ca->depth, ca->priority },
+        (JceRqTransparentKey){ cb->depth, cb->priority });
 }
 
 static int cmp_by_material(const void *a, const void *b)
@@ -134,14 +138,18 @@ JceRenderQueue *jce_rq_create(uint32_t initial_capacity)
     return rq;
 }
 
-static void rq_free_owned_inst(JceRenderQueue *rq)
+static void rq_reset_entries(JceRenderQueue *rq)
 {
-    for (uint32_t i = 0; i < rq->count; i++) {
-        if (rq->entries[i].inst_data) {
-            JCE_FREE(rq->entries[i].inst_data);
-            rq->entries[i].inst_data = NULL;
-        }
+    /* Drop oversized staging after a quiet frame, retain steady working sets. */
+    if (rq->inst_capacity > 1024u * 1024u && rq->inst_used < rq->inst_capacity / 4u) {
+        JCE_FREE(rq->inst_bytes);
+        rq->inst_bytes = NULL;
+        rq->inst_capacity = 0;
     }
+    rq->count = 0;
+    rq->inst_used = 0;
+    rq->explicit_count = 0;
+    rq->copied_count = 0;
 }
 
 void jce_rq_set_material_binder(JceRenderQueue *rq,
@@ -161,7 +169,7 @@ void jce_rq_set_no_batch(JceRenderQueue *rq, bool no_batch)
 void jce_rq_destroy(JceRenderQueue *rq)
 {
     if (!rq) return;
-    rq_free_owned_inst(rq);
+    JCE_FREE(rq->inst_bytes);
     JCE_FREE(rq->entries);
     JCE_FREE(rq);
 }
@@ -196,7 +204,7 @@ void jce_rq_push(JceRenderQueue *rq, const JceDrawCmd *cmd)
     if (e->cmd.program_single == 0 && e->cmd.program != 0) {
         e->cmd.program_single = UINT16_MAX;
     }
-    e->inst_data = NULL;
+    e->inst_offset = 0;
     e->inst_count = 0;
     e->inst_stride_vec4 = 0;
     e->inst_persist_vb = 0;
@@ -215,20 +223,36 @@ void jce_rq_push_instanced(JceRenderQueue *rq, const JceDrawCmd *cmd,
 
     /* Persistent-VB path (千万 S1): the instance data already lives in a GPU
      * dynamic vertex buffer — store the handle, NO per-frame CPU copy. */
-    void *copy = NULL;
+    const size_t offset = rq->inst_used;
     if (!batch->persist_vb) {
         size_t bytes = (size_t)batch->instance_count * batch->stride_vec4 * 16u;
-        copy = JCE_MALLOC(bytes);
-        if (!copy) {
-            LOG_WARN(LOG_TAG, "failed to copy instance buffer (%zu B)", bytes);
-            return;
+        if (bytes > SIZE_MAX - offset) return;
+        size_t needed = offset + bytes;
+        if (needed > rq->inst_capacity) {
+            size_t capacity = rq->inst_capacity;
+            if (capacity <= SIZE_MAX / 2u) capacity *= 2u;
+            if (capacity < needed) capacity = needed;
+            uint8_t *storage = (uint8_t *)JCE_REALLOC(rq->inst_bytes, capacity);
+            if (!storage && capacity != needed) {
+                capacity = needed;
+                storage = (uint8_t *)JCE_REALLOC(rq->inst_bytes, capacity);
+            }
+            if (!storage) {
+                LOG_WARN(LOG_TAG, "failed to copy instance buffer (%zu B)", bytes);
+                return;
+            }
+            rq->inst_bytes = storage;
+            rq->inst_capacity = capacity;
         }
-        memcpy(copy, batch->data, bytes);
+        memcpy(rq->inst_bytes + offset, batch->data, bytes);
+        rq->inst_used = needed;
+        rq->copied_count++;
     }
 
     JceRqEntry *e = &rq->entries[rq->count++];
+    rq->explicit_count++;
     e->cmd = *cmd;
-    e->inst_data = copy;
+    e->inst_offset = offset;
     e->inst_count = batch->instance_count;
     e->inst_stride_vec4 = batch->stride_vec4;
     e->inst_persist_vb = batch->persist_vb;
@@ -282,7 +306,7 @@ void jce_rq_sort(JceRenderQueue *rq, JceSortMode mode)
 
 static bool rq_can_batch(const JceRqEntry *a, const JceRqEntry *b)
 {
-    if (a->inst_data || b->inst_data) return false;
+    if (a->inst_count || b->inst_count) return false;
     const JceDrawCmd *ca = &a->cmd, *cb = &b->cmd;
     return ca->view_id      == cb->view_id
         && ca->program      == cb->program
@@ -411,7 +435,7 @@ static uint32_t rq_submit_instances(JceRenderQueue *rq, const JceRqEntry *e,
                 for (uint32_t n = 0; n < got; ++n)
                     memcpy(data + (size_t)n * stride, matrices[done + n].cmd.transform.raw[0], 64);
             } else {
-                memcpy(data, (uint8_t *)e->inst_data + (size_t)done * stride, (size_t)got * stride);
+                memcpy(data, rq->inst_bytes + e->inst_offset + (size_t)done * stride, (size_t)got * stride);
             }
         }
         if (generic && !e->inst_persist_vb) {
@@ -449,14 +473,13 @@ static void rq_flush_range(JceRenderQueue *rq, uint32_t start, uint32_t end,
         JceRqEntry *entry = &rq->entries[i];
         /* no_batch/disable_instancing disable automatic merging, not the
          * authored payload of an explicit batch (including tint attributes). */
-        if (entry->inst_persist_vb || entry->inst_data) {
+        if (entry->inst_count) {
             rq_submit_instances(rq, entry, NULL, entry->inst_count, owner, stats);
             ++i;
             continue;
         }
         uint32_t last = i + 1;
-        if (!entry->inst_data)
-            while (last < end && rq_can_batch(entry, &rq->entries[last])) ++last;
+        while (last < end && rq_can_batch(entry, &rq->entries[last])) ++last;
         uint32_t done = 0;
         if (!disable_instancing && last - i >= 2) {
             done = rq_submit_instances(rq, entry, &rq->entries[i], last - i, owner, stats);
@@ -469,19 +492,46 @@ static void rq_flush_range(JceRenderQueue *rq, uint32_t start, uint32_t end,
     }
 }
 
+void jce_rq_flush_interleaved(JceRenderQueue *rq, const JceRenderer *renderer,
+    uint32_t external_count, JceRqTransparentKeyFn key_at,
+    JceRqTransparentDrawFn draw_at, void *user)
+{
+    const uint32_t count = rq ? rq->count : 0u;
+    JceRenderQueueStats stats = {0};
+    stats.commands_in = count;
+    const bool bind = rq && rq->bind_material;
+    JceInstanceUploadOwner *owner = renderer ? jce_renderer_instance_upload_owner(renderer) : NULL;
+    if (count) jce_rq_sort(rq, JCE_SORT_BACK_TO_FRONT);
+
+    uint32_t mesh = 0;
+    for (uint32_t external = 0; external < external_count; ++external) {
+        const JceRqTransparentKey key = key_at(user, external);
+        const uint32_t start = mesh;
+        while (mesh < count) {
+            const JceDrawCmd *cmd = &rq->entries[mesh].cmd;
+            const JceRqTransparentKey mesh_key = { cmd->depth, cmd->priority };
+            if (jce_rq_compare_transparent(mesh_key, key) > 0) break;
+            ++mesh;
+        }
+        if (start < mesh) rq_flush_range(rq, start, mesh, true, bind, &stats, owner);
+        draw_at(user, external);
+    }
+    if (mesh < count) rq_flush_range(rq, mesh, count, true, bind, &stats, owner);
+    if (rq) {
+        rq_reset_entries(rq);
+        rq->last_stats = stats;
+    }
+}
+
 /* Reserve-aware conservative admission before worker dispatch. The estimate
  * includes alignment per command, even when sorted runs will share a slice. */
 static bool rq_parallel_fits(const JceRenderQueue *rq, const JceInstanceUploadOwner *owner)
 {
-    uint64_t bytes = owner ? owner->transient_reserve_bytes : 0;
-    for (uint32_t i = 0; i < rq->count; ++i) {
-        const JceRqEntry *e = &rq->entries[i];
-        if (e->inst_persist_vb) continue;
-        uint64_t count = e->inst_data ? e->inst_count : 1;
-        uint64_t stride = e->inst_data ? (uint64_t)e->inst_stride_vec4 * 16u : 64u;
-        bytes += count * stride + 15u;
-        if (bytes > UINT32_MAX) return false;
-    }
+    if (rq->inst_used > UINT32_MAX) return false;
+    uint64_t bytes = (uint64_t)(rq->count - rq->explicit_count) * (64u + 15u)
+                   + rq->inst_used + (uint64_t)rq->copied_count * 15u
+                   + (owner ? owner->transient_reserve_bytes : 0u);
+    if (bytes > UINT32_MAX) return false;
     return bytes <= (uint64_t)bgfx_get_avail_instance_data_buffer(UINT32_MAX / 64u, 64) * 64u;
 }
 
@@ -615,8 +665,7 @@ void jce_rq_flush(JceRenderQueue *rq, const JceRenderer *renderer)
         rq_flush_range(rq, 0, rq->count, disable_instancing, have_binder, &st, owner);
     }
 
-    rq_free_owned_inst(rq);
-    rq->count = 0;
+    rq_reset_entries(rq);
     rq->last_stats = st;
     JCE_PROFILE_ZONE_END;
 }
@@ -624,8 +673,7 @@ void jce_rq_flush(JceRenderQueue *rq, const JceRenderer *renderer)
 void jce_rq_clear(JceRenderQueue *rq)
 {
     if (!rq) return;
-    rq_free_owned_inst(rq);
-    rq->count = 0;
+    rq_reset_entries(rq);
 }
 
 uint32_t jce_rq_count(const JceRenderQueue *rq)
@@ -649,7 +697,7 @@ void jce_rq_analyse(const JceRenderQueue *rq, JceRenderQueueStats *out)
     uint32_t i = 0;
     while (i < rq->count) {
         const JceRqEntry *e = &rq->entries[i];
-        if (e->inst_data || e->inst_persist_vb) {
+        if (e->inst_count) {
             st.submits_out++;
             i++;
             continue;

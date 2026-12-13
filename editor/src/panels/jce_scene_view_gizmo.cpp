@@ -367,7 +367,8 @@ void update_and_draw_scene_gizmo(const SceneViewCtx *ctx)
     float pre_scale_z = gizmo_raw_scale[2];
     /* Navigation chrome owns new presses. Keep an already-started gizmo's
      * update/release path intact; rendering below still draws the gizmo. */
-    if (jce_scene_view_should_update_gizmo(ctx->navigation_hovered,
+    if (!ImGui::GetIO().AppFocusLost &&
+        jce_scene_view_should_update_gizmo(ctx->navigation_hovered,
             ctx->navigation_active, gizmo_dragging_before))
         jce_gizmo_update(&gcam,
                          (int)active_gm,

@@ -21,8 +21,13 @@ get_filename_component(_out_dir "${OUT_LIB}" DIRECTORY)
 get_filename_component(_out_stem "${OUT_LIB}" NAME_WE)
 file(MAKE_DIRECTORY "${_out_dir}")
 
-set(_full_rsp "${_out_dir}/${_out_stem}.rsp")
-set(_content "/NOLOGO\n/OUT:\"${OUT_LIB}\"\n")
+# Keep the previous SDK archive readable until merge, inspection and resource
+# stripping have all succeeded. Stage on the destination volume for the rename.
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef _nonce)
+set(_merged "${_out_dir}/${_out_stem}.${_nonce}.merged.lib")
+set(_filtered "${_out_dir}/${_out_stem}.${_nonce}.filtered.lib")
+set(_full_rsp "${_out_dir}/${_out_stem}.${_nonce}.rsp")
+set(_content "/NOLOGO\n/OUT:\"${_merged}\"\n")
 
 # Owned libs (paths resolved by file(GENERATE) at parent scope).
 if(EXISTS "${RSP_OWNED}")
@@ -38,18 +43,12 @@ endif()
 
 file(WRITE "${_full_rsp}" "${_content}")
 
-# lib.exe updates an existing archive in place and keeps members that are no
-# longer present in the input libraries.  A fat SDK archive must be a snapshot
-# of the current link closure, so rebuild it from an empty destination every
-# time.  This also prevents removed or renamed engine TUs from surviving an
-# incremental SDK build.
-file(REMOVE "${OUT_LIB}")
-
 execute_process(
 	COMMAND "${LIB_EXE}" "@${_full_rsp}"
 	RESULT_VARIABLE _rc)
 
-if(NOT _rc EQUAL 0)
+if(NOT _rc STREQUAL "0" OR NOT EXISTS "${_merged}")
+	file(REMOVE "${_merged}")
 	message(FATAL_ERROR "jce_sdk_merge_libs: lib.exe failed (rc=${_rc}). "
 		"Response file: ${_full_rsp}")
 endif()
@@ -63,15 +62,14 @@ endif()
 # never uses those .res payloads, so strip them before install.
 # ------------------------------------------------------------------ #
 execute_process(
-	COMMAND "${LIB_EXE}" "/NOLOGO" "/LIST" "${OUT_LIB}"
+	COMMAND "${LIB_EXE}" "/NOLOGO" "/LIST" "${_merged}"
 	OUTPUT_VARIABLE _members
 	OUTPUT_STRIP_TRAILING_WHITESPACE
 	RESULT_VARIABLE _list_rc)
 
-if(NOT _list_rc EQUAL 0)
-	message(WARNING "jce_sdk_merge_libs: /LIST failed (rc=${_list_rc}); "
-		"cannot strip .res members.")
-	return()
+if(NOT _list_rc STREQUAL "0")
+	file(REMOVE "${_merged}")
+	message(FATAL_ERROR "jce_sdk_merge_libs: /LIST failed (rc=${_list_rc}) for ${OUT_LIB}")
 endif()
 
 string(REPLACE "\n" ";" _member_list "${_members}")
@@ -93,10 +91,14 @@ if(_n_res GREATER 0)
 		list(APPEND _remove_args "/REMOVE:${_r}")
 	endforeach()
 	execute_process(
-		COMMAND "${LIB_EXE}" ${_remove_args} "${OUT_LIB}"
+		COMMAND "${LIB_EXE}" ${_remove_args} "/OUT:${_filtered}" "${_merged}"
 		RESULT_VARIABLE _rm_rc)
-	if(NOT _rm_rc EQUAL 0)
-		message(WARNING "jce_sdk_merge_libs: .res strip failed (rc=${_rm_rc}). "
-			"Force-linking the fat lib may fail with LNK1241.")
+	if(NOT _rm_rc STREQUAL "0" OR NOT EXISTS "${_filtered}")
+		file(REMOVE "${_merged}" "${_filtered}")
+		message(FATAL_ERROR "jce_sdk_merge_libs: resource strip failed (rc=${_rm_rc}) for ${OUT_LIB}")
 	endif()
+	file(REMOVE "${_merged}")
+	set(_merged "${_filtered}")
 endif()
+file(RENAME "${_merged}" "${OUT_LIB}")
+file(REMOVE "${_full_rsp}")

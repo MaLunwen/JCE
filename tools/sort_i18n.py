@@ -5,13 +5,13 @@ Sorts keys alphabetically and groups them by the leading dotted segment
 (``profiler.*``, ``project.*`` …). Groups are separated by a single blank
 line so the file remains diff-friendly.
 
-Default targets: ``editor/resources/assets/i18n/*.json``.
+Default targets: full and preview catalogs under ``editor/resources/assets/i18n/``.
 
 Examples:
     python tools/sort_i18n.py                   # in-place, default tree
     python tools/sort_i18n.py --check           # CI mode (non-zero on drift)
     python tools/sort_i18n.py --report          # key counts + en-based diff
-    python tools/sort_i18n.py --report --strict # ^ + exit 1 if a locale lacks en keys
+    python tools/sort_i18n.py --report --strict # full-set parity and preview checks
     python tools/sort_i18n.py path/to/file.json # specific file(s)
 
 CMake integration:
@@ -30,16 +30,18 @@ Behaviour:
       rather than hard-failing the build).
     * Idempotent: re-running on a sorted file is a no-op.
     * ``--check`` reports drifted files and exits 1 without writing.
-    * ``--report`` prints per-locale key counts and an en.json-based key-set
-      diff (each locale's missing / extra keys vs the canonical English file).
+    * ``--report`` lists UI keys and reserved ``_meta.*`` fields separately,
+      then compares each locale's UI keys with en.json.
     * ``--strict`` (with ``--report`` or ``--check``) additionally exits 1 when
-      any locale is missing a key that en.json defines — the i18n completeness
-      gate, so new UI strings can't ship localized-in-English-only.
+      a full-tier locale is missing an English key, has an unknown UI key,
+      or a preview violates the
+      core UI contract. --require-complete applies full coverage to previews too.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -49,6 +51,44 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = REPO_ROOT / "editor" / "resources" / "assets" / "i18n"
 CANONICAL = "en.json"          # the reference locale every other file syncs to
 _BOM = b"\xef\xbb\xbf"
+
+
+# Users must be able to find the language selector and essential menus in a
+# preview. All other missing UI keys use the editor's normal fallback chain.
+PREVIEW_CORE = {
+    "_meta.nativeName", "language.native_name", "menu.file", "menu.edit",
+    "menu.view", "menu.help", "preferences.language", "about.codecLabel",
+    "about.codecExcluded", "common.cancel",
+}
+
+
+def catalog_paths(directory: Path) -> List[Path]:
+    return sorted(directory.glob("*.json")) + sorted((directory / "preview").glob("*.json"))
+
+
+def key_counts(keys) -> Tuple[int, int]:
+    metadata = sum(k.startswith("_meta.") for k in keys)
+    return len(keys) - metadata, metadata
+
+
+def describe_keys(keys) -> str:
+    ui, metadata = key_counts(keys)
+    return f"UI keys={ui}, metadata fields={metadata}"
+
+
+def preview_issues(data: dict, english: set) -> List[str]:
+    unknown = sorted(k for k in data if k not in english and not k.startswith("_meta."))
+    required = (PREVIEW_CORE & english) | {"_meta.nativeName"}
+    missing = sorted(k for k in required if not isinstance(data.get(k), str) or not data[k].strip())
+    empty = sorted(k for k, v in data.items() if not isinstance(v, str) or not v.strip())
+    issues = []
+    if unknown:
+        issues.append(f"unknown keys: {', '.join(unknown)}")
+    if missing:
+        issues.append(f"required keys missing or empty: {', '.join(missing)}")
+    if empty:
+        issues.append(f"expected nonempty strings: {', '.join(empty)}")
+    return issues
 
 
 def _group_key(k: str) -> Tuple[int, str]:
@@ -84,6 +124,15 @@ def render_sorted(data: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def unique_keys(pairs: list) -> dict:
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"duplicate key: {key}")
+        data[key] = value
+    return data
+
+
 def _load(path: Path) -> Tuple[Optional[Dict[str, object]], bool, str]:
     """Read a locale file tolerantly.
 
@@ -106,8 +155,8 @@ def _load(path: Path) -> Tuple[Optional[Dict[str, object]], bool, str]:
     # be rewritten on every run (non-idempotent).
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError as e:
+        data = json.loads(text, object_pairs_hook=unique_keys)
+    except ValueError as e:
         print(f"[error] {path}: invalid JSON ({e})", file=sys.stderr)
         return None, had_bom, text
     if not isinstance(data, dict):
@@ -129,7 +178,7 @@ def process_file(path: Path, check: bool) -> bool:
     # rendering AND carries no BOM.  A BOM always counts as drift so it gets
     # stripped by the auto-sort step (instead of failing the build later).
     if rendered == text and not had_bom:
-        print(f"[ok   ] {path}: {len(data)} keys")
+        print(f"[ok   ] {path}: {describe_keys(data)}")
         return True
 
     if check:
@@ -148,7 +197,7 @@ def process_file(path: Path, check: bool) -> bool:
     # locale file, silently undoing any normalisation.
     path.write_text(rendered, encoding="utf-8", newline="")
     note = "stripped BOM, " if had_bom else ""
-    print(f"[fix  ] {path}: {note}rewrote {len(data)} keys")
+    print(f"[fix  ] {path}: {note}rewrote {describe_keys(data)}")
     return True
 
 
@@ -165,26 +214,24 @@ def _key_set(path: Path) -> Optional[set]:
     return set(data.keys()) if isinstance(data, dict) else None
 
 
-def report_vs_en(files: List[Path], strict: bool) -> bool:
-    """Per-locale key counts + an en.json-based completeness diff.
+def report_vs_en(files: List[Path], strict: bool, require_complete: bool = False) -> bool:
+    """Report full-tier English-key parity and direct preview coverage.
 
-    en.json is the canonical key set; every other locale is reported with its
-    total key count, the number of keys it is MISSING relative to en, and any
-    EXTRA keys not present in en (candidates for stale/removed strings).
-
-    Returns True when every locale has at least the full en key set (no
-    missing keys); False otherwise.  Callers gate on this only under --strict.
+    Full-tier catalogs must carry every English key. Previews must supply
+    the core controls and may inherit the remaining UI. Use require_complete
+    to apply the full coverage check to previews as well.
     """
-    by_name = {f.name: f for f in files}
+    by_name = {f.name: f for f in files if f.parent.name != "preview"}
     en_path = by_name.get(CANONICAL) or (DEFAULT_DIR / CANONICAL)
     en_keys = _key_set(en_path)
     if en_keys is None:
         print(f"[error] canonical {en_path} unreadable — cannot audit", file=sys.stderr)
         return False
 
-    others = sorted(f for f in files if f.name != CANONICAL)
+    others = sorted(f for f in files if f != en_path)
     print()
-    print(f"── i18n key audit (canonical {CANONICAL}: {len(en_keys)} keys) ──")
+    en_ui = {k for k in en_keys if not k.startswith("_meta.")}
+    print(f"── i18n key audit (canonical {CANONICAL}: {describe_keys(en_keys)}) ──")
     complete = True
     for f in others:
         keys = _key_set(f)
@@ -192,11 +239,24 @@ def report_vs_en(files: List[Path], strict: bool) -> bool:
             print(f"  {f.name:<14} UNREADABLE")
             complete = False
             continue
-        missing = sorted(en_keys - keys)
-        extra = sorted(keys - en_keys)
+        if f.parent.name == "preview":
+            data, _, _ = _load(f)
+            issues = preview_issues(data, en_keys)
+            translated = len(keys & en_ui)
+            total = len(en_ui)
+            print(f"  preview/{f.name:<14} {translated}/{total} direct UI keys")
+            for issue in issues:
+                print(f"      - {issue}")
+            if issues or (require_complete and translated < total):
+                complete = False
+            continue
+        missing = sorted(en_ui - keys)
+        if "_meta.nativeName" in en_keys and "_meta.nativeName" not in keys:
+            missing.append("_meta.nativeName")
+        extra = sorted(k for k in keys - en_keys if not k.startswith("_meta."))
         flag = "OK" if not missing else f"MISSING {len(missing)}"
         extra_s = f", +{len(extra)} extra" if extra else ""
-        print(f"  {f.name:<14} {len(keys):>5} keys  [{flag}]{extra_s}")
+        print(f"  {f.name:<14} {describe_keys(keys)}  [{flag}]{extra_s}")
         for k in missing[:15]:
             print(f"      - missing: {k}")
         if len(missing) > 15:
@@ -205,36 +265,88 @@ def report_vs_en(files: List[Path], strict: bool) -> bool:
             print(f"      + extra:   {k}")
         if len(extra) > 8:
             print(f"      ... and {len(extra) - 8} more extra")
-        if missing:
+        if missing or extra:
             complete = False
 
-    print(f"── {'all locales complete vs ' + CANONICAL if complete else 'INCOMPLETE locales above'} ──")
+    print(f"── {'catalog coverage requirements passed' if complete else 'INCOMPLETE or invalid catalogs above'} ──")
     if strict and not complete:
-        print("[strict] one or more locales are missing en keys", file=sys.stderr)
+        print("[strict] catalog coverage requirements failed", file=sys.stderr)
     return complete
+
+
+# Baseline of full editor locales shipped with JCE V7. Additional locales can
+# still be added and discovered automatically, including new previews.
+SHIPPED_LOCALES = frozenset(
+    "ar bg cs da de el en es es_419 fi fr hu id it ja ko ms nl no pl pt pt_br "
+    "ro ru sv sw th tr uk vi zh_cn zh_tw".split()
+)
+ENGLISH_FUNCTION_WORD = re.compile(
+    r"\b(?:the|your|this|their|these|you|takes|when|will|must|with|only|cannot|does)\b",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def check_shipped_catalogs(directory: Path) -> bool:
+    paths = {p.stem: p for p in directory.glob("*.json")}
+    missing = SHIPPED_LOCALES - paths.keys()
+    if missing:
+        print("Missing complete editor locale(s): " + ", ".join(sorted(missing)), file=sys.stderr)
+    if "en" not in paths:
+        return False
+    try:
+        source, _, _ = _load(paths["en"])
+    except (ValueError, OSError):
+        return False
+    if source is None:
+        return False
+    # Identical brands, units, keyboard chords and valid cognates are normal.
+    # A whole descriptive English sentence copied into a translation deserves review.
+    sentences = {k:v for k,v in source.items() if isinstance(v,str)
+                 and not k.startswith("_meta.") and ENGLISH_FUNCTION_WORD.search(v)
+                 and len(re.findall(r"[A-Za-z]{2,}", v)) >= 5}
+    ok = not missing
+    for code in sorted(SHIPPED_LOCALES.intersection(paths) - {"en"}):
+        try:
+            table, _, _ = _load(paths[code])
+        except (ValueError, OSError):
+            ok = False
+            continue
+        if table is None:
+            ok = False
+            continue
+        for k, v in sentences.items():
+            if table.get(k) == v:
+                print(f"{code}: untranslated English description at {k}", file=sys.stderr)
+                ok = False
+    return ok
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", type=Path,
-                    help="JSON files (default: editor/resources/assets/i18n/*.json)")
+                    help="JSON files (default: all full and preview editor catalogs)")
     ap.add_argument("--check", action="store_true",
                     help="exit non-zero if any file would be reformatted")
     ap.add_argument("--report", action="store_true",
                     help="print per-locale key counts + en.json-based missing/extra diff")
     ap.add_argument("--strict", action="store_true",
-                    help="exit non-zero if any locale is missing a key en.json defines")
+                    help="enforce full locale coverage and the preview contract")
+    ap.add_argument("--require-complete", action="store_true",
+                    help="require complete English-key parity for preview catalogs as well")
     args = ap.parse_args()
+    if args.require_complete:
+        args.strict = True
 
     targets: List[Path] = list(args.files) if args.files else \
-        sorted(DEFAULT_DIR.glob("*.json"))
+        catalog_paths(DEFAULT_DIR)
     if not targets:
         print(f"no JSON files found in {DEFAULT_DIR}", file=sys.stderr)
         return 1
 
     all_ok = True
-    total_keys = 0
+    total_ui = 0
+    total_metadata = 0
     for path in targets:
         if not path.is_file():
             print(f"[error] {path}: not found", file=sys.stderr)
@@ -242,15 +354,20 @@ def main() -> int:
             continue
         ks = _key_set(path)
         if ks is not None:
-            total_keys += len(ks)
+            ui, metadata = key_counts(ks)
+            total_ui += ui
+            total_metadata += metadata
         if not process_file(path, args.check):
             all_ok = False
 
-    print(f"[total] {len(targets)} file(s), {total_keys} keys")
+    print(f"[total] {len(targets)} file(s), UI entries={total_ui}, metadata fields={total_metadata}")
 
     sync_ok = True
     if args.report or args.strict:
-        sync_ok = report_vs_en(targets, args.strict)
+        sync_ok = report_vs_en(targets, args.strict, args.require_complete)
+
+    if args.strict and not args.files:
+        sync_ok = check_shipped_catalogs(DEFAULT_DIR) and sync_ok
 
     if not all_ok:
         return 1

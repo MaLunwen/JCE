@@ -44,6 +44,7 @@ SKIP_FRAGMENTS = ("/third_party/", "/generated/")
 VENDOR_PREFIXES = ("stb_", "miniaudio", "dr_", "cJSON", "cgltf", "tinyexr")
 CPP_EXT = (".cc", ".cpp", ".cxx")
 USING_ALIAS_RE = re.compile(r"^using\s+[A-Za-z_]\w*\s*=")
+NAMESPACE_ALIAS_RE = re.compile(r"^namespace\s+[A-Za-z_]\w*\s*=")
 
 # A file-scope (column-0) declaration of a mutable variable.  We deliberately
 # require column 0 so function-local statics (always indented in this tree)
@@ -221,6 +222,8 @@ def scan() -> list[dict]:
             code = line.split("//", 1)[0]
             if is_cpp and USING_ALIAS_RE.match(code):
                 continue  # A type alias owns no mutable storage.
+            if is_cpp and NAMESPACE_ALIAS_RE.match(code):
+                continue  # A namespace alias owns no mutable storage.
             if "static" not in code and not code.startswith(("g_", "gs_")):
                 # non-static file-scope definitions are rarer; still catch g_*.
                 pass

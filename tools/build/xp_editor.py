@@ -731,7 +731,7 @@ def _conan_profile_arguments(profile, build_profile, jobs, abi_digest, platform_
         "-o:h", "*:shared=False", "-o:h", "bgfx/*:tools=False", "-c:a", "tools.build:jobs=" + str(jobs),
         "-c:h", "user.jce:windows_xp=True", "-c:h", "user.jce:ai_dispatch=False",
         "-c:h", "user.jce:windows_xp_abi=" + abi_digest,
-        "-c:h", 'tools.info.package_id:confs=["user.jce:windows_xp","user.jce:windows_xp_abi"]',
+        "-c:h", 'tools.info.package_id:confs+=["user.jce:windows_xp"]',
         "-c:h", "user.jce:bgfx_graphics_tier=compatibility", "-c:h", "user.jce:bgfx_cpu_profiler=off",
         "-c:h", "user.jce:bgfx_debug_annotation=off"]
     if bgfx_bx_debug != "auto":

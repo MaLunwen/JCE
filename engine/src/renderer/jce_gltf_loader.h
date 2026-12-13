@@ -5,7 +5,7 @@
 #define JCE_GLTF_LOADER_H
 
 #include "jce_model.h"
-#include <jce/renderer/jce_skinned_mesh.h>   /* JceSkinnedVertex / JcePbrVertex */
+#include "jce_pbr_mesh_internal.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -44,6 +44,10 @@ typedef struct JceModelCpu JceModelCpu;
 JceModelCpu *jce_gltf_decode_cpu(const JcePakArchive *pak, const char *asset_path);
 JceModelCpu *jce_gltf_decode_cpu_memory(const void *data, uint32_t size,
                                         const char *name);
+/* Runtime-generated geometry: one inline BIN buffer, triangle primitives,
+ * embedded images only, no skin/animation/morph. The name is diagnostic. */
+JceModelCpu *jce_gltf_decode_static_glb_cpu(const void *data, uint32_t size,
+                                           const char *name);
 JceModel    *jce_gltf_upload_cpu(JceModelCpu *cpu);
 void         jce_gltf_model_cpu_free(JceModelCpu *cpu);
 
@@ -113,6 +117,9 @@ bool     jce_gltf_cpu_prim_is_skinned(const JceModelCpu *cpu,
                                       uint32_t node, uint32_t prim);
 uint32_t jce_gltf_cpu_prim_vertex_count(const JceModelCpu *cpu,
                                         uint32_t node, uint32_t prim);
+/* Borrow the decoded extended array; NULL for compact or skinned layouts. */
+const JcePbrExtendedVertex *jce_gltf_cpu_prim_extended_vertices(
+    const JceModelCpu *cpu, uint32_t node, uint32_t prim);
 bool     jce_gltf_cpu_prim_skinned_weights(const JceModelCpu *cpu,
                                            uint32_t node, uint32_t prim,
                                            uint32_t vtx, float out_w[4]);

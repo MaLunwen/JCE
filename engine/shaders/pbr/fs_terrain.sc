@@ -20,7 +20,7 @@ uniform vec4 u_ambientColor;    // xyz=ambient color, w=ambient intensity
 
 // ── Stylized Look Profile (consumed; uploaded by renderer, plan-02).
 //   u_lookWrap = {wrap_factor, rim_power, rim_intensity, toonFlag}
-//   u_lookRim  = {rim_color.rgb, pad}
+//   u_lookRim  = {rim_color.rgb, punctual_inverse_square_softening_m2}
 //   u_lookHemiGround = {ambient_ground_color.rgb, hemi_enabled}
 uniform vec4 u_lookWrap;
 uniform vec4 u_lookRim;
@@ -122,10 +122,11 @@ SAMPLER2D(s_brdfLUT,      8);
 uniform vec4 u_iblParams;
 
 // CSM cascade samplers (stages 9-12)
-SAMPLER2D(s_csmShadow0, 9);
-SAMPLER2D(s_csmShadow1, 10);
-SAMPLER2D(s_csmShadow2, 11);
-SAMPLER2D(s_csmShadow3, 12);
+#include "shadow_sampler.sh"
+JCE_SHADOW_SAMPLER2D(s_csmShadow0, 9);
+JCE_SHADOW_SAMPLER2D(s_csmShadow1, 10);
+JCE_SHADOW_SAMPLER2D(s_csmShadow2, 11);
+JCE_SHADOW_SAMPLER2D(s_csmShadow3, 12);
 
 // --- Terrain-specific bindings ----------------------------------- //
 // Splat weights (stage 13): RGBA = layer0..layer3 weight.
@@ -207,6 +208,7 @@ float terrain_puddle_mask(vec2 world_xz, float slope_up, float wet,
 // OpenGL (GLSL): NDC z is in [-1,1], needs remap.
 // D3D / Vulkan / Metal: NDC z is already in [0,1].
 #include "csm_shadow.sh"
+#include "single_shadow.sh"
 
 #include "cloud_shadow.sh"
 
@@ -267,50 +269,7 @@ void main()
     }
     else if (shadowEnabled)
     {
-        // Legacy single shadow map fallback (PCF 3x3).
-        // Normal-offset bias in world space before light-space projection.
-        float leg_ndotl = max(dot(baseNormal, toLightDir), 0.0);
-        float leg_sin = sqrt(max(1.0 - leg_ndotl * leg_ndotl, 0.0));
-        vec3 biased_worldpos = v_worldpos + baseNormal * u_csmParams.z * max(leg_sin, 0.15);
-
-        vec4 shadowClip = mul(u_shadowVP, vec4(biased_worldpos, 1.0));
-        vec3 shadowNDC  = shadowClip.xyz / shadowClip.w;
-        vec2 shadowUV   = shadowNDC.xy * 0.5 + 0.5;
-#if !BGFX_SHADER_LANGUAGE_GLSL
-        shadowUV.y = 1.0 - shadowUV.y;
-#endif
-        float shadowZ   = toShadowDepth(shadowNDC.z);
-        float leg_slope = leg_sin / max(leg_ndotl, 0.1);
-        float shadowBias = max(u_csmParams.x, 1.0 / 2048.0)
-                         * 1.5 * (1.0 + leg_slope * 4.0);
-        shadowBias = min(shadowBias, 0.01);
-
-        if (shadowUV.x >= 0.0 && shadowUV.x <= 1.0 &&
-            shadowUV.y >= 0.0 && shadowUV.y <= 1.0 &&
-            shadowZ >= 0.0 && shadowZ <= 1.0)
-        {
-            // Tier 0 (u_shadowQuality): single hard tap on the legacy
-            // single-map path too — same rule as sample_csm_shadow.
-            if (u_shadowQuality.x < 0.5)
-            {
-                float depth0 = texture2D(s_shadowMap, shadowUV).r;
-                shadow = (shadowZ - shadowBias > depth0) ? 0.0 : 1.0;
-            }
-            else
-            {
-                vec2 texelSize = vec2_splat(max(u_csmParams.x, 1.0 / 2048.0));
-                float sum = 0.0;
-                for (int sy = -1; sy <= 1; sy++)
-                {
-                    for (int sx = -1; sx <= 1; sx++)
-                    {
-                        float depth = texture2D(s_shadowMap, shadowUV + vec2(float(sx), float(sy)) * texelSize).r;
-                        sum += (shadowZ - shadowBias > depth) ? 0.0 : 1.0;
-                    }
-                }
-                shadow = sum / 9.0;
-            }
-        }
+        shadow = single_directional_shadow(v_worldpos, v_normal, baseNormal, toLightDir);
     }
 
     // --- Base color (terrain: 4-layer splat blend) ---
@@ -609,7 +568,7 @@ void main()
     }
 
     // --- View direction ---
-    vec3 V = normalize(u_cameraPos.xyz - v_worldpos);
+    vec3 V = normalize(jce_pbr_to_viewer(u_cameraPos.xyz, v_worldpos));
 
     // --- F0: reflectance at normal incidence ---
     vec3 F0 = vec3_splat(0.04);
@@ -651,12 +610,18 @@ void main()
         vec3 lightDir = toLight / max(dist, 0.0001);
 
         // Distance attenuation with radius falloff
-        float attenuation = clamp(1.0 - (dist * dist) / (radius * radius), 0.0, 1.0);
-        attenuation *= attenuation;
+        float attenuation = jce_punctual_attenuation(dist * dist, radius * radius, u_lookRim.w);
 
         vec3 radiance = lightColor * intensity * attenuation;
         Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance;
     }
+
+    // --- Optional point light overflow ---
+#ifdef JCE_FIXED_POINT_OVERFLOW_ENABLED
+    if (u_areaParams.z > 0.0)
+        Lo = jce_accumulate_fixed_point_overflow(Lo, int(u_areaParams.z), v_worldpos,
+            N, V, F0, albedo, metallic, roughness, u_lookWrap.x, u_lookRim.w);
+#endif
 
     // --- Spot lights ---
     int numSpotLights = int(u_lightCounts.z);
@@ -677,15 +642,16 @@ void main()
         vec3 lightDir = toLight / max(dist, 0.0001);
 
         // Distance attenuation with radius falloff
-        float attenuation = clamp(1.0 - (dist * dist) / (radius * radius), 0.0, 1.0);
-        attenuation *= attenuation;
+        float attenuation = jce_punctual_attenuation(dist * dist, radius * radius, u_lookRim.w);
 
-        // Cone attenuation: smoothstep between outer and inner
+        // Cone attenuation uses the selected punctual profile.
         float theta = dot(lightDir, -spotDir);
         float epsilon = innerCos - outerCos;
         float cone = clamp((theta - outerCos) / max(epsilon, 0.0001), 0.0, 1.0);
 
-        vec3 radiance = lightColor * intensity * attenuation * cone;
+        if (attenuation == 0.0 || cone == 0.0) continue;
+
+        vec3 radiance = lightColor * intensity * attenuation * jce_punctual_spot_weight(cone, u_lookRim.w);
         Lo += cookTorranceBRDFWrap(N, V, lightDir, F0, albedo, metallic, roughness, u_lookWrap.x) * radiance;
     }
 

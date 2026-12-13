@@ -13,6 +13,7 @@
 #include <jce/resource/jce_asset_format.h>
 
 #include "os/core/jce_memory.h"
+#include "resource/jce_archive_reuse_internal.h"
 
 #include <string.h>
 
@@ -101,7 +102,9 @@ static const uint32_t k_class_tag[CLS_COUNT] = {
 /* Train + register a dictionary for `cls`, returning its writer dict_id,
  * or -1 if not applicable / too few samples / training failed. */
 static int train_class_dict(JceArchiveWriter *w, const JceCookInput *in,
-                            const ResClass *cls_of, size_t count, ResClass cls) {
+                            const ResClass *cls_of, size_t count, ResClass cls,
+                            const JceArchive *previous, bool *same_dict) {
+    *same_dict = jce_archive_matches_dictionary_internal(previous, k_class_tag[cls], NULL, 0);
     if (k_class_tag[cls] == 0) return -1;
 
     size_t n = 0, total = 0;
@@ -138,6 +141,9 @@ static int train_class_dict(JceArchiveWriter *w, const JceCookInput *in,
         dict_id = jce_archive_writer_add_dictionary(w, k_class_tag[cls],
                                                     dict_buf, dict_size);
 
+    if (dict_id >= 0)
+        *same_dict = jce_archive_matches_dictionary_internal(previous, k_class_tag[cls],
+                                                               dict_buf, dict_size);
     JCE_FREE(dict_buf);
     JCE_FREE((void *)samples);
     JCE_FREE(sizes);
@@ -152,6 +158,15 @@ bool jce_archive_cook(const JceCookInput *inputs, size_t count,
                       const JceCookConfig *cfg,
                       void **out_buf, size_t *out_size,
                       uint16_t *out_dict_count) {
+    return jce_archive_cook_reusing_internal(inputs, count, cfg, out_buf, out_size,
+                                             out_dict_count, NULL, NULL);
+}
+
+bool jce_archive_cook_reusing_internal(const JceCookInput *inputs, size_t count,
+                                       const JceCookConfig *cfg, void **out_buf,
+                                       size_t *out_size, uint16_t *out_dict_count,
+                                       const JceArchive *previous, size_t *reused) {
+    if (reused) *reused = 0;
     if (!inputs || !out_buf || !out_size) return false;
     if (out_dict_count) *out_dict_count = 0;
 
@@ -195,17 +210,27 @@ bool jce_archive_cook(const JceCookInput *inputs, size_t count,
     int class_dict[CLS_COUNT];
     for (int c = 0; c < CLS_COUNT; ++c) class_dict[c] = -1;
     uint16_t trained = 0;
-    if (use_dict && count > 0) {
-        class_dict[CLS_JSON]   = train_class_dict(w, inputs, cls_of, count, CLS_JSON);
-        class_dict[CLS_TEXT]   = train_class_dict(w, inputs, cls_of, count, CLS_TEXT);
-        class_dict[CLS_SHADER] = train_class_dict(w, inputs, cls_of, count, CLS_SHADER);
-        for (int c = 0; c < CLS_COUNT; ++c)
+    bool same_dict[CLS_COUNT];
+    for (int c = 0; c < CLS_COUNT; ++c) {
+        same_dict[c] = previous && !encrypt && (!k_class_tag[c] ||
+            jce_archive_matches_dictionary_internal(previous, k_class_tag[c], NULL, 0));
+        if (use_dict && count && k_class_tag[c]) {
+            class_dict[c] = train_class_dict(w, inputs, cls_of, count, (ResClass)c,
+                                             previous, &same_dict[c]);
             if (class_dict[c] >= 0) trained++;
+        }
     }
 
     bool ok = true;
     for (size_t i = 0; i < count && ok; ++i) {
         int dict_id = cls_of ? class_dict[cls_of[i]] : -1;
+        JceArchiveBlob blob;
+        if (!encrypt && same_dict[cls_of[i]] &&
+            jce_archive_matching_blob_internal(previous, &inputs[i], dict_id, &blob)) {
+            ok = jce_archive_writer_add_precompressed(w, inputs[i].vpath, &blob);
+            if (ok && reused) ++*reused;
+            continue;
+        }
         /* Encrypt EVERYTHING when requested (including manifests). Secure
          * archive v1 intentionally uses independent zstd compression because
          * its dictionary region has no encrypted representation. */

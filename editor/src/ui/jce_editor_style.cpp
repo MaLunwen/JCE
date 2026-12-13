@@ -457,11 +457,39 @@ static ImFont *load_stock_font(const JcePakArchive *pak, const char *path,
     return font;
 }
 
-/* Latched by jce_editor_style_ensure_locale_picker_glyphs(): lifts the
- * locale gates on the Korean + Cyrillic merge passes so the language
- * picker's native names ("한국어", "Русский", "Українська") render under
- * ANY locale.  Off by default — a session that never opens the language
- * settings keeps the memory-charter savings. */
+/* Font loading runs before the catalog resolver on a cold start. The
+ * saved tag may include a region, script or mixed-case BCP 47 spelling. */
+static bool locale_uses_font_language(const char *locale, const char *language)
+{
+    if (!locale || strcspn(locale, "-_") != 2) return false;
+    const char base[] = {locale[0], locale[1], '\0'};
+    return jce_strcasecmp(base, language) == 0;
+}
+
+/* Named ranges also serve older atlas backends. ImGui's dynamic backend
+ * resolves a missing codepoint from the first merged face that supplies it. */
+static void merge_editor_locale_fonts(const JcePakArchive *pak, float pixels,
+                                      const ImFontConfig *cfg, const char *locale,
+                                      bool language_picker)
+{
+    static const ImWchar european[] = {
+        0x0020, 0x024F, 0x0300, 0x052F, 0x1E00, 0x1FFF, 0x2000, 0x206F, 0,
+    };
+    static const ImWchar arabic[] = {
+        0x0600, 0x06FF, 0x0750, 0x077F, 0x08A0, 0x08FF,
+        0xFB50, 0xFDFF, 0xFE70, 0xFEFF, 0,
+    };
+    static const ImWchar thai[] = { 0x0E01, 0x0E5B, 0 };
+
+    load_stock_font(pak, "locale-fonts/NotoSans-Regular.ttf", pixels, cfg, european);
+    if (language_picker || locale_uses_font_language(locale, "ar"))
+        load_stock_font(pak, "locale-fonts/NotoSansArabic-Regular.ttf", pixels, cfg, arabic);
+    if (language_picker || locale_uses_font_language(locale, "th"))
+        load_stock_font(pak, "locale-fonts/NotoSansThai-Regular.ttf", pixels, cfg, thai);
+}
+
+/* Visiting the language picker enables every script used by native names.
+ * Keep the larger optional faces off the regular English startup path. */
 static bool s_ext_locale_glyphs = false;
 
 bool jce_editor_load_fonts(const JcePakArchive *pak, float size_pixels,
@@ -551,23 +579,8 @@ bool jce_editor_load_fonts(const JcePakArchive *pak, float size_pixels,
         0,
     };
 
-    /* Build the actual CJK glyph set lazily.
-       Previously we baked 0x4E00–0x9FFF (~20 000 CJK Unified Ideographs)
-       which dominated atlas-build time (~1.7 s @ 24 px). Now we scan
-       the i18n JSON files in the PAK and add only the codepoints that
-       actually appear in editor strings. This keeps the atlas tiny
-       while guaranteeing every translatable string renders correctly
-       (no missing glyphs like 轴 or 管). A small built-in fallback set
-       ("ChineseSimplifiedCommon") is also merged so user-typed scene
-       names / asset names with common Chinese characters still render
-       even if the string isn't in the i18n table. */
-    /* Bake only the ACTIVE locale's heavy glyph blocks (the small icon ranges
-       below are always added).  Baking the full Korean (~11k) + Chinese-common
-       (~1.5k) blocks unconditionally cost ~8-12MB of atlas on the 512MB
-       baseline even for an English session — standard practice is to load the
-       glyph set for the language actually in use.  This re-runs on locale
-       change (the function is called again from Project Settings → Save), so
-       switching to zh/ko/ja rebuilds the atlas with that language's glyphs. */
+    /* Older atlas backends bake named ranges eagerly. Limit the large
+       optional blocks to the active locale until the language picker opens. */
     const char *active_loc = jce_editor_i18n_locale_code(jce_editor_i18n_get_locale());
     /* Startup ordering: fonts build BEFORE jce_editor_i18n_init
      * (jce_editor.cpp — load_fonts at init, i18n right after), so at boot the
@@ -583,19 +596,12 @@ bool jce_editor_load_fonts(const JcePakArchive *pak, float size_pixels,
         if (jce_editor_config_load(&s_boot_cfg) && s_boot_cfg.language[0])
             active_loc = s_boot_cfg.language;
     }
-    const bool loc_is_ko = (active_loc && strcmp(active_loc, "ko") == 0)
+    const bool loc_is_ko = locale_uses_font_language(active_loc, "ko")
                         || s_ext_locale_glyphs;
 
     ImFontGlyphRangesBuilder cjk_builder;
-    /* Chinese-common stays unconditional (covers user-typed Han in scene/asset
-       names), and the i18n scan below adds every codepoint the UI actually uses
-       — including each language's native name in the picker — so no language
-       renders as '?'. */
+    /* Keep everyday CJK for user-entered scene and asset names. */
     cjk_builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-    /* The full Korean block (~11k Hangul) is the single biggest font cost and
-       is only needed when the UI itself is Korean — gate it on the active
-       locale.  Korean text still renders in other locales via the scan (which
-       adds the exact Hangul used, e.g. the 한국어 picker label from ko.json). */
     if (loc_is_ko)
         cjk_builder.AddRanges(io.Fonts->GetGlyphRangesKorean());
     cjk_builder.AddRanges(cjk_extra_ranges);
@@ -735,8 +741,9 @@ bool jce_editor_load_fonts(const JcePakArchive *pak, float size_pixels,
        system sans on macOS; fontconfig :lang=ru on Linux). The merged CJK
        font frequently carries Cyrillic too, but make it explicit rather
        than rely on whichever CJK fallback won above. */
-    const bool loc_is_cyrillic = (active_loc &&
-        (strcmp(active_loc, "ru") == 0 || strcmp(active_loc, "uk") == 0))
+    const bool loc_is_cyrillic = locale_uses_font_language(active_loc, "ru")
+        || locale_uses_font_language(active_loc, "uk")
+        || locale_uses_font_language(active_loc, "bg")
         || s_ext_locale_glyphs;
     if (loc_is_cyrillic) {
         static const ImWchar cyrillic_ranges[] = {
@@ -806,6 +813,7 @@ bool jce_editor_load_fonts(const JcePakArchive *pak, float size_pixels,
         if (!cjk) cjk = stock;
     }
 
+    merge_editor_locale_fonts(use_pak, size_pixels, &merge_cfg, active_loc, s_ext_locale_glyphs);
     io.FontDefault = font;
 
     /* ImGui 1.92 introduced dynamic font sizing: text is rendered at

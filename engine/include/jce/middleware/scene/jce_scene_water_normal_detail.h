@@ -7,8 +7,12 @@ JCE_EXTERN_C_BEGIN
 /** Current WaterNormalDetail authoring schema. */
 #define JCE_WATER_NORMAL_DETAIL_COMPONENT_VERSION 1u
 
-/** Optional FFT-water micro-normal authoring. Absence or component disable keeps
- * the legacy static detail. This does not change the Water ABI or simulation.
+/** Optional fragment micro-normal authoring for modern Gerstner/FFT water.
+ * Absence or component disable keeps each mode's legacy shading; strength zero
+ * adds no micro slope. Stylized water and compatibility GL2.1 remain unchanged.
+ * Gerstner uses the waves' scene time; FFT retains its evaluated field phase.
+ * An unavailable FFT field's analytic fallback does not opt into Gerstner detail.
+ * This does not change the Water ABI, geometry, footprint or simulation.
  * Frequencies are independent noise-coordinate scales in inverse metres; their
  * order is preserved. Strength zero disables this component's micro-normal.
  * Set/get/remove follow the scene's main-thread mutation contract. */

@@ -146,6 +146,12 @@ class DeclaredBundleAdmission(unittest.TestCase):
             metadata={'contract':{'name':'jce.bundle','major':1,'minor':1},'id':'admission',
                       'scene_path':scene,'archive_size':len(blob),'content_hash':'0000000000000099',
                       'assets':assets}
+            project_path = (Path(command[command.index('--project') + 1]) / 'jce_project.json'
+                            if '--project' in command else None)
+            if project_path is not None and project_path.is_file():
+                source = self.json.loads(project_path.read_text())
+                if 'project_id' in source:
+                    metadata['project_id'] = source['project_id']
             (output/'admission.jbundle.json').write_text(self.json.dumps(metadata))
             (output/'bundle_graph.json').write_text(self.json.dumps({'contract':{'name':'jce.bundle.graph','major':1},
                 'assets':[dict(asset,address=asset['path']) for asset in assets]}))
@@ -195,15 +201,15 @@ class DeclaredBundleAdmission(unittest.TestCase):
         driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
         return driver
 
-    def pack(self, manifest, *, run_port=None):
+    def pack(self, manifest, *, run_port=None, driver=None):
         from unittest.mock import patch
-        driver=self.build_driver()
+        driver=driver or self.build_driver()
         with patch.object(driver,'run',side_effect=run_port or self.run_port), \
              patch.object(driver,'sdk_shipped_script_backends',return_value=[]), \
              patch.object(driver,'_project_pak_key',return_value=bytes(32)), \
              patch.object(driver,'_write_pak_key_shares_c') as shares:
             flags=driver._dist_prebuilt_assets(self.project,self.target,self.project/'build/dist',
-                manifest,{},self.sdk,self.tools,bundle_admission=self.args._bundle_admission)
+                manifest,{},self.sdk,self.tools,bundle_admission=getattr(self.args,'_bundle_admission',None))
         return flags,shares
 
     def test_bundle_only_uses_internal_scene_with_optional_absent_sidecar(self):
@@ -456,6 +462,210 @@ class DeclaredBundleAdmission(unittest.TestCase):
             with self.subTest(control=control),self.assertRaises(SystemExit):self.pack(manifest,run_port=bad)
             self.assertFalse((self.project/'build/dist/jce_generated/project_assets.receipt.json').exists())
             if control=='changed':break
+
+
+    def identify(self, bundle, identity):
+        report = self.reports[str(bundle)]['bundle']
+        if identity is not None:
+            report['manifest']['project_id'] = identity
+        report['project_identity'] = {'status': 'valid' if identity else 'absent', 'id': identity}
+
+    def authored_identity(self, manifest, identity):
+        manifest = dict(manifest)
+        manifest['project_id'] = identity
+        (self.project/'jce_project.json').write_text(self.json.dumps(manifest))
+        return manifest
+
+    def assert_boot_identity(self, identity):
+        gen = self.project/'build/dist/jce_generated'
+        boot = self.json.loads((gen/'runtime_boot/jce/runtime_boot.json').read_text())
+        self.assertEqual(boot.get('project_id'), identity)
+        receipt = self.json.loads((gen/'project_assets.receipt.json').read_text())
+        self.assertEqual(receipt['project_identity'],
+                         {'status':'valid' if identity else 'absent','id':identity})
+
+    def test_project_identity_actual_inspection_plan_and_boot_keep_selected_package(self):
+        one = self.bundle('one'); identity = '1234567890abcdef' * 2
+        self.identify(one, identity)
+        manifest, _ = self.admit([one])
+        plan = self.args._bundle_admission
+        expected = {'status':'valid','id':identity}
+        self.assertEqual(plan['project_identity'], expected)
+        self.assertEqual(plan['bundles'][0]['project_identity'], expected)
+        self.pack(manifest)
+        self.assert_boot_identity(identity)
+
+    def test_explicit_source_identity_may_own_legacy_package_without_claimed_agreement(self):
+        one = self.bundle('legacy'); identity = '1'*32
+        manifest = self.authored_identity({'bundles':[one.name]}, identity)
+        policy.admit_project(self.driver,self.args,self.project,manifest,self.sdk,
+                             target=self.target,sdk_tools=self.tools)
+        self.assertEqual(self.args._bundle_admission['bundles'][0]['project_identity']['status'],'absent')
+        self.pack(manifest)
+        self.assert_boot_identity(identity)
+
+    def test_dependency_package_does_not_select_namespace(self):
+        dependency = self.bundle('dependency',scene=None,assets=[self.asset('shared.bin',9,'binary','binary.raw')])
+        one = self.bundle('one')
+        self.identify(dependency,'a'*32);self.identify(one,'b'*32)
+        manifest, _ = self.admit([dependency,one])
+        self.assertEqual(self.args._bundle_admission['project_identity']['id'],'b'*32)
+        self.pack(manifest)
+        self.assert_boot_identity('b'*32)
+
+    def test_duplicate_scene_asset_dependency_does_not_own_declared_startup(self):
+        dependency=self.bundle('dependency',scene=None,assets=[self.asset('scenes/main.scene.json')])
+        one=self.bundle('one')
+        self.identify(dependency,'a'*32);self.identify(one,'b'*32)
+        manifest,_=self.admit([dependency,one])
+        plan=self.args._bundle_admission
+        self.assertEqual(plan['provenance']['scenes/main.scene.json'],[str(dependency),str(one)])
+        self.assertEqual(plan['project_identity']['id'],'b'*32)
+        self.pack(manifest);self.assert_boot_identity('b'*32)
+
+    def test_ambiguous_declared_scene_owners_refuse_different_identity_tuples(self):
+        one=self.bundle('one');two=self.bundle('two')
+        self.identify(one,'a'*32);self.identify(two,'b'*32)
+        with self.assertRaisesRegex(ValueError,'ambiguous selected scene'):
+            self.admit([one,two])
+        self.identify(two,'a'*32)
+        manifest,_=self.admit([one,two]);self.pack(manifest);self.assert_boot_identity('a'*32)
+
+    def test_explicit_startup_without_declared_owner_refuses_ambiguous_providers(self):
+        one=self.bundle('one',scene=None,assets=[self.asset('scenes/main.scene.json')])
+        two=self.bundle('two',scene=None,assets=[self.asset('scenes/main.scene.json')])
+        self.identify(one,'a'*32);self.identify(two,'b'*32)
+        with self.assertRaisesRegex(ValueError,'ambiguous selected scene'):
+            self.admit([one,two],'scenes/main.scene.json')
+
+    def test_present_null_inspector_identity_is_not_legacy_missing_field(self):
+        one=self.bundle('legacy')
+        self.admit([one])
+        self.reports[str(one)]['bundle']['project_identity']=None
+        with self.assertRaisesRegex(ValueError,'invalid public project identity'):
+            self.admit([one])
+
+    def test_old_first_provenance_selector_fails_same_ordinary_namespace_assertion(self):
+        import types
+        dependency=self.bundle('dependency',scene=None,assets=[self.asset('scenes/main.scene.json')])
+        one=self.bundle('one');self.identify(dependency,'a'*32);self.identify(one,'b'*32)
+        source=(ROOT/'tools/build/delivery.py').read_text()
+        start=source.index('        # A duplicate asset in a dependency')
+        end=source.index("    plan = {'bundles': sources",start)
+        old="""        owners = provenance[startup]
+        selected = next(source for source in sources if source['path'] in owners)
+        selected_identity = select_project_identity(source_identity, selected['project_identity'])
+"""
+        mutant=types.ModuleType('jce_first_provenance_identity_omission')
+        mutant.__file__=str(ROOT/'tools/build/delivery.py')
+        exec(compile(source[:start]+old+source[end:],mutant.__file__,'exec'),mutant.__dict__)
+        self.admit([dependency,one],module=mutant)
+        with self.assertRaises(AssertionError):
+            self.assertEqual(self.args._bundle_admission['project_identity']['id'],'b'*32)
+        self.admit([dependency,one])
+        self.assertEqual(self.args._bundle_admission['project_identity']['id'],'b'*32)
+
+    def test_loose_scene_keeps_source_identity_over_dependency_and_missing_stays_absent(self):
+        one = self.bundle('dependency');self.identify(one,'b'*32)
+        source = self.project/'resources/scenes/loose.scene.json'
+        source.parent.mkdir(parents=True);source.write_text('{}')
+        manifest = self.authored_identity({'bundles':[one.name],'startup_scene':'scenes/loose.scene.json'},'a'*32)
+        policy.admit_project(self.driver,self.args,self.project,manifest,self.sdk,
+                             target=self.target,sdk_tools=self.tools)
+        self.pack(manifest);self.assert_boot_identity('a'*32)
+        manifest.pop('project_id');(self.project/'jce_project.json').write_text(self.json.dumps(manifest))
+        policy.admit_project(self.driver,self.args,self.project,manifest,self.sdk,
+                             target=self.target,sdk_tools=self.tools)
+        self.pack(manifest);self.assert_boot_identity(None)
+
+    def test_conflicting_source_and_selected_package_refuse_before_pack(self):
+        one=self.bundle('one');self.identify(one,'b'*32)
+        manifest=self.authored_identity({'bundles':[one.name]},'a'*32)
+        with self.assertRaisesRegex(ValueError,'conflict'):
+            policy.admit_project(self.driver,self.args,self.project,manifest,self.sdk,
+                                 target=self.target,sdk_tools=self.tools)
+        self.assertFalse(any('--pak-file' in command for command in self.commands))
+
+    def test_declared_id_requires_matching_reader_evidence_not_just_metadata(self):
+        one=self.bundle('one');self.identify(one,'a'*32)
+        record=self.reports[str(one)]['bundle'];good=dict(record['project_identity'])
+        for bad in (None, {'status':'valid','id':'b'*32}, {'status':'invalid','id':None},
+                    {'status':'absent','id':None}, {'status':'conflict','id':None}):
+            if bad is None:record.pop('project_identity',None)
+            else:record['project_identity']=bad
+            with self.subTest(bad=bad),self.assertRaises(ValueError):self.admit([one])
+        record['project_identity']=good
+        self.admit([one])
+
+    def test_invalid_authored_ids_and_missing_original_are_not_replaced(self):
+        for bad in ('0'*32,'A'*32,'a'*31,'a'*33,None,True,'a'*31+'\x00'):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                policy.authored_project_identity(self.project,{'project_id':bad})
+        with self.assertRaisesRegex(ValueError,'explicit source manifest'):
+            policy.authored_project_identity(self.project,{'project_id':'a'*32})
+
+    def test_explicit_source_identity_strict_json_boundaries_and_unknown_extension_preservation(self):
+        path=self.project/'jce_project.json'
+        good='{"project_id":"'+'a'*32+'","unknown":{"kept":"extension"}}'
+        path.write_text(good)
+        result=policy.authored_project_identity(self.project,{'project_id':'a'*32})
+        self.assertEqual(result,{'status':'valid','id':'a'*32});self.assertEqual(path.read_text(),good)
+        for raw in ('{"project_id":"'+'a'*32+'","project_\\u0069d":"'+'a'*32+'"}',
+                    '{"project_id":"'+'a'*32+'","x":"\\u0000"}',good+'true','[]',
+                    '{"project_id":"'+'a'*32+'","x":NaN}',good+' '*(1024*1024)):
+            path.write_text(raw)
+            with self.subTest(size=len(raw)),self.assertRaises(ValueError):
+                policy.authored_project_identity(self.project,{'project_id':'a'*32})
+        path.write_text(good)
+        with self.assertRaisesRegex(ValueError,'changed or was lost'):
+            policy.authored_project_identity(self.project,{})
+
+    def test_changed_authored_identity_after_admission_or_during_pack_refuses_receipt(self):
+        one=self.bundle('one')
+        manifest=self.authored_identity({'bundles':[one.name]},'a'*32)
+        policy.admit_project(self.driver,self.args,self.project,manifest,self.sdk,
+                             target=self.target,sdk_tools=self.tools)
+        (self.project/'jce_project.json').write_text(self.json.dumps(dict(manifest,project_id='b'*32)))
+        with self.assertRaises(SystemExit):self.pack(manifest)
+        (self.project/'jce_project.json').write_text(self.json.dumps(manifest))
+        def changed(command,**kwargs):
+            self.run_port(command,**kwargs)
+            if '--pak-file' in command:
+                (self.project/'jce_project.json').write_text(self.json.dumps(dict(manifest,project_id='b'*32)))
+        with self.assertRaises(SystemExit):self.pack(manifest,run_port=changed)
+        self.assertFalse((self.project/'build/dist/jce_generated/project_assets.receipt.json').exists())
+
+    def test_loose_graph_old_tool_dropping_identity_refuses_before_final_pack(self):
+        source=self.project/'resources/scenes/loose.scene.json'
+        source.parent.mkdir(parents=True);source.write_text('{}')
+        manifest=self.authored_identity({'startup_scene':'scenes/loose.scene.json'},'a'*32)
+        def dropped(command,**kwargs):
+            self.run_port(command,**kwargs)
+            if '--scene' in command:
+                path=Path(command[command.index('--out')+1])/'admission.jbundle.json'
+                metadata=self.json.loads(path.read_text());metadata.pop('project_id');path.write_text(self.json.dumps(metadata))
+        with self.assertRaises(SystemExit):self.pack(manifest,run_port=dropped)
+        self.assertFalse(any('--pak-file' in command for command in self.commands))
+
+    def test_selector_rejects_malformed_admitted_tuples(self):
+        absent={'status':'absent','id':None}
+        for bad in (None, [], True, {}, {'status':'invalid','id':None},
+                    {'status':'absent','id':'a'*32}, {'status':'valid','id':'0'*32}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                policy.select_project_identity(absent,bad)
+
+    def test_omitted_boot_wire_fails_same_ordinary_boot_assertion(self):
+        import types
+        one=self.bundle('one');self.identify(one,'a'*32)
+        manifest,_=self.admit([one])
+        path=ROOT/'tools/build/jce.py';source=path.read_text()
+        wire="                boot_metadata['project_id'] = identity['id']"
+        self.assertEqual(source.count(wire),1)
+        mutant=types.ModuleType('jce_boot_identity_omission');mutant.__file__=str(path)
+        exec(compile(source.replace(wire,'                pass  # omitted identity wire',1),str(path),'exec'),mutant.__dict__)
+        self.pack(manifest,driver=mutant)
+        with self.assertRaises(AssertionError):self.assert_boot_identity('a'*32)
+        self.pack(manifest);self.assert_boot_identity('a'*32)
 
 
 if __name__ == '__main__':

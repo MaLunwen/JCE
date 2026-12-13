@@ -137,10 +137,16 @@ void jce_audio_destroy(JceAudio *) { PROBE_REQUIRE(false && "fixture owns no aud
 void jce_editor_game_render_resolve_extent(uint32_t w, uint32_t h, uint32_t *out_w, uint32_t *out_h) {
     PROBE_REQUIRE(out_w && out_h); *out_w = w; *out_h = h;
 }
-JceRuntime *JCE_CALL jce_runtime_create_with_options(
+static JceProjectIdentityStatus play_read_identity(char *out, size_t capacity) {
+    PROBE_REQUIRE(out && capacity >= JCE_PROJECT_IDENTITY_CAPACITY);
+    out[0] = '\0'; return JCE_PROJECT_IDENTITY_ABSENT;
+}
+JceRuntime *JCE_CALL jce_runtime_create_with_identity(
     const JceRuntimeDesc *, JcePlatformServices *, const JceRuntimeCreateOptions *options,
-    size_t options_size) {
+    size_t options_size, JceProjectIdentityStatus status, const char *identity,
+    size_t identity_size) {
     PROBE_REQUIRE(options && options_size == sizeof *options);
+    PROBE_REQUIRE(status == JCE_PROJECT_IDENTITY_ABSENT && identity && !identity[0] && identity_size == 0u);
     ++creates;
     PROBE_REQUIRE(camera_live);
     PROBE_REQUIRE(renderer.vsync == expected_vsync && target_fps == expected_fps);

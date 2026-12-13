@@ -22,12 +22,19 @@
 #include "quickjs.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* ── The handle ──────────────────────────────────────────────────────────
  *
  * JceScriptVMHeader FIRST.  jce_script_vm_create() refuses a handle whose
  * first word is not the table it dispatched through, because every forwarder
  * reads the vtable from offset 0. */
+typedef enum JceJsHandler {
+    JS_HANDLER_START, JS_HANDLER_UPDATE, JS_HANDLER_FIXED_UPDATE,
+    JS_HANDLER_COLLISION, JS_HANDLER_MESSAGE, JS_HANDLER_ANIM_EVENT,
+    JS_HANDLER_COUNT
+} JceJsHandler;
+
 typedef struct JceJsScript {
     JceScriptVMHeader hdr;
     JceScriptHost     host;
@@ -42,6 +49,15 @@ typedef struct JceJsScript {
     JSValue          *inst;
     int               inst_cap;
     int               inst_live;
+    int               inst_next;  /* all lower slots are occupied */
+    JSAtom            handlers[JS_HANDLER_COUNT];
 } JceJsScript;
+
+bool jce_script_js_has_project_frame_sink(void);
+bool jce_script_js_install_math(JSContext *ctx, JSValue jce);
+bool jce_script_js_submit_project_frame(uint32_t channel, double time_seconds,
+                                        const uint8_t *a, uint32_t a_size,
+                                        const uint8_t *b, uint32_t b_size,
+                                        const uint8_t *c, uint32_t c_size);
 
 #endif /* JCE_SCRIPT_JS_INTERNAL_H */

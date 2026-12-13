@@ -190,6 +190,7 @@ class JCEConan(ConanFile):
         self.requires("freetype/2.14.3", force=True)
 
         self.requires("miniaudio/0.11.25")
+        self.requires("choc/cci.20230918")
         self.requires("opus/1.5.2")
         self.requires("ogg/1.3.5")
         self.requires("dav1d/1.5.3")

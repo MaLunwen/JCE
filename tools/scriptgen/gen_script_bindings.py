@@ -47,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scriptgen_core as core                              # noqa: E402
+import gen_script_c_abi as c_abi                            # noqa: E402
 
 
 def all_artefacts(members, man) -> list[core.Artefact]:
@@ -61,17 +62,34 @@ def all_artefacts(members, man) -> list[core.Artefact]:
     return out + core.core_artefacts(members, man)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--update", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     members = core.parse_host_members(core.HEADER.read_text(encoding="utf-8"))
     man = core.load_manifest()
     c_text = core.SCRIPT_C.read_text(encoding="utf-8")
 
-    problems = core.validate(members, man, c_text)
+    writing = args.write or args.update
+    # Validate authored structure before rendering: unknown members/modifiers
+    # must be named failures, never ignored by an emitter or partly published.
+    problems = core.validate(members, man, c_text, backends=[] if writing else None)
+    want: list[tuple[Path, str]] = []
+    if not problems and writing:
+        try:
+            want = [(a.path, a.render(members, man)) for a in all_artefacts(members, man)]
+            api = json.loads(dict(want)[core.API_JSON])
+            problems += c_abi.validate(api)
+            if not problems:
+                want += list(c_abi.all_artefacts(api).items())
+                problems += core.validate(members, man, c_text, prospective=dict(want))
+            if core.API_JSON.is_file():
+                problems += core.check_append_only(
+                    json.loads(core.API_JSON.read_text(encoding="utf-8")), api)
+        except (KeyError, ValueError) as exc:
+            problems.append(f"cannot render prospective artifacts: {exc}")
     if problems:
         print("script-bindings: FAILED")
         for p in problems:
@@ -82,20 +100,26 @@ def main() -> int:
     print(f"script-bindings: OK - {t['host_members']} host members, "
           f"{t['expose']} generatable + {t['hand_written']} hand-written = "
           f"{t['expose'] + t['hand_written']} registered, "
-          f"{t['constants']} constant, {t['table_keys']} table keys; "
+          f"{t['constants']} constant, {t['table_keys']} Lua table keys; "
+          f"{t.get('js_expose', 0)} JS-only functions; "
           f"{t['members_reached_by_generated']} members reached by generated "
           f"bindings, {t['members_reached_only_by_hand_written']} only by "
           f"hand-written, 0 unclaimed")
 
+    if writing:
+        try:
+            changed = core.publish_artefacts(want)
+        except (OSError, ValueError) as exc:
+            print(f"script-bindings: publication FAILED: {exc}")
+            for note in getattr(exc, "__notes__", ()):
+                print(f"    {note}")
+            return 1
+        print(f"wrote {len(changed)} changed artifacts; " + ", ".join(
+            path.relative_to(core.REPO_ROOT).as_posix() for path in changed))
+        return 0
+
     artefacts = all_artefacts(members, man)
     want = [(a.path, a.render(members, man)) for a in artefacts]
-
-    if args.write or args.update:
-        for path, text in want:
-            core.write_lf(path, text)
-        print("wrote " + ", ".join(
-            path.relative_to(core.REPO_ROOT).as_posix() for path, _ in want))
-        return 0
 
     # An artefact whose whole tree is absent is UNANSWERABLE, not passing.  It
     # is separated from the failures so it can be printed rather than dropped:

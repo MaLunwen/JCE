@@ -51,3 +51,12 @@ normal and explicitly muted QA content as separate acceptance inputs, and use
 the public packer BOM to prove the selected script sidecars and assets survived
 staging. Keep optional font bytes and pinned matching license records without
 forcing that font into common defaults or the default dependency closure.
+
+Native Rml documents must author scroll-control geometry as well as text. Rml
+has no browser scrollbar skin defaults: an overflow container needs an explicit
+`scrollbarvertical` width and corresponding track/thumb styling. Reuse the
+mechanism in `engine/ui/engine_settings.rml`; keep the application's visual
+palette in its own stylesheet. Exercise both short and overflowing multilingual
+pages at small and large viewport sizes. Labels rendering correctly does not
+certify the scrollable body. Inspect actual bounds and native captures before
+changing text, font fallback or the generic binding owner.

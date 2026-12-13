@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "jce_render_pipeline_internal.h"
 #include "os/core/jce_memory.h"
 #include "os/core/jce_trace_scope_internal.h"
 
@@ -603,6 +604,12 @@ void JCE_CALL jce_render_pipeline_get_requested(JceRenderPipelineDesc *out)
 static int   s_force_n = -1;
 static char  s_force_name[RP_FORCE_MAX][32];
 static float s_force_val[RP_FORCE_MAX];
+static uint8_t s_forced_shadow_knobs;
+
+uint8_t jce_render_pipeline_forced_shadow_knobs(void)
+{
+    return s_forced_shadow_knobs;
+}
 
 /* NUMERIC knobs are forced through the SAME table as the boolean features.
  *
@@ -688,15 +695,23 @@ static void rp_force_parse(void)
 static void rp_force_apply_numeric(JceRenderPipelineDesc *d)
 {
     if (s_force_n < 0) rp_force_parse();
+    s_forced_shadow_knobs = 0;
     for (int i = 0; i < s_force_n; i++) {
         const char *n = s_force_name[i];
         const float v = s_force_val[i];
         if      (strcmp(n, "sun_soft_size")         == 0) d->sun_soft_size = v;
         else if (strcmp(n, "motion_blur_intensity") == 0) d->motion_blur_intensity = v;
         else if (strcmp(n, "render_scale")          == 0) d->render_scale = v;
-        else if (strcmp(n, "shadow_resolution")     == 0) d->shadow_resolution = (uint16_t)v;
-        else if (strcmp(n, "csm_cascade_count")     == 0) d->csm_cascade_count = (uint8_t)v;
-        else if (strcmp(n, "shadow_filter_quality") == 0) d->shadow_filter_quality = (uint8_t)v;
+        else if (strcmp(n, "shadow_resolution") == 0 && v >= 256.0f && v <= 8192.0f) {
+            d->shadow_resolution = (uint16_t)v;
+            s_forced_shadow_knobs |= JCE_RP_FORCED_SHADOW_RESOLUTION;
+        } else if (strcmp(n, "csm_cascade_count") == 0 && v >= 1.0f && v <= 4.0f) {
+            d->csm_cascade_count = (uint8_t)v;
+            s_forced_shadow_knobs |= JCE_RP_FORCED_SHADOW_CASCADES;
+        } else if (strcmp(n, "shadow_filter_quality") == 0 && v >= 0.0f && v <= 2.0f) {
+            d->shadow_filter_quality = (uint8_t)v;
+            s_forced_shadow_knobs |= JCE_RP_FORCED_SHADOW_FILTER;
+        }
         else if (strcmp(n, "msaa_samples")          == 0) d->msaa_samples = (uint8_t)v;
         /* No `else` warning: every name in this table is ALSO offered to
          * the boolean feature queries, and a name meant for those is not a

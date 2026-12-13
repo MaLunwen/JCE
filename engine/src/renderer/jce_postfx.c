@@ -116,6 +116,7 @@ struct JcePostFXPipeline {
     bgfx_program_handle_t prog_custom;        /* lazily (re)loaded when custom_name changes */
     char  custom_name[64];                    /* requested custom fs base name ("" = none) */
     char  custom_loaded[64];                  /* name currently compiled into prog_custom */
+    char  custom_asset_root[1024];             /* editor/project authored shader overlay */
     bool  custom_needs_depth;
     int   custom_param_count;
     float custom_params[JCE_POSTFX_CUSTOM_PARAMS * 4];
@@ -909,6 +910,7 @@ JcePostFXPipeline *jce_postfx_create(jce_allocator_t alloc,
     p->taa_params[3] = 0.0f;
     p->custom_name[0]         = '\0';
     p->custom_loaded[0]       = '\0';
+    p->custom_asset_root[0]   = '\0';
     p->custom_needs_depth     = false;
     p->custom_param_count     = 0;
     reset_output_state(p);
@@ -1339,6 +1341,22 @@ void jce_postfx_set_taa_motion_tex(JcePostFXPipeline *pipeline,
 }
 
 /* ── Custom (client) pass ──────────────────────────────────────────── */
+
+void jce_postfx_set_custom_asset_root(JcePostFXPipeline *pipeline, const char *root)
+{
+    if (!pipeline) return;
+    const char *next = root ? root : "";
+    const size_t bytes = strlen(next);
+    if (bytes >= sizeof(pipeline->custom_asset_root)) {
+        LOG_WARN(LOG_TAG, "custom shader asset root too long; preserving current root");
+        return;
+    }
+    if (strcmp(pipeline->custom_asset_root, next) == 0) return;
+    memcpy(pipeline->custom_asset_root, next, bytes + 1);
+    /* Project changes must not keep the previous project's GPU program. */
+    release_postfx_program(&pipeline->prog_custom);
+    pipeline->custom_loaded[0] = '\0';
+}
 
 void jce_postfx_set_custom_shader(JcePostFXPipeline *pipeline,
                                   const char *fs_name, bool needs_depth)
@@ -2137,9 +2155,19 @@ void jce_postfx_apply(JcePostFXPipeline *pipeline,
             if (pipeline->prog_custom.idx != UINT16_MAX) {
                 release_postfx_program(&pipeline->prog_custom);
             }
-            if (pipeline->shader_pak)
-                pipeline->prog_custom =
-                    load_postfx_prog(pipeline->shader_pak, pipeline->custom_name);
+            if (pipeline->shader_pak) {
+                if (pipeline->custom_asset_root[0]) {
+                    /* Editor source assets first, engine PAK as VS/fallback.
+                     * No host fallback in isolated Bundle Preview mode. */
+                    JceShaderHandle program = shader_load_program_overlay_named(
+                        pipeline->custom_asset_root, pipeline->shader_pak,
+                        "postfx", pipeline->custom_name);
+                    pipeline->prog_custom.idx = program.idx;
+                } else {
+                    pipeline->prog_custom =
+                        load_postfx_prog(pipeline->shader_pak, pipeline->custom_name);
+                }
+            }
             /* Remember the attempt (even on failure) so we don't retry every frame. */
             size_t ci = 0;
             for (; pipeline->custom_name[ci] &&
@@ -2235,10 +2263,32 @@ bool jce_postfx_get_output_target(const JcePostFXPipeline *pipeline,
     return true;
 }
 
+static void postfx_bind_present(JcePostFXPipeline *pipeline, uint16_t view_id,
+    bgfx_texture_handle_t color, uint32_t width, uint32_t height)
+{
+    bgfx_frame_buffer_handle_t backbuffer = { UINT16_MAX };
+    bgfx_set_view_rect(view_id, 0, 0, (uint16_t)width, (uint16_t)height);
+    bgfx_set_view_frame_buffer(view_id, backbuffer);
+    bgfx_set_view_clear(view_id, BGFX_CLEAR_NONE, 0, 1.0f, 0);
+    bgfx_set_view_name(view_id, "PostFX/Present", INT32_MAX);
+    bgfx_set_texture(0, pipeline->u_texColor, color, UINT32_MAX);
+}
+
+bool jce_postfx_present_texture(JcePostFXPipeline *pipeline, uint16_t view_id,
+    JceTextureHandle color, uint32_t width, uint32_t height)
+{
+    if (!pipeline || !postfx_program_ready(pipeline->prog_present) ||
+        !jce_gfx_texture_valid(color) || width == 0 || height == 0 ||
+        width > UINT16_MAX || height > UINT16_MAX)
+        return false;
+    postfx_bind_present(pipeline, view_id, (bgfx_texture_handle_t){color.idx},
+                        width, height);
+    return draw_fullscreen(pipeline, view_id, pipeline->prog_present);
+}
+
 void jce_postfx_present(JcePostFXPipeline *pipeline,
                         uint32_t width, uint32_t height)
 {
-    bgfx_frame_buffer_handle_t backbuffer = { UINT16_MAX };
     uint16_t view_id;
     if (!pipeline || !postfx_program_ready(pipeline->prog_present))
         return;
@@ -2251,12 +2301,7 @@ void jce_postfx_present(JcePostFXPipeline *pipeline,
      * so +20 stays clear and below JCE_VIEW_EDITOR_OVERLAY (= 50 for scene base 3).
      * LOW/MID (bloom_quality=0): ends at view_base+8, still safely below +20. */
     view_id = (uint16_t)(pipeline->view_base + 20);
-    bgfx_set_view_rect(view_id, 0, 0, (uint16_t)width, (uint16_t)height);
-    bgfx_set_view_frame_buffer(view_id, backbuffer);
-    bgfx_set_view_clear(view_id, BGFX_CLEAR_NONE, 0, 1.0f, 0);
-    bgfx_set_view_name(view_id, "PostFX/Present", INT32_MAX);
-    bgfx_set_texture(0, pipeline->u_texColor, pipeline->output_tex,
-                     UINT32_MAX);
+    postfx_bind_present(pipeline, view_id, pipeline->output_tex, width, height);
 
     /* When the chain rendered below the present target (dynamic resolution),
      * the plain present would bilinear-stretch and soften edges.  Resolve with

@@ -162,7 +162,7 @@ composition and both restore paths; device frame pacing requires a current
 artifact and independent runtime evidence.
 
 ```bash
-python scripts/jce.py test --suite editor --filter "^test_jce_editor_(play_presentation|cadence(_old_apply|_old_shared_background|_missing_preview_cap)?)$"
+python scripts/jce.py test --suite editor --filter "^test_jce_editor_(play_presentation|cadence(_old_apply|_wrong_background|_missing_preview_cap|_old_temporary_caps|_old_initial_caps|_old_pause_caps|_old_limits)?)$"
 python -B -m unittest tools.tests.test_editor_play_presentation -v
 ```
 
@@ -190,13 +190,17 @@ Paused host polls reuse the existing Engine elapsed-limit owner after input/yiel
 
 Isolated RenderSettings must validate the actual active ISOLATED VFS and consume its public file bytes through the existing JSON-memory parser. Refused admission must not retry a host CWD file; a valid VFS needs no legacy convenience-reader callback. Keep HOST source/cooked fallback and quality overrides. Distinguish file, quality-only and defaults once per context in DIST diagnostics. The one MiB caller-copy limit does not bound eager PAK decompression during open. Test real PAK content, conflicting CWDs, actual active-FS replacement, missing/bad content and the ordinary old-host dispatch mutation; these are CPU content evidence, not GUI/pixel proof.
 
-Immediately before NewFrame, the existing Editor update synchronizes public window flags through the stateless viewport-work helper into ImGui AddFocusEvent. Pinned AppFocusLost is cleared by EndFrame, so it cannot cache persistent native focus; continuous background frames must reobserve it. A failed window query does not invent focus, and explicit positive-layout captures retain their gate. Test the exact production preframe wire with real ImGui queues plus ordinary missing-sync and old-visibility mutations. Actual OS interaction and measured GPU/presentation remain separate.
+Immediately before NewFrame, synchronize native input focus to ImGui with the
+existing viewport helper. AppFocusLost is cleared by EndFrame. A visible Scene
+or Game panel renders independently of input focus while its finite positive
+rectangle intersects the clip area. Explicit captures may bypass clipping
+after geometry validation. Cover the actual preframe wire, input event queue,
+viewport admission and visible probe maintenance independently.
 
-Stopped authoring defaults to 60 Hz active, 30 Hz idle and 5 Hz in the background;
-idle begins after two seconds without input.
-unfocused Play retains its 15 Hz background default. Both background modes
-consume the same optional saved setting, and valid explicit settings override
-both. Keep the actual Play call routed through its preview and background rates.
+Active editing and Play preview each default to 60 Hz. No-input idle begins
+after two seconds. By default idle and background each add no cap (0), including
+when Play loses focus or pauses. Valid authored positive caps compose with the
+active or effective Play/project cap by taking the lower rate.
 Temporary focus/pause caps restore the composed running FPS, including live
 preview changes made while temporarily capped. Stable rates must not invoke the
 target setter each frame and rearm its deadline. Preserve authored VSync, project
@@ -307,19 +311,17 @@ and emitter first: apparent text can be UIImage sprites rather than glyphs.
 
 ## Authoring workload measurement
 
-Stopped active60/idle30/unfocused5Hz defaults are frame caps, with idle after
-2s without input and saved overrides respected. Visible, focused Scene and Game
-viewports render independently on each admitted UI frame even outside Play;
-this is not dirty-only rendering. Background dock tabs whose ImGui Begin returns
-false do not run viewport content. Normal unfocused frames reject viewport 3D
-through AppFocusLost while UI submission can continue at the background cap.
-Minimized, OS-paused or zero-drawable iterations skip the complete render path;
-CPU process/build/test maintenance, input and trace polling remain separate.
+Measure visible focused, visible unfocused, stopped, Play, minimized and
+restored states independently. Scene and Game render on each eligible UI
+frame with positive visible geometry. A background dock tab whose ImGui Begin
+returns false skips its content. Idle and background inherit the active or
+effective Play cap by default. Minimized, OS-paused or unavailable-drawable
+iterations skip the ordinary render path. CPU process/build/test maintenance,
+input and trace polling keep their own paths.
 
-Nonempty `JCE_KPI_FRAME_LOG` or `JCE_KPI_DRAW_LOG`, and explicit Game captures,
-request viewport work despite clipping/focus loss. They therefore change the
-normal background workload. Keep those capture runs separate from ordinary
-idle/active/background/minimized comparisons. `JCE_EDITOR_CADENCE_DIAG=1`
+Explicit captures and FrameLog/DrawLog capture modes can request work even for
+clipped viewports. Compare natural and capture workloads separately.
+`JCE_EDITOR_CADENCE_DIAG=1`
 reports bounded mode/rate/flags/VSync transitions without that viewport override.
 Stable sizes reuse offscreen targets; real panel/dynamic-resolution changes
 create and retire them. Offscreen serial/size/lifecycle and central accepted
@@ -335,3 +337,18 @@ and authored shadow/grass routes. Menu visibility or CPU owner passes alone
 cannot certify those physical operations. Keep other rendering apps closed for
 matched performance sampling, bind process birth/adapter LUID, and retain DWM
 identity/query availability rather than inferring a compositor cause.
+
+## Native document and file drops
+
+Drop a project folder or its manifest, a scene, or a scene Bundle onto the
+editor. Stop Play for document replacement and use the normal unsaved-scene
+dialog. A companion file opens only after the document is admitted. Select
+ordinary files together to inspect them. Dropping those files on the visible
+Asset Browser copies them to its displayed project asset folder, preserving
+existing names and file contents. Dropping an ordinary directory browses it
+temporarily. Open With and positional launch paths always open documents or
+previews. See README's desktop table for formats and path limits.
+
+On the Scene canvas, drop project-owned meshes to place them at the captured
+point, textures/materials onto an existing mesh, or HDR to set the skybox.
+Unsupported or out-of-project files use File Viewer.

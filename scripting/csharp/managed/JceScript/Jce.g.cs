@@ -600,11 +600,67 @@ internal static unsafe partial class Interop
             IntPtr api,
             float* outWh);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte jce_script_api_save_available(
+            IntPtr api);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr jce_script_api_save_read(
+            IntPtr api,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? key);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr jce_script_api_save_write(
+            IntPtr api,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? key,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? text,
+            byte createNew);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr jce_script_api_save_poll(
+            IntPtr api,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? request);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte jce_script_api_save_cancel(
+            IntPtr api,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? request);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte jce_script_api_save_release(
+            IntPtr api,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? request);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte jce_script_api_set_local_trs(
+            IntPtr api,
+            uint e,
+            float px,
+            float py,
+            float pz,
+            float rx,
+            float ry,
+            float rz,
+            float sx,
+            float sy,
+            float sz);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte jce_script_api_set_local_affine(
+            IntPtr api,
+            uint e,
+            float xx,
+            float xy,
+            float xz,
+            float yx,
+            float yy,
+            float yz,
+            float zx,
+            float zy,
+            float zz,
+            float px,
+            float py,
+            float pz);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void jce_script_api_json_free(IntPtr api, IntPtr owned);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void jce_script_api_save_text_free(IntPtr api, IntPtr owned);
     }
 }
 
-/// <summary>The engine, as a C# script sees it. 109 calls, generated from the same manifest the other five languages read.</summary>
+/// <summary>The engine, as a C# script sees it. 117 calls, generated from the same manifest the other five languages read.</summary>
 public static unsafe class Jce
 {
     private static IntPtr _api;
@@ -1538,5 +1594,77 @@ public static unsafe class Jce
             float* o = stackalloc float[2];
             Interop.Fn.jce_script_api_get_viewport_size(_api, o);
             return (o[0], o[1]);
+        }
+
+
+        public static bool SaveAvailable()
+        {
+            return Interop.Fn.jce_script_api_save_available(_api) != 0;
+        }
+
+
+        public static string? SaveRead(string? key)
+        {
+            IntPtr s = Interop.Fn.jce_script_api_save_read(_api, key);
+            if (s == IntPtr.Zero) return null;
+            string r = Marshal.PtrToStringUTF8(s) ?? string.Empty;
+            Interop.Fn.jce_script_api_save_text_free(_api, s);
+            return r;
+        }
+
+        /// <summary>
+        /// Asynchronous UTF8 text write. Explicit create_new boolean chooses refusal on existing key versus atomic replacement; accepted is not committed.
+        /// </summary>
+
+        public static string? SaveWrite(string? key, string? text, bool createNew)
+        {
+            IntPtr s = Interop.Fn.jce_script_api_save_write(_api, key, text, (byte)(createNew ? 1 : 0));
+            if (s == IntPtr.Zero) return null;
+            string r = Marshal.PtrToStringUTF8(s) ?? string.Empty;
+            Interop.Fn.jce_script_api_save_text_free(_api, s);
+            return r;
+        }
+
+        /// <summary>
+        /// Nonblocking JSON envelope for a fixed16lowerhex request token; pending/completed/cancelled/invalid. Completed includes actual Core result and optional text; poll never consumes. Encoded JSON may exceed raw1MiB text size.
+        /// </summary>
+
+        public static string? SavePoll(string? request)
+        {
+            IntPtr s = Interop.Fn.jce_script_api_save_poll(_api, request);
+            if (s == IntPtr.Zero) return null;
+            string r = Marshal.PtrToStringUTF8(s) ?? string.Empty;
+            Interop.Fn.jce_script_api_save_text_free(_api, s);
+            return r;
+        }
+
+
+        public static bool SaveCancel(string? request)
+        {
+            return Interop.Fn.jce_script_api_save_cancel(_api, request) != 0;
+        }
+
+
+        public static bool SaveRelease(string? request)
+        {
+            return Interop.Fn.jce_script_api_save_release(_api, request) != 0;
+        }
+
+        /// <summary>
+        /// Set local position, degree Euler rotation, and scale with one transform write. Returns false when the entity has no transform or the host lacks this operation.
+        /// </summary>
+
+        public static bool SetLocalTrs(uint e, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz)
+        {
+            return Interop.Fn.jce_script_api_set_local_trs(_api, e, px, py, pz, rx, ry, rz, sx, sy, sz) != 0;
+        }
+
+        /// <summary>
+        /// Set a local TRS transform from its X, Y, Z basis columns and translation. Preserves reflections. Returns false without changing the entity for shear, non-finite or singular inputs, missing transforms, or unavailable hosts.
+        /// </summary>
+
+        public static bool SetLocalAffine(uint e, float xx, float xy, float xz, float yx, float yy, float yz, float zx, float zy, float zz, float px, float py, float pz)
+        {
+            return Interop.Fn.jce_script_api_set_local_affine(_api, e, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz) != 0;
         }
 }

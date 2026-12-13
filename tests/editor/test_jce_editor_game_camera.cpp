@@ -7,6 +7,7 @@
 #include "core/jce_editor_operation_metrics.h"
 #include "core/jce_editor_viewport_trace.h"
 #include "core/jce_editor_frame_observation.h"
+#include "core/jce_editor_history_identity.h"
 #include <jce/application/jce_runtime_stats_host.h>
 #include <jce/application/jce_rml_scene_overlay.h>
 #include <jce/middleware/audio/jce_audio.h>
@@ -35,7 +36,7 @@ static std::vector<JceCamera *> owned;
 static unsigned create_attempts, destroys, bridge_destroys, runtime_creates;
 static unsigned restores, closes, presentation_restores, primary_calls, draws;
 static unsigned hook_clears, optional_destroys, logs;
-static bool camera_failure, bridge_failure, runtime_failure, restore_success;
+static bool camera_failure, bridge_failure, runtime_failure, restore_success, scene_loading;
 static int play_state;
 static JceCamera *applied_camera;
 static bool authored_ortho;
@@ -47,6 +48,8 @@ static JceRenderer *fake_renderer = reinterpret_cast<JceRenderer *>(uintptr_t(2)
 static JceScene *fake_scene = reinterpret_cast<JceScene *>(uintptr_t(3));
 static JceOffscreenTarget *fake_bridge = reinterpret_cast<JceOffscreenTarget *>(uintptr_t(4));
 static JceSceneRenderer *fake_scene_renderer = reinterpret_cast<JceSceneRenderer *>(uintptr_t(5));
+static JceEditorHistoryIdentity s_history_identity;
+#include JCE_EDITOR_GAME_CAMERA_EPOCH_WIRE
 
 static JceCamera *camera_create_port(const JceCameraDesc *desc)
 {
@@ -90,6 +93,7 @@ static void overlay_close_port(JceRmlSceneOverlay *) {}
 static JceSceneRenderer *scene_renderer_port() { return fake_scene_renderer; }
 static JceScene *scene_port() { return fake_scene; }
 static int state_port() { return play_state; }
+static bool loading_port() { return scene_loading; }
 static float dt_port() { return 1.0f / 60.0f; }
 static void module_draw_port() { ++draws; }
 static bool JCE_CALL player_port(const JceRuntime *, jce_vec3 *position)
@@ -150,6 +154,7 @@ constexpr uint16_t JCE_EDITOR_GAME_VIEW_BASE = JCE_VIEW_EDITOR_GAME;
 #define jce_editor_get_scene_renderer scene_renderer_port
 #define jce_state_get_scene scene_port
 #define jce_state_get_play_state state_port
+#define jce_state_is_scene_loading loading_port
 #define jce_editor_play_render_delta dt_port
 #define jce_editor_play_draw_module module_draw_port
 #define jce_runtime_get_player_position player_port
@@ -188,16 +193,20 @@ static void actual_postfx_apply()
 }
 #undef jce_postfx_set_taa
 #undef jce_postfx_apply
-static JceRuntime *JCE_CALL runtime_create_port(const JceRuntimeDesc *, JcePlatformServices *, const JceRuntimeCreateOptions *, size_t)
-{ ++runtime_creates; CHECK(g.play_camera != nullptr); return runtime_failure ? nullptr : fake_runtime; }
-static_assert(std::is_same_v<decltype(&runtime_create_port), decltype(&jce_runtime_create_with_options)>);
+static JceProjectIdentityStatus play_read_identity(char *out, size_t capacity)
+{ CHECK(capacity >= JCE_PROJECT_IDENTITY_CAPACITY); out[0] = '\0'; return JCE_PROJECT_IDENTITY_ABSENT; }
+static JceRuntime *JCE_CALL runtime_create_port(const JceRuntimeDesc *, JcePlatformServices *, const JceRuntimeCreateOptions *, size_t,
+    JceProjectIdentityStatus status, const char *identity, size_t identity_size)
+{ ++runtime_creates; CHECK(g.play_camera != nullptr); CHECK(status == JCE_PROJECT_IDENTITY_ABSENT);
+  CHECK((identity && !identity[0])); CHECK(identity_size == 0u); return runtime_failure ? nullptr : fake_runtime; }
+static_assert(std::is_same_v<decltype(&runtime_create_port), decltype(&jce_runtime_create_with_identity)>);
 static void presentation_restore_port(JceEditorPlayPresentationState &) { ++presentation_restores; }
 static bool stats_close_port(JceRuntimeStatsHost *host)
 { ++closes; CHECK(host->runtime == nullptr); return true; }
 static bool history_restore_snapshot(EditorHistorySnapshot &, const char *)
 { ++restores; return restore_success; }
 static void audio_destroy_port(JceAudio *) {}
-#define jce_runtime_create_with_options runtime_create_port
+#define jce_runtime_create_with_identity runtime_create_port
 #define jce_editor_play_presentation_restore presentation_restore_port
 #define jce_runtime_stats_host_close stats_close_port
 #define jce_audio_destroy audio_destroy_port
@@ -218,7 +227,7 @@ static void actual_stopped_retry_camera()
 {
 #include JCE_EDITOR_GAME_CAMERA_RETRY_WIRE
 }
-#undef jce_runtime_create_with_options
+#undef jce_runtime_create_with_identity
 #undef jce_runtime_stats_host_close
 #undef jce_audio_destroy
 #undef jce_editor_play_presentation_restore
@@ -230,7 +239,7 @@ struct Fixture {
         create_attempts = destroys = bridge_destroys = runtime_creates = 0;
         restores = closes = presentation_restores = primary_calls = draws = 0;
         hook_clears = optional_destroys = logs = 0;
-        camera_failure = bridge_failure = runtime_failure = false; restore_success = true;
+        camera_failure = bridge_failure = runtime_failure = scene_loading = false; restore_success = true;
         player_available = vcam_available = authored_ortho = false; primary_available = true;
         primary_failure = JCE_SCENE_CAMERA_RESOLVE_NOT_FOUND; warnings.clear();
         play_state = 0; s.play_state = 0; applied_camera = nullptr;
@@ -245,7 +254,8 @@ struct Fixture {
         owned.clear(); g = {}; s_play_host = {};
     }
     void preview()
-    { REQUIRE(test_actual_game_camera_init(fake_renderer, nullptr, nullptr)); REQUIRE(g.camera); }
+    { REQUIRE(test_actual_game_camera_init(fake_renderer, nullptr, nullptr));
+      REQUIRE(g.camera); REQUIRE(jce_editor_game_render_get_camera() == g.camera); }
     void play()
     { s_play_snapshot_valid = true; actual_play_create(); REQUIRE(g.play_camera); play_state = 1; g.play_runtime = fake_runtime; }
     void stop()
@@ -282,6 +292,66 @@ static void configure_preview(JceCamera *camera, int projection)
     if (projection == 2) jce_camera_set_ortho_height(camera, 9);
     CHECK(jce_camera_set_pose(camera, jce_v3(9, 8, 7), jce_v3(0, 0, -1), jce_v3(1, 1, 0)));
 }
+TEST_CASE_FIXTURE(Fixture, "first stopped preview uses authored pose and complete lens without a draw")
+{
+    authored_ortho = true;
+    preview();
+    CHECK(primary_calls == 1);
+    CHECK(draws == 0);
+    CHECK(g.play_camera == nullptr);
+    CHECK(jce_camera_get_mode(g.camera) == JCE_CAMERA_ORTHO);
+    CHECK(jce_camera_get_fov(g.camera) == doctest::Approx(35.0f).epsilon(0.00001));
+    CHECK(jce_camera_get_near(g.camera) == 0.7f);
+    CHECK(jce_camera_get_far(g.camera) == 777.0f);
+    const jce_vec3 eye = jce_camera_get_position(g.camera);
+    CHECK(eye.x == 30); CHECK(eye.y == 40); CHECK(eye.z == 50);
+}
+TEST_CASE_FIXTURE(Fixture, "async scene loading defers seeding without consuming the scene identity")
+{
+    REQUIRE(test_actual_game_camera_init(fake_renderer, nullptr, nullptr));
+    scene_loading = true;
+    CHECK(jce_editor_game_render_get_camera() == g.camera);
+    CHECK(primary_calls == 0); CHECK(g.preview_scene_epoch == 0u);
+    CHECK(jce_camera_get_fov(g.camera) == doctest::Approx(60.0f));
+    scene_loading = false;
+    CHECK(jce_editor_game_render_get_camera() == g.camera);
+    CHECK(primary_calls == 1); CHECK(g.preview_scene_epoch == jce_state_history_identity_epoch());
+    CHECK(jce_camera_get_fov(g.camera) == doctest::Approx(35.0f));
+    CHECK(draws == 0);
+}
+TEST_CASE_FIXTURE(Fixture, "same session preserves explicit free-preview pose and lens")
+{
+    preview(); configure_preview(g.camera, 2); CameraWitness before(g.camera);
+    for (unsigned i = 0; i < 4; ++i) before.unchanged();
+    CHECK(primary_calls == 1); CHECK(draws == 0);
+}
+TEST_CASE_FIXTURE(Fixture, "new history session reseeds even when scene address is reused")
+{
+    preview(); configure_preview(g.camera, 1);
+    const uint64_t old_epoch = jce_state_history_identity_epoch();
+    s_history_identity.clear();
+    CHECK(jce_state_history_identity_epoch() != old_epoch);
+    CHECK(jce_editor_game_render_get_camera() == g.camera);
+    CHECK(primary_calls == 2); CHECK(draws == 0);
+    CHECK(jce_camera_get_mode(g.camera) == JCE_CAMERA_PERSPECTIVE);
+    CHECK(jce_camera_get_fov(g.camera) == doctest::Approx(35.0f).epsilon(0.00001));
+    CameraWitness seeded(g.camera); seeded.unchanged(); CHECK(primary_calls == 2);
+}
+TEST_CASE_FIXTURE(Fixture, "unresolved primary retains safe preview without repeated resolve")
+{
+    preview(); configure_preview(g.camera, 2); CameraWitness before(g.camera);
+    primary_available = false;
+    for (auto failure : {JCE_SCENE_CAMERA_RESOLVE_NOT_FOUND,
+                         JCE_SCENE_CAMERA_RESOLVE_AMBIGUOUS,
+                         JCE_SCENE_CAMERA_RESOLVE_INVALID_POSE}) {
+        primary_failure = failure; s_history_identity.clear();
+        const unsigned previous = primary_calls;
+        before.unchanged(); before.unchanged();
+        CHECK(primary_calls == previous + 1); CHECK(warnings.empty());
+    }
+    CHECK(draws == 0);
+}
+
 TEST_CASE_FIXTURE(Fixture, "repeated Play Stop keeps complete rolled perspective preview")
 {
     preview(); configure_preview(g.camera, 0); CameraWitness before(g.camera);
@@ -293,7 +363,7 @@ TEST_CASE_FIXTURE(Fixture, "repeated Play Stop keeps complete rolled perspective
         stop(); before.unchanged(); CHECK(g.play_camera == nullptr);
         CHECK(destroys == i + 1); CHECK(owned.size() == 1);
     }
-    CHECK(primary_calls == 3); CHECK(runtime_creates == 3);
+    CHECK(primary_calls == 4); CHECK(runtime_creates == 3);
 }
 TEST_CASE_FIXTURE(Fixture, "fixed orthographic extent and roll survive authored perspective")
 {
@@ -360,7 +430,7 @@ TEST_CASE_FIXTURE(Fixture, "active Play without camera refuses render rather tha
 {
     preview(); configure_preview(g.camera, 2); CameraWitness before(g.camera);
     play_state = 1; test_actual_game_camera_frame(800, 600);
-    CHECK(draws == 0); CHECK(primary_calls == 0); before.unchanged();
+    CHECK(draws == 0); CHECK(primary_calls == 1); before.unchanged();
 }
 TEST_CASE_FIXTURE(Fixture, "stopped retry cleanup cannot retire the stopped preview")
 {
@@ -406,7 +476,7 @@ TEST_CASE_FIXTURE(Fixture, "active virtual camera resolves a missing primary wit
 {
     preview(); play(); primary_available = false; vcam_available = true;
     test_actual_game_camera_frame(800, 600);
-    CHECK(primary_calls == 1); CHECK(g.virtual_camera_active); CHECK(warnings.empty());
+    CHECK(primary_calls == 2); CHECK(g.virtual_camera_active); CHECK(warnings.empty());
     jce_vec3 position = jce_camera_get_position(g.play_camera);
     CHECK(position.x == 3); CHECK(position.y == 4); CHECK(position.z == 5);
     CHECK(jce_camera_get_fov(g.play_camera) == doctest::Approx(24.0f));

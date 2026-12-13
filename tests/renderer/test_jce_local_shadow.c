@@ -87,6 +87,25 @@ static void test_atlas_tile_2x2(void)
     TEST_ASSERT_EQUAL_UINT16(1024, sz);
 }
 
+/* Every reserved spot/cube face fits, including the second light's -Z face. */
+static void test_atlas_tile_cube_capacity_and_resolution(void)
+{
+    const uint32_t sizes[] = {512, 1024, 1536, 2048, 4096, 701};
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        const uint16_t tile = (uint16_t)(sizes[i] / 4);
+        for (uint32_t slot = 0; slot < 16; ++slot) {
+            uint16_t x = 0, y = 0, width = 0;
+            TEST_ASSERT_TRUE(jce_local_shadow_atlas_tile(slot, sizes[i], 4, &x, &y, &width));
+            TEST_ASSERT_EQUAL_UINT16((uint16_t)((slot % 4) * tile), x);
+            TEST_ASSERT_EQUAL_UINT16((uint16_t)((slot / 4) * tile), y);
+            TEST_ASSERT_EQUAL_UINT16(tile, width);
+            TEST_ASSERT_TRUE((uint32_t)x + width <= sizes[i]);
+            TEST_ASSERT_TRUE((uint32_t)y + width <= sizes[i]);
+        }
+        TEST_ASSERT_FALSE(jce_local_shadow_atlas_tile(16, sizes[i], 4, NULL, NULL, NULL));
+    }
+}
+
 /* Out-of-range slot and degenerate inputs return false. */
 static void test_atlas_tile_out_of_range(void)
 {
@@ -102,6 +121,7 @@ int main(void)
     RUN_TEST(test_vp_forward_point_projects_to_center);
     RUN_TEST(test_vp_vertical_aim_is_finite);
     RUN_TEST(test_atlas_tile_2x2);
+    RUN_TEST(test_atlas_tile_cube_capacity_and_resolution);
     RUN_TEST(test_atlas_tile_out_of_range);
     return UNITY_END();
 }

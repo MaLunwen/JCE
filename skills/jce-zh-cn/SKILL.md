@@ -26,7 +26,7 @@ metadata:
 | 架构与职责 | [架构与职责](references/architecture-map.md) |
 | 代码与文本规范 | [代码与文本规范](references/code-style.md) |
 | 构建与验证 | [构建与验证](references/build-and-gate.md) |
-| SDK 消费与分发 | [SDK 消费与分发](references/user-project-sdk.md) |
+| SDK 消费、Cinderwatch、Elemental Serenity 与分发 | [SDK 消费与分发](references/user-project-sdk.md) |
 | 编辑器接入 | [编辑器接入](references/editor-panel-workflow.md) |
 | 编辑器与运行时一致性 | [编辑器与运行时一致性](references/runtime-parity.md) |
 | 脚本与语言绑定 | [脚本与语言绑定](references/scripting-bindings.md) |
@@ -34,7 +34,7 @@ metadata:
 | 图像与计时证据 | [图像与计时证据](references/evidence-verification.md) |
 | 能力是否真正运行 | [能力是否真正运行](references/capability-liveness.md) |
 | 编写消费项目 | [编写消费项目](references/authoring-and-inspection.md) |
-| CK 消费端边界 | [CK 消费端边界](references/consumer-ck-production.md) |
+| Caged Kingdom（历史资料，独立本地项目） | [CK 消费端边界](references/consumer-ck-production.md) |
 | Git 工作流 | [Git 工作流](references/git-and-worktrees.md) |
 | 工具链发现 | [工具链发现](references/toolchain-reference.md) |
 | 长期维护的仓库状态 | [长期维护的仓库状态](references/repository-state.md) |

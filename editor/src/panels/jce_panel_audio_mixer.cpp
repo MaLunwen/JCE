@@ -22,6 +22,7 @@
  */
 
 #include "jce_panel_common.h"
+#include "jce_audio_reverb_preset_labels.h"
 #include "ui/jce_editor_colors.h"
 #include "ui/jce_editor_tip.h"
 #include "core/jce_editor_i18n.h"
@@ -487,7 +488,7 @@ static int bus_depth(JceAudioBusId id)
 static void draw_bus_row(JceAudioBusId id)
 {
     const char *name = jce_audio_mixer_get_name(s_mixer, id);
-    if (!name) name = "(unnamed)";
+    if (!name) name = jce_editor_i18n("profiler.unnamedView");
     int   depth   = bus_depth(id);
     float volume  = jce_audio_mixer_get_volume(s_mixer, id);
     bool  muted   = jce_audio_mixer_is_muted (s_mixer, id);
@@ -552,8 +553,10 @@ static void collect_children(JceAudioBusId parent,
 /* THESE TWO ARRAYS ARE PARALLEL AND MUST STAY THAT WAY: the combo returns an
  * index into the names and the code reads the same index out of the values,
  * so a name added without its value silently authors the WRONG effect. */
-static const char *kEffectTypeNames[] = {
-    "EQ", "Compressor", "Limiter", "Delay", "Chorus", "Flanger", "Distortion"
+static constexpr const char *kEffectTypeKeys[] = {
+    "audioMixer.effect.eq", "audioMixer.effect.compressor", "audioMixer.effect.limiter",
+    "audioMixer.effect.delay", "audioMixer.effect.chorus", "audioMixer.effect.flanger",
+    "audioMixer.effect.distortion"
 };
 static const JceAudioEffectType kEffectTypeVals[] = {
     JCE_AUDIO_EFFECT_EQ, JCE_AUDIO_EFFECT_COMPRESSOR,
@@ -561,13 +564,16 @@ static const JceAudioEffectType kEffectTypeVals[] = {
     JCE_AUDIO_EFFECT_CHORUS, JCE_AUDIO_EFFECT_FLANGER,
     JCE_AUDIO_EFFECT_DISTORTION
 };
-static_assert(IM_ARRAYSIZE(kEffectTypeNames) == IM_ARRAYSIZE(kEffectTypeVals),
+static_assert(IM_ARRAYSIZE(kEffectTypeKeys) == IM_ARRAYSIZE(kEffectTypeVals),
               "effect name/value arrays must stay parallel -- a mismatched "
               "index authors a different effect than the one displayed");
 
-static const char *kDistShapeNames[] = { "Soft Clip", "Hard Clip", "Foldback" };
-static const char *kEqShapeNames[] = {
-    "Peaking", "Low Shelf", "High Shelf", "Low Pass", "High Pass"
+static constexpr const char *kDistShapeKeys[] = {
+    "audioMixer.distShape.softClip", "audioMixer.distShape.hardClip", "audioMixer.distShape.foldback"
+};
+static constexpr const char *kEqShapeKeys[] = {
+    "audioMixer.eqShape.peaking", "audioMixer.eqShape.lowShelf", "audioMixer.eqShape.highShelf",
+    "audioMixer.eqShape.lowPass", "audioMixer.eqShape.highPass"
 };
 
 static void draw_effect_params(JceAudioEffectDesc &d, bool &changed)
@@ -577,7 +583,7 @@ static void draw_effect_params(JceAudioEffectDesc &d, bool &changed)
         int shape = (int)d.u.eq.shape;
         ImGui::SetNextItemWidth(140);
         if (ImGui::Combo(jce_editor_i18n("audioMixer.fx.eqShape"), &shape,
-                         kEqShapeNames, IM_ARRAYSIZE(kEqShapeNames))) {
+                         jce_editor_i18n_combo(kEqShapeKeys, IM_ARRAYSIZE(kEqShapeKeys)))) {
             d.u.eq.shape = (JceAudioEqShape)shape; changed = true;
         }
         if (ImGui::DragFloat(jce_editor_i18n("audioMixer.fx.freq"),
@@ -650,7 +656,7 @@ static void draw_effect_params(JceAudioEffectDesc &d, bool &changed)
         int shape = (int)d.u.distortion.shape;
         ImGui::SetNextItemWidth(140);
         if (ImGui::Combo(jce_editor_i18n_id("audioMixer.fx.distShape", "Shape"),
-                         &shape, kDistShapeNames, IM_ARRAYSIZE(kDistShapeNames))) {
+                         &shape, jce_editor_i18n_combo(kDistShapeKeys, IM_ARRAYSIZE(kDistShapeKeys)))) {
             d.u.distortion.shape = (JceAudioDistortionShape)shape; changed = true;
         }
         if (ImGui::DragFloat(jce_editor_i18n_id("audioMixer.fx.drive", "Drive"),
@@ -671,7 +677,7 @@ static void draw_effect_params(JceAudioEffectDesc &d, bool &changed)
          * than an empty pane that reads like a broken panel. */
         if ((int)d.type >= JCE_AUDIO_EFFECT_CUSTOM_BASE) {
             const char *nm = jce_audio_dsp_effect_name((int)d.type);
-            ImGui::TextDisabled("%s", jce_editor_i18n_id(
+            ImGui::TextDisabled("%s", jce_editor_i18n_text(
                 "audioMixer.fx.customNoParams",
                 "registered by the project; its parameters are not editable here"));
             if (nm) ImGui::TextDisabled("(%s)", nm);
@@ -691,10 +697,8 @@ static void draw_inserts_section(JceAudioBusId bus)
         ImGui::PushID((int)i);
         const char *tn = "?";
         for (int t = 0; t < IM_ARRAYSIZE(kEffectTypeVals); ++t)
-            if (kEffectTypeVals[t] == chain[i].type) tn = kEffectTypeNames[t];
-        char hdr[64];
-        std::snprintf(hdr, sizeof(hdr), "%u. %s", (unsigned)i, tn);
-        if (ImGui::TreeNodeEx(hdr, ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (kEffectTypeVals[t] == chain[i].type) tn = jce_editor_i18n_combo(&kEffectTypeKeys[t], 1);
+        if (ImGui::TreeNodeEx("effect", ImGuiTreeNodeFlags_DefaultOpen, "%u. %s", (unsigned)i, tn)) {
             bool param_edit = false;
             draw_effect_params(chain[i], param_edit);
             if (param_edit) s_param_save_pending = true;
@@ -724,8 +728,8 @@ static void draw_inserts_section(JceAudioBusId bus)
 
     static int s_add_fx_type = 0;
     ImGui::SetNextItemWidth(140);
-    ImGui::Combo("##add_fx_type", &s_add_fx_type, kEffectTypeNames,
-                 IM_ARRAYSIZE(kEffectTypeNames));
+    ImGui::Combo("##add_fx_type", &s_add_fx_type,
+                 jce_editor_i18n_combo(kEffectTypeKeys, IM_ARRAYSIZE(kEffectTypeKeys)));
     ImGui::SameLine();
     bool full = chain.size() >= JCE_AUDIO_DSP_MAX_EFFECTS;
     ImGui::BeginDisabled(full);
@@ -1058,13 +1062,6 @@ struct RZRow {
     char                         name[64];
 };
 
-static const char *kReverbPresetNames[] = {
-    "Off","Generic","Padded Cell","Room","Bathroom","Living Room","Stone Room",
-    "Auditorium","Concert Hall","Cave","Arena","Hangar","Hallway",
-    "Stone Corridor","Alley","Forest","City","Mountains","Quarry","Plain",
-    "Parking Lot","Sewer Pipe","Underwater","-","-","-","User"
-};
-
 static void rz_collect_cb(JceScene *s, JceEntity e, void *ud)
 {
     auto *out = (std::vector<RZRow> *)ud;
@@ -1074,7 +1071,7 @@ static void rz_collect_cb(JceScene *s, JceEntity e, void *ud)
     r.c = jce_scene_get_audio_reverb_zone(s, e);
     JceEditorMeta *m = jce_scene_get_editor_meta(s, e);
     std::snprintf(r.name, sizeof(r.name), "%s",
-                  (m && m->name[0]) ? m->name : "(unnamed)");
+                  (m && m->name[0]) ? m->name : jce_editor_i18n("profiler.unnamedView"));
     out->push_back(r);
 }
 
@@ -1115,10 +1112,8 @@ static void draw_reverb_zones_tab(void)
             ImGui::TableSetColumnIndex(1);
             ImGui::SetNextItemWidth(-1);
             int idx = r.c->preset;
-            int n = (int)(sizeof(kReverbPresetNames) /
-                          sizeof(kReverbPresetNames[0]));
-            if (idx < 0 || idx >= n) idx = 0;
-            if (ImGui::Combo("##pre", &idx, kReverbPresetNames, n))
+            if (idx < 0 || idx >= kReverbPresetCount) idx = 0;
+            if (ImGui::Combo("##pre", &idx, jce_reverb_preset_items()))
                 r.c->preset = idx;
 
             ImGui::TableSetColumnIndex(2);

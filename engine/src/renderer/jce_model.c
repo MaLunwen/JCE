@@ -595,9 +595,15 @@ static void model_draw_program(const JceModel *model,
                                uint32_t num_joints,
                                JceShaderHandle skinned_color_override,
                                JceModelMorphVbCb vb_cb, void *vb_user,
-                               bool prepared_cpu_skin)
+                               bool prepared_cpu_skin,
+                               const JceModelColorSelection *selection,
+                               const float *tint)
 {
     if (!model || !r) return;
+    const bool select_primitive = selection && !selection->solid_only;
+    if (select_primitive && (selection->node >= model->num_nodes ||
+        selection->primitive >= model->nodes[selection->node].num_primitives))
+        return;
 
     const bool cpu_skin = jce_skinned_mesh_cpu_skin_required();
     const bool toon_program = !cpu_skin && skinned_color_override.idx != UINT16_MAX &&
@@ -611,7 +617,9 @@ static void model_draw_program(const JceModel *model,
     jce_mat4 identity = jce_m4_identity();
     const jce_mat4 *root = transform ? transform : &identity;
 
-    for (uint32_t n = 0; n < model->num_nodes; n++) {
+    const uint32_t first_node = select_primitive ? selection->node : 0;
+    const uint32_t end_node = select_primitive ? first_node + 1 : model->num_nodes;
+    for (uint32_t n = first_node; n < end_node; n++) {
         const JceModelNode *node = &model->nodes[n];
 
         /* node->local_transform is the pre-baked model-space world transform
@@ -619,8 +627,14 @@ static void model_draw_program(const JceModel *model,
            Combine with the caller's model-to-world root transform. */
         jce_mat4 world = jce_m4_multiply(root, &node->local_transform);
 
-        for (uint32_t p = 0; p < node->num_primitives; p++) {
+        const uint32_t first_primitive = select_primitive ? selection->primitive : 0;
+        const uint32_t end_primitive = select_primitive ? first_primitive + 1 : node->num_primitives;
+        for (uint32_t p = first_primitive; p < end_primitive; p++) {
             const JceModelPrimitive *prim = &node->primitives[p];
+            const JcePbrMaterial *mat = s_material_override ? s_material_override :
+                jce_model_get_material(model, prim->material_index);
+            if (selection && selection->solid_only && jce_pbr_material_is_transparent(mat))
+                continue;
 
             const bool skinned = jce_skinned_mesh_is_skinned(prim->skinned_mesh);
             const bool cpu_deformed = skinned && cpu_skin;
@@ -637,19 +651,18 @@ static void model_draw_program(const JceModel *model,
              * authored material/textures) wins over the model's embedded
              * material — standard "renderer material slot overrides mesh
              * default" behaviour. */
-            const JcePbrMaterial *mat = NULL;
-            if (prim->material_index < model->num_materials)
-                mat = &model->materials[prim->material_index];
-            if (s_material_override)
-                mat = s_material_override;
-            /* Editor checker fallback: no albedo texture → pink-black checker
-             * (encoded as a negative normal_scale on a local copy). */
-            JcePbrMaterial checker_mat;
-            if (s_albedo_checker && mat && !jce_texture_valid(mat->albedo_map)) {
-                checker_mat = *mat;
-                checker_mat.normal_scale =
-                    -fmaxf(fabsf(checker_mat.normal_scale), 0.0001f);
-                mat = &checker_mat;
+            const bool checker = s_albedo_checker && mat && !jce_texture_valid(mat->albedo_map);
+            JcePbrMaterial adjusted_mat;
+            if (mat && (tint || checker)) {
+                adjusted_mat = *mat;
+                if (tint) {
+                    for (unsigned component = 0; component < 4; ++component)
+                        adjusted_mat.base_color_factor[component] *= tint[component];
+                }
+                if (checker)
+                    adjusted_mat.normal_scale =
+                        -fmaxf(fabsf(adjusted_mat.normal_scale), 0.0001f);
+                mat = &adjusted_mat;
             }
             if (mat)
                 jce_pbr_material_bind(mat, r, view_id);
@@ -757,6 +770,10 @@ static void model_draw_program(const JceModel *model,
                         jce_pbr_material_bind_toon_atlas(atlas ? &atlas->texture : NULL,
                             &toon_basis[0][0]);
                     }
+                    if (!skinned && mat && mat->custom_program != UINT16_MAX) {
+                        jce_renderer_bind_custom_model_params(r);
+                        jce_renderer_bind_custom_frame_params(r, bgfx_prog.idx);
+                    }
                     jce_enc_submit_implicit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
                 }
 
@@ -787,7 +804,7 @@ void jce_model_draw_program(const JceModel *model,
                             JceShaderHandle skinned_color_override)
 {
     model_draw_program(model, r, view_id, transform, joint_matrices, num_joints,
-                       skinned_color_override, NULL, NULL, false);
+                       skinned_color_override, NULL, NULL, false, NULL, NULL);
 }
 
 void jce_model_draw_deformed(const JceModel *model,
@@ -803,7 +820,7 @@ void jce_model_draw_deformed(const JceModel *model,
         return;
     }
     model_draw_program(model, r, view_id, transform, joint_matrices, num_joints,
-                       JCE_INVALID_SHADER, vb_cb, vb_user, true);
+                       JCE_INVALID_SHADER, vb_cb, vb_user, true, NULL, NULL);
 }
 
 void jce_model_draw(const JceModel *model,
@@ -815,6 +832,19 @@ void jce_model_draw(const JceModel *model,
     /* Thin caller: INVALID override => byte-identical to the historical draw. */
     jce_model_draw_program(model, r, view_id, transform, joint_matrices,
                            num_joints, JCE_INVALID_SHADER);
+}
+
+bool jce_model_has_blended_primitives(const JceModel *model)
+{
+    return model && model->has_blended_primitives;
+}
+
+void jce_model_draw_color_selection(const JceModel *model, const JceRenderer *renderer,
+    uint16_t view_id, const jce_mat4 *transform, JceModelColorSelection selection,
+    const float *tint)
+{
+    model_draw_program(model, renderer, view_id, transform, NULL, 0, JCE_INVALID_SHADER,
+                       NULL, NULL, false, &selection, tint);
 }
 
 /* Largest in-asset reduced-LOD count across the model's non-skinned primitives. */
@@ -1593,7 +1623,7 @@ void jce_mesh_draw_instanced_tinted_keyed(const JceMesh *mesh, const JceRenderer
          * uniform/texture updates land in THIS submit's replay range — same
          * discipline as the model path's pre-submit hook. */
         if (pre_submit) pre_submit(pre_submit_user, view_id);
-        bgfx_submit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
+        jce_enc_submit_implicit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
 
         start += nb;
     }
@@ -1664,7 +1694,7 @@ void jce_mesh_draw_instanced_gathered(const JceMesh *mesh, const JceRenderer *r,
         bgfx_set_state(jce_pbr_cull_override(st_state, BGFX_STATE_CULL_MASK), 0);
         if (!model_instance_bind(&upload, nb)) break;
         if (pre_submit) pre_submit(pre_submit_user, view_id);
-        bgfx_submit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
+        jce_enc_submit_implicit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
         start += nb;
     }
 }
@@ -2150,7 +2180,7 @@ void jce_model_draw_morphed(const JceModel *model,
     if (jce_skinned_mesh_cpu_skin_required()) {
         model_draw_program(model, r, view_id, transform, joint_matrices,
                            num_joints, JCE_INVALID_SHADER, vb_cb, vb_user,
-                           false);
+                           false, NULL, NULL);
         return;
     }
 
@@ -2213,6 +2243,11 @@ void jce_model_draw_morphed(const JceModel *model,
                     s_pre_submit_cb(s_pre_submit_user, view_id);
 
                 bgfx_program_handle_t bgfx_prog = { prog_handle.idx };
+                if (mat && mat->custom_program != UINT16_MAX &&
+                    !jce_skinned_mesh_is_skinned(prim->skinned_mesh)) {
+                    jce_renderer_bind_custom_model_params(r);
+                    jce_renderer_bind_custom_frame_params(r, bgfx_prog.idx);
+                }
                 bgfx_submit(view_id, bgfx_prog, 0, BGFX_DISCARD_ALL);
 
             } else if (prim->static_mesh) {

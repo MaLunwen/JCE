@@ -538,21 +538,54 @@ JCE_INLINE jce_quat jce_m4_to_quat(const jce_mat4 *m)
 JCE_INLINE void jce_m4_decompose(const jce_mat4 *m, jce_vec3 *out_t,
                                  jce_quat *out_r, jce_vec3 *out_s)
 {
-    const float sx = sqrtf(m->raw[0][0]*m->raw[0][0] + m->raw[0][1]*m->raw[0][1] + m->raw[0][2]*m->raw[0][2]);
-    const float sy = sqrtf(m->raw[1][0]*m->raw[1][0] + m->raw[1][1]*m->raw[1][1] + m->raw[1][2]*m->raw[1][2]);
-    const float sz = sqrtf(m->raw[2][0]*m->raw[2][0] + m->raw[2][1]*m->raw[2][1] + m->raw[2][2]*m->raw[2][2]);
-
     if (out_t) *out_t = jce_v3(m->raw[3][0], m->raw[3][1], m->raw[3][2]);
-    if (out_s) *out_s = jce_v3(sx, sy, sz);
+    if (!out_r && !out_s) return;
+    jce_vec3 scale = jce_m4_extract_scale(m);
+    /* A unit quaternion cannot carry a reflection. Put odd parity on X
+     * consistently even when only the rotation or scale was requested. */
+    const double ax = m->raw[0][0], ay = m->raw[0][1], az = m->raw[0][2];
+    const double bx = m->raw[1][0], by = m->raw[1][1], bz = m->raw[1][2];
+    const double cx = m->raw[2][0], cy = m->raw[2][1], cz = m->raw[2][2];
+    if (ax*(by*cz - bz*cy) + ay*(bz*cx - bx*cz) + az*(bx*cy - by*cx) < 0.0)
+        scale.x = -scale.x;
+    if (out_s) *out_s = scale;
     if (out_r) {
         jce_mat4 r = *m;
-        if (sx > 1e-8f) { r.raw[0][0]/=sx; r.raw[0][1]/=sx; r.raw[0][2]/=sx; }
+        const float sx = scale.x, sy = scale.y, sz = scale.z;
+        if (fabsf(sx) > 1e-8f) { r.raw[0][0]/=sx; r.raw[0][1]/=sx; r.raw[0][2]/=sx; }
         if (sy > 1e-8f) { r.raw[1][0]/=sy; r.raw[1][1]/=sy; r.raw[1][2]/=sy; }
         if (sz > 1e-8f) { r.raw[2][0]/=sz; r.raw[2][1]/=sz; r.raw[2][2]/=sz; }
         r.raw[0][3] = r.raw[1][3] = r.raw[2][3] = 0.0f;
         r.raw[3][0] = r.raw[3][1] = r.raw[3][2] = 0.0f; r.raw[3][3] = 1.0f;
         *out_r = jce_m4_to_quat(&r);
     }
+}
+
+/* Accept finite affine TRS whose basis survives a float round trip. Keep
+ * outputs untouched for shear, perspective, or a numerically singular axis. */
+JCE_INLINE bool jce_m4_try_decompose_trs(const jce_mat4 *m, jce_vec3 *out_t,
+                                         jce_quat *out_r, jce_vec3 *out_s)
+{
+    if (m->raw[0][3] != 0 || m->raw[1][3] != 0 || m->raw[2][3] != 0 ||
+        m->raw[3][3] != 1) return false;
+    jce_vec3 t, s;
+    jce_quat q;
+    jce_m4_decompose(m, &t, &q, &s);
+    if (!isfinite(t.x) || !isfinite(t.y) || !isfinite(t.z)) return false;
+    const float lengths[] = {fabsf(s.x), s.y, s.z};
+    const jce_mat4 reconstructed = jce_m4_from_trs(t, q, s);
+    for (int col = 0; col < 3; ++col) {
+        if (!isfinite(lengths[col]) || lengths[col] <= 1e-8f) return false;
+        const float tolerance = lengths[col] * 1e-5f;
+        for (int row = 0; row < 3; ++row) {
+            if (!(fabsf(m->raw[col][row] - reconstructed.raw[col][row]) <= tolerance))
+                return false;
+        }
+    }
+    if (out_t) *out_t = t;
+    if (out_r) *out_r = q;
+    if (out_s) *out_s = s;
+    return true;
 }
 
 JCE_INLINE jce_quat jce_q_from_euler(float pitch, float yaw, float roll)

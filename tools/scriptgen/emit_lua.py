@@ -128,11 +128,10 @@ def _read_arg(p: Param, slot: int, ent: dict) -> str:
         return "\n".join(rd)
     if t == "const char *":
         if p.name in opt and opt[p.name] is None:
-            return (f"const char *{p.name} = lua_isstring(L, {slot}) "
-                    f"? lua_tostring(L, {slot}) : NULL;")
+            return f"const char *{p.name} = jce_script_nullable_cstring(L, {slot});"
         if p.name in opt:
-            return f'const char *{p.name} = luaL_optstring(L, {slot}, "{opt[p.name]}");'
-        return f"const char *{p.name} = luaL_checkstring(L, {slot});"
+            return f'const char *{p.name} = jce_script_opt_cstring(L, {slot}, "{opt[p.name]}");'
+        return f"const char *{p.name} = jce_script_check_cstring(L, {slot});"
     if t == "bool":
         if p.name in opt:
             return (f"bool {p.name} = lua_isnoneornil(L, {slot}) "
@@ -279,14 +278,13 @@ def _emit_one(m: HostMember, ent: dict, header_text: str) -> str:
 
     if shape == "owned_string_release":
         rel = ent["release"]
-        lines += ["    char *json = NULL;", f"    if ({guard})",
+        lines += ["    char *json = NULL;", f"    if ({guard} && s->host.{rel}) {{",
+                  "        jce_script_reserve_owned_operation(L);",
                   f"        json = s->host.{m.name}({', '.join(args)});",
-                  "    if (json) {", "        lua_pushstring(L, json);",
-                  # Guards on the release member ALONE, exactly as
-                  # jce_script.c:1036 does: a non-NULL json already implies
-                  # have_host.  Normalising it away crashes a partial host.
-                  f"        if (s->host.{rel}) s->host.{rel}(s->host.user, json);",
-                  "    } else {", "        lua_pushnil(L);", "    }",
+                  "    }", "    if (json)",
+                  "        return jce_script_push_owned_text(L, json, strlen(json),",
+                  f"                                          s->host.{rel}, s->host.user);",
+                  "    lua_pushnil(L);",
                   "    return 1;", "}"]
         return "\n".join(lines) + "\n"
 
@@ -429,8 +427,17 @@ class LuaBackend(ScriptBackend):
         `l_*` scan below still reads jce_script.c ALONE -- it asks "is there a
         lua_CFunction here that no manifest entry claims", and the generated
         file is by construction all manifest entries."""
+        return self._validate(members, man, c_text, registered_names_all())
+
+    def validate_prospective(self, members, man, c_text, generated):
+        text = generated.get(GEN_C)
+        if text is None:
+            return ["lua: prospective generated registration source is missing"]
+        return self._validate(members, man, c_text,
+                              collect_registered_names(c_text + text))
+
+    def _validate(self, members, man, c_text, registered):
         problems: list[str] = []
-        registered = registered_names_all()
         named = ([e["name"] for e in man["expose"]] +
                  [e["name"] for e in man["hand_written"]])
         for n in sorted(set(registered) - set(named)):

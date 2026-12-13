@@ -1,5 +1,8 @@
 # Shared offline asset implementations; no renderer/scene layer target.
+include("${CMAKE_CURRENT_LIST_DIR}/JCEMidiSources.cmake")
+
 function(jce_host_asset_sources target)
+	jce_target_midi_backend(${target})
 	target_sources(${target} PRIVATE
 		"${JCE_ENGINE_SRC_DIR}/resource/jce_pak_loader.c"
 		"${JCE_ENGINE_SRC_DIR}/resource/jce_archive_writer.c"

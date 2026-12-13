@@ -11,6 +11,7 @@
 #define JCE_SR_INTERNAL_H
 
 #include "jce_sr_types.h"   /* engine includes, capacity constants, Sr* records */
+#include "renderer/jce_csm_internal.h"
 #include <jce/resource/jce_image_decode.h>
 #include "jce_sr_particle_batch.h"
 #include "jce_water_gradient_gpu.h"
@@ -30,6 +31,7 @@ typedef struct SrCloudTemporal SrCloudTemporal;
 #include "jce_sr_prepass_targets.h"
 #include "jce_sr_grass_gate_internal.h"
 #include "jce_sr_model_diagnostics.h"
+#include "jce_sr_model_upload_budget.h"
 #include "jce_sr_model_deps.h"
 #include "jce_sr_ibl_refresh.h"
 
@@ -82,6 +84,7 @@ struct JceSceneRenderer {
     bgfx_uniform_handle_t   u_sky_colors;
     bgfx_uniform_handle_t   u_sky_params;
     bgfx_uniform_handle_t   u_sky_equirect;
+    bgfx_uniform_handle_t   u_sky_cloud_resolved;
     /* Baked atmospheric transmittance (fs_sky.sc mode 4 = PHYSICAL).
      *
      * Created and uploaded ONCE -- the table is a function of the atmosphere
@@ -231,6 +234,8 @@ struct JceSceneRenderer {
     /* Shadow map resources. */
     bgfx_texture_handle_t      shadow_tex;
     bgfx_frame_buffer_handle_t shadow_fbo;
+    uint16_t                   shadow_single_map_size;
+    JceFixedDirectionalShadowDesc fixed_directional_shadow;
     bgfx_uniform_handle_t      u_shadowMap;
     bgfx_uniform_handle_t      u_shadowVP;
     bool                       shadow_valid;
@@ -620,13 +625,14 @@ struct JceSceneRenderer {
     float                      csm_filter_radius;
     JceCsmData                 last_csm;
     bool                       last_csm_valid;
-    /* Cached inputs to jce_csm_compute(); when unchanged frame-to-frame the
+    /* Cached inputs to jce_csm_compute_projected(); when unchanged the
        recompute is skipped and last_csm is reused (static camera + light). */
     struct {
         bool      valid;
         jce_mat4  view;
         jce_vec3  light_dir;
-        float     znear, zfar, fov, aspect, lambda;
+        JceCsmProjection projection;
+        float     znear, zfar, lambda;
         uint32_t  cascades, map_size;
         bool      homog;
         bool      caster_valid;
@@ -677,21 +683,35 @@ struct JceSceneRenderer {
     bgfx_frame_buffer_handle_t local_atlas_fbo;
     bgfx_uniform_handle_t      u_local_shadow_map;    /* sampler stage 15 */
     bgfx_uniform_handle_t      u_local_shadow_vp;     /* MAT4[JCE_MAX_LOCAL_SHADOWS] */
-    bgfx_uniform_handle_t      u_local_shadow_params; /* x=tiles/side y=1/atlas z=bias w=texel */
+    bgfx_uniform_handle_t      u_local_shadow_params; /* x=tiles/side y=1/atlas z=bias w=tile_px/atlas */
     bgfx_uniform_handle_t      u_local_shadow_bias;   /* VEC4: per-slot depth bias (lane=slot) */
     bgfx_uniform_handle_t      u_spot_shadow_slot;    /* VEC4: lane i = slot for spot i (-1=none) */
     bgfx_uniform_handle_t      u_point_shadow_slot;   /* VEC4[2]: 8 point lanes (-1=none) */
     bgfx_uniform_handle_t      u_point_cube_vp;       /* #7: MAT4[JCE_POINT_SHADOW_MAX*6] cube-face VPs */
     bgfx_uniform_handle_t      u_point_cube_base_slot;/* #7: VEC4[4]: 16 point lanes -> face-0 slot (-1) */
+    bgfx_uniform_handle_t      u_point_cube_receiver;
+    float                      frame_point_cube_receiver[4]; /* radial, normal, projected bias for cube 0/1 */
     bool                       local_atlas_valid;
-    /* NOT cached, and the reason is worth keeping: a whole-pass skip that
-     * returns before sr_draw_local_shadow_pass builds its tiles also skips the
-     * per-frame uniform bookkeeping the shader depends on -- frame_local_vp[]
-     * and frame_point_cube_base_slot[], the latter reset to -1 at the top of
-     * the pass. Measured: the lit frame fell back to the no-shadow picture
-     * (0.008% of pixels differing from the broken build, under a 0.025% noise
-     * floor) while the depth tiles were, as far as the cache knew, still valid.
-     * A correct cache has to skip the SUBMITS and keep the bookkeeping. */
+    uint16_t                   local_atlas_size;
+    uint16_t                   local_atlas_request;
+    bool                       frame_local_narrow_filter;
+    JceLocalShadowRevision local_revisions[JCE_LOCAL_SHADOW_REVISION_LIMIT];
+    uint32_t local_revision_count;
+    uint64_t local_revision_scene, local_history_models;
+    uint64_t tile_scene;
+    size_t tile_root_len;
+    char tile_material[256], tile_root[256];
+    uint32_t local_publication_frame;
+    bool local_publication_pending;
+    uint16_t local_history_view, local_history_valid, local_history_visited;
+    uint8_t local_history_layout;
+    bool local_history_enabled;
+    struct {
+        uint64_t entity;
+        uint32_t revision;
+        uint8_t kind;
+        jce_mat4 vp;
+    } local_history[JCE_LOCAL_SHADOW_REVISION_LIMIT];
     /* Per-frame local-shadow state, filled by sr_draw_local_shadow_pass.
        Spot + point lights share ONE atlas slot pool (max JCE_MAX_LOCAL_SHADOWS). */
     jce_mat4                   frame_local_vp[JCE_MAX_LOCAL_SHADOWS];
@@ -702,10 +722,11 @@ struct JceSceneRenderer {
     float                      frame_local_bias;
     bool                       frame_local_active;
     /* #7 omnidirectional point shadows (opt-in). local_tiles = active atlas grid
-       (2 default, 6 when point_cube_shadows on). frame_point_cube_vp = 6 face VPs
+       (2 default, 4 when point_cube_shadows on). frame_point_cube_vp = 6 face VPs
        per budgeted point light; frame_point_cube_base_slot[i] = face-0 atlas slot
        for point light i (-1 = no cube shadow -> shader falls back to legacy slot). */
     uint32_t                   local_tiles;
+    bool                       local_staggered_rows;
     bool                       point_cube_shadows;
     jce_mat4                   frame_point_cube_vp[JCE_POINT_SHADOW_MAX * JCE_POINT_CUBE_FACES];
     float                      frame_point_cube_base_slot[JCE_MAX_POINT_LIGHTS];
@@ -824,6 +845,8 @@ struct JceSceneRenderer {
     bool                       rp_last_taa;
     bool                       rp_taa_seen;       /* TAA policy synchronized before jitter */
     bool                       rp_shadow_live;     /* shadow_resolution engaged */
+    bool                       rp_shadow_filter_live;
+    uint8_t                    rp_last_shadow_filter;
     bool                       rp_cascades_live;   /* csm_cascade_count engaged */
 
     /* #6 — shadow-caster spatial grid.  Built ONCE per frame (from the ecull
@@ -1075,6 +1098,8 @@ struct JceSceneRenderer {
 
     /* Model / animation cache.  Each SrModelCache is individually allocated:
      * rehashing relocates ONLY table pointers, never live model entries. */
+    struct SrGeneratedModelSource *generated_models;
+    uint32_t                 generated_model_count;
     SrModelCache           **model_cache;
     uint32_t                 model_cache_capacity; /* power-of-two bucket count */
     uint32_t                 model_cache_used;     /* includes failed/pending */
@@ -1090,6 +1115,8 @@ struct JceSceneRenderer {
     int                      model_inflight;   /* concurrent async model decodes */
     uint32_t                 model_upload_frame;
     bool                     model_upload_frame_valid;
+    SrModelUploadBudget      model_upload_budget;
+    SrModelLoadingStats      model_loading_stats;
     SrAnimStorage            anim_storage;
     const JceScene          *anim_storage_scene;
     void                    *anim_requests; /* reusable SrAnimSample array */
@@ -1160,7 +1187,6 @@ struct JceSceneRenderer {
         JceShaderHandle program;   /* UINT16_MAX = no custom shader */
         bool            used;
         bool            resolved;    /* program load attempted (cache negatives) */
-        bool            albedo_done; /* albedo resolution attempted */
     } prog_cache[SR_MAT_PROG_CACHE_MAX];
     int prog_cache_count;
 
@@ -1593,6 +1619,8 @@ struct JceSceneRenderer {
      * materials.  Flushed after the opaque queue so transparency
      * composites over the solid scene in correct depth order. */
     JceRenderQueue   *transparent_queue;
+    struct SrTransparentGlbDraw *transparent_glb_draws;
+    uint32_t          transparent_glb_capacity;
 
     /* Per-frame per-entity cull cache (see SrEntityCull).  Heap-allocated in
      * create (SR_MAX_ENTITIES entries initially) and rebuilt every frame (the
@@ -1657,6 +1685,7 @@ struct JceSceneRenderer {
         uint16_t    view_base, w, h;
         const void *scene;
         uint64_t    list_gen, xform, previous_xform, target_generation;
+        uint64_t    shadow_only_generation;
         bool        previous_xform_valid;
         jce_mat4    vp;
         /* Velocity reuse additionally needs previous VP and two completed
@@ -2189,6 +2218,8 @@ JceTexture    sr_resolve_texture(JceSceneRenderer *sr, const char *path);
  * albedos are the whole set -- every other sampler still reads the encoded
  * value, so the plain resolver above is the default and stays so. */
 JceTexture    sr_resolve_texture_srgb(JceSceneRenderer *sr, const char *path);
+JceTexture    sr_resolve_material_albedo(JceSceneRenderer *sr, const char *material_path,
+                                         bool srgb);
 JceTexture    sr_resolve_texture2_srgb(JceSceneRenderer *sr,
                                        const char *material_path,
                                        const char *mesh_path);
@@ -2522,6 +2553,8 @@ void sr_model_bounds_enter(JceSceneRenderer *sr, JceScene *scene);
 void sr_model_bounds_reset(JceSceneRenderer *sr);
 void sr_model_bounds_drop_tables(JceSceneRenderer *sr);
 void sr_model_bounds_retire_geometry(JceSceneRenderer *sr);
+void sr_local_shadow_resource_published(JceSceneRenderer *sr);
+void sr_local_shadow_finish_pass(JceSceneRenderer *sr, uint32_t frame);
 void sr_model_bounds_note(JceSceneRenderer *sr, const char *path, JceModel *ready);
 void sr_model_bounds_track(JceSceneRenderer *sr, JceEntity entity, const char *path);
 const char *sr_model_bounds_path(JceScene *scene, JceEntity entity);
@@ -2531,6 +2564,8 @@ bool  sr_shadow_caster_aabb(JceSceneRenderer *sr, JceScene *scene,
                             JceEntity e, const jce_mat4 *world,
                             jce_vec3 *out_mn, jce_vec3 *out_mx);
 bool  sr_entity_casts_shadow(JceScene *scene, JceEntity e);
+jce_mat4 sr_directional_shadow_vp(const JceSceneRenderer *sr,
+                                  const jce_vec3 *light_dir);
 void  sr_bind_frame_shadow_state(JceSceneRenderer *sr);
 bool  sr_apply_view_order(JceSceneRenderer *sr, uint16_t view_id_base,
                           const JceSceneRenderConfig *cfg, bool gpu_cull_view,
@@ -2543,7 +2578,7 @@ void  sr_destroy_shadow_targets(JceSceneRenderer *sr);
  * casters does not pay for surfaces it never touches.  Return false when the
  * allocation failed -- callers must skip the pass, not bind an invalid FBO. */
 bool  sr_ensure_shadow_map(JceSceneRenderer *sr);
-bool  sr_ensure_local_atlas(JceSceneRenderer *sr);
+bool  sr_ensure_local_atlas(JceSceneRenderer *sr, uint16_t size);
 /* Cascade targets are allocated only up to the count the pipeline renders, so
  * a LOW-tier run (floor clamps to one cascade) does not pay for four.  Call
  * before the cascade loop: a tier or pipeline change can RAISE the count after
@@ -2560,7 +2595,8 @@ void  sr_draw_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
                           uint32_t vp_h, float shadow_distance,
                           float split_lambda);
 void  sr_draw_local_shadow_pass(JceSceneRenderer *sr, JceScene *scene,
-                                EntityList *list, uint16_t view_id_base);
+                                EntityList *list, uint16_t view_id_base,
+                                uint16_t quality_size);
 
 /* Mesh resolution (own: core jce_scene_renderer.c). */
 JceMesh *sr_resolve_mesh(JceSceneRenderer *sr, const JceMeshRenderer *mr);
@@ -2605,6 +2641,7 @@ void  sr_upload_gi_uniforms_at(JceSceneRenderer *sr, const jce_vec3 *pos);
 bool  sr_is_gltf_model_path(const char *path);
 JceShaderHandle sr_resolve_custom_program(JceSceneRenderer *sr,
                                           const char *material_path);
+void  sr_rq_collect(JceSceneRenderer *sr, JceRenderQueue *q);
 void  sr_rq_flush_queue_and_collect(JceSceneRenderer *sr, JceRenderQueue *q);
 /* Per-frame material registry (own: core; consumed by sr_draw_entities). */
 void     sr_reset_material_cache(JceSceneRenderer *sr);

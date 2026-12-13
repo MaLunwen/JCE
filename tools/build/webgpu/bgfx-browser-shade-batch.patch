@@ -1,0 +1,146 @@
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -764,4 +764,5 @@
+ 
+ #include "jce_webgpu_bind_group_cache.h"
++#include "jce_webgpu_shade_batch.h"
+ 
+ 	struct RendererContextWGPU : public RendererContextI
+@@ -5747,4 +5748,5 @@
+ 		WGPURenderPipeline     boundRenderPipeline = NULL;
+ 		bool cleanStencil = false;
++		BrowserShadeBatch shades;
+ 		WGPUComputePassEncoder computePassEncoder = NULL;
+ 
+@@ -5782,4 +5784,5 @@
+ 				const RenderBind& renderBind = _render->m_renderItemBind[itemIdx];
+ 				++item;
++				if (viewChanged || isCompute) shades.flush(renderPassEncoder, boundRenderPipeline);
+ 
+ 				if (viewChanged)
+@@ -6170,11 +6173,4 @@
+ 					);
+ 				bindGroupLayout = renderPipeline.bindGroupLayout;
+-				// WebGPU preserves the selected pipeline until it is changed or the pass ends.
+-				if (boundRenderPipeline != renderPipeline.pipeline)
+-				{
+-					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.pipeline) );
+-					boundRenderPipeline = renderPipeline.pipeline;
+-				}
+-
+ 				const ProgramWGPU& program = m_program[key.m_program.idx];
+ 
+@@ -6215,40 +6211,42 @@
+ 				const uint32_t fsSize = NULL != program.m_fsh ? program.m_fsh->m_size : 0;
+ 				m_uniformScratchBuffer.write(sbo, m_vsScratch, vsSize, m_fsScratch, fsSize);
+-				const auto indexed = [&](uint32_t n, uint32_t start)
+-				{
+-					const auto emit = [&]() {
+-						WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, n, draw.m_numInstances, start, 0, 0) );
+-					};
++				// Select before changing pass state. Only consecutive eligible
++				// draws can share a prime run. All other work is a barrier.
++				const auto chooseShade = [&]() -> WGPURenderPipeline
++				{
+ 					if (!cleanStencil || !renderPipeline.prime || !renderPipeline.shade
+-					||  hasOcclusionQuery || draw.m_numInstances != 1 || n < 768
++					||  hasOcclusionQuery || draw.m_numInstances != 1
++					||  isValid(draw.m_indirectBuffer) || !isValid(draw.m_indexBuffer)
+ 					||  program.jceDepthSource == UINT16_MAX
+ 					||  uint32_t(program.m_fsh->jceFade) + 16 > fsSize
+ 					||  uint32_t(program.m_fsh->jceAlpha) + 16 > fsSize)
+-					{
+-						emit();
+-						return;
+-					}
++						return nullptr;
++					const uint32_t n = draw.m_numIndices == UINT32_MAX
++						? m_indexBuffers[draw.m_indexBuffer.idx].m_size / (draw.isIndex16() ? 2 : 4)
++						: draw.m_numIndices;
++					if (n < 768) return nullptr;
++
+ 					float fade[4], mode;
+ 					bx::memCopy(fade, &m_fsScratch[program.m_fsh->jceFade], sizeof(fade));
+ 					bx::memCopy(&mode, &m_fsScratch[program.m_fsh->jceAlpha + 12], sizeof(mode));
+-					if (!(fade[3] <= 0.5f) || mode != 0.0f)
+-					{
+-						emit();
+-						return;
+-					}
+-					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0x80) );
+-					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.prime) );
+-					emit();
+-					auto shade = renderPipeline.shade;
++					if (!(fade[3] <= 0.5f) || mode != 0.0f) return nullptr;
+ 					if (renderPipeline.opaque && program.m_fsh->jceOpaque.matches(m_fsScratch, fsSize))
+ 					{
+-						shade = renderPipeline.directOpaque && program.m_fsh->jceOpaque.directLighting(m_fsScratch, fsSize)
++						return renderPipeline.directOpaque && program.m_fsh->jceOpaque.directLighting(m_fsScratch, fsSize)
+ 							? renderPipeline.directOpaque : renderPipeline.opaque;
+ 					}
+-					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, shade) );
+-					emit();
+-					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0) );
+-					boundRenderPipeline = shade;
++					return renderPipeline.shade;
+ 				};
++				const auto shade = chooseShade();
++				const uint64_t writeMask = state & (BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
++				const bool batch = shade && draw.m_streamMask == 1;
++				if (!batch || !shades.accepts(writeMask, draw.m_scissor == currentState.m_scissor))
++					shades.flush(renderPassEncoder, boundRenderPipeline);
++				const auto nextPipeline = shade ? renderPipeline.prime : renderPipeline.pipeline;
++				if (boundRenderPipeline != nextPipeline)
++				{
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, nextPipeline) );
++					boundRenderPipeline = nextPipeline;
++				}
+ 
+ 				bx::HashMurmur3 murmur;
+@@ -6407,4 +6405,14 @@
+ 					}
+ 
++					if (numStreams <= BrowserShadeBatch::maxStreams)
++					{
++						shades.current.count = numStreams;
++						for (uint32_t j = 0; j < numStreams; ++j)
++						{
++							shades.current.buffer[j] = buffers[j];
++							shades.current.offset[j] = offsets[j];
++							shades.current.size[j] = sizes[j];
++						}
++					}
+ 					for (uint8_t ii = 0; ii < numStreams; ++ii)
+ 					{
+@@ -6432,4 +6440,25 @@
+ 					}
+ 				}
++
++				const auto indexed = [&](uint32_t n, uint32_t start)
++				{
++					if (shade && !shades.used)
++					{
++						WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0x80) );
++					}
++					WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, n, draw.m_numInstances, start, 0, 0) );
++					if (!shade) return;
++					if (batch)
++					{
++						shades.append(writeMask, m_indexBuffers[draw.m_indexBuffer.idx].m_buffer,
++							draw.isIndex16() ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32,
++							shade, bindGroupCached->bindGroup, bindGroupCached->numOffsets, sbo.offsets, n, start);
++						return;
++					}
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, shade) );
++					WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, n, 1, start, 0, 0) );
++					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0) );
++					boundRenderPipeline = shade;
++				};
+ 
+ 				if (0 != currentState.m_streamMask)
+@@ -6558,4 +6587,5 @@
+ 			}
+ 
++			shades.flush(renderPassEncoder, boundRenderPipeline);
+ 			if (NULL != renderPassEncoder)
+ 			{

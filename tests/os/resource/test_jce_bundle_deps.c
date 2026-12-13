@@ -8,6 +8,7 @@
 
 #include <jce/resource/jce_bundle_deps.h>
 #include "resource/jce_bundle_shader_refs_internal.h"
+#include "resource/jce_asset_cooker.h"
 
 #include <string.h>
 
@@ -492,6 +493,8 @@ static void test_scan_shader_graph_blobs(void)
     TEST_ASSERT_TRUE(has_path(&l, "vs_water_glsl.bin"));
     TEST_ASSERT_TRUE(has_path(&l, "vs_water_essl.bin"));
     TEST_ASSERT_TRUE(has_path(&l, "vs_water_mtl.bin"));
+    TEST_ASSERT_TRUE(has_path(&l, "vs_water_wgsl.bin"));
+    TEST_ASSERT_TRUE(has_path(&l, "fs_water_wgsl.bin"));
     TEST_ASSERT_TRUE(has_path(&l, "fs_water_dx11.bin"));
     TEST_ASSERT_TRUE(has_path(&l, "fs_water_glsl.bin"));
     jce_bundle_deps_free(&l);
@@ -509,8 +512,9 @@ static void test_scan_backend_expansion_is_only_for_graph_blobs(void)
     jce_bundle_deps_free(&l);
 }
 
-static bool shader_exists(const char *path, void *user)
+static bool shader_exists(const char *path, const char *profile, void *user)
 {
+    (void)profile;
     const char *available = user;
     return available && strcmp(path, available) == 0;
 }
@@ -527,10 +531,51 @@ static void test_resolved_shader_alternatives_preserve_required_refs(void)
     TEST_ASSERT_TRUE(has_path(&deps, "textures/required.png"));
     TEST_ASSERT_FALSE(has_path(&deps, "shaders/stock.bin"));
     jce_bundle_deps_free(&deps);
+    TEST_ASSERT_TRUE(jce_bundle_deps_scan_resolved(json, 0, &deps, shader_exists,
+                                                 "shaders/stock_wgsl.bin"));
+    TEST_ASSERT_EQUAL_UINT32(2, deps.count);
+    TEST_ASSERT_TRUE(has_path(&deps, "shaders/stock_wgsl.bin"));
+    TEST_ASSERT_FALSE(has_path(&deps, "shaders/stock.bin"));
+    jce_bundle_deps_free(&deps);
     TEST_ASSERT_TRUE(jce_bundle_deps_scan_resolved(json, 0, &deps, shader_exists, NULL));
     TEST_ASSERT_EQUAL_UINT32(2, deps.count);
     TEST_ASSERT_TRUE(has_path(&deps, "shaders/stock.bin"));
     jce_bundle_deps_free(&deps);
+}
+
+static void test_shader_roots_select_target_and_preserve_explicit_addresses(void)
+{
+    const char *json = "{\"contract\":{\"name\":\"jce.bundle.dependencies\",\"major\":1,\"minor\":1},"
+        "\"assets\":[\"explicit_dx11.bin\"],\"shader_profiles\":{\"wgsl\":[\"gpu\"],"
+        "\"essl\":[\"gl\"],\"dx11\":[\"dx\"]},\"optional_shader_profiles\":{\"spv\":[\"vk\"]}}";
+    JceBundleDependencyDocument doc = {0};
+    TEST_ASSERT_TRUE(jce_bundle_deps_parse_target_document(json, 0, &doc, JCE_COOK_PLATFORM_WEB));
+    TEST_ASSERT_EQUAL_UINT32(3, doc.assets.count);
+    TEST_ASSERT_TRUE(has_path(&doc.assets, "explicit_dx11.bin"));
+    TEST_ASSERT_TRUE(has_path(&doc.assets, "gpu"));
+    TEST_ASSERT_TRUE(has_path(&doc.assets, "gl"));
+    TEST_ASSERT_EQUAL_UINT32(0, doc.optional_assets.count);
+    jce_bundle_deps_document_free(&doc);
+    TEST_ASSERT_TRUE(jce_bundle_deps_parse_target_document(json, 0, &doc, JCE_COOK_PLATFORM_WINDOWS));
+    TEST_ASSERT_EQUAL_UINT32(2, doc.assets.count);
+    TEST_ASSERT_TRUE(has_path(&doc.assets, "dx"));
+    TEST_ASSERT_TRUE(has_path(&doc.optional_assets, "vk"));
+    jce_bundle_deps_document_free(&doc);
+    TEST_ASSERT_TRUE(jce_bundle_deps_parse_document(json, 0, &doc));
+    TEST_ASSERT_EQUAL_UINT32(4, doc.assets.count);
+    TEST_ASSERT_EQUAL_UINT32(1, doc.optional_assets.count);
+    jce_bundle_deps_document_free(&doc);
+}
+
+static void test_invalid_shader_profile_groups_fail_admission(void)
+{
+    const char *unknown = "{\"contract\":{\"name\":\"jce.bundle.dependencies\",\"major\":1,\"minor\":1},"
+        "\"shader_profiles\":{\"wsgl\":[\"missing-but-required\"]}}";
+    const char *bad_desktop = "{\"contract\":{\"name\":\"jce.bundle.dependencies\",\"major\":1,\"minor\":1},"
+        "\"optional_shader_profiles\":{\"dx11\":[42]}}";
+    JceBundleDependencyDocument doc = {0};
+    TEST_ASSERT_FALSE(jce_bundle_deps_parse_target_document(unknown, 0, &doc, JCE_COOK_PLATFORM_WEB));
+    TEST_ASSERT_FALSE(jce_bundle_deps_parse_target_document(bad_desktop, 0, &doc, JCE_COOK_PLATFORM_WEB));
 }
 
 int main(void)
@@ -562,6 +607,8 @@ int main(void)
     RUN_TEST(test_dependency_document_rejects_wrong_contract);
     RUN_TEST(test_dependency_document_rejects_invalid_entries);
     RUN_TEST(test_resolved_shader_alternatives_preserve_required_refs);
+    RUN_TEST(test_shader_roots_select_target_and_preserve_explicit_addresses);
+    RUN_TEST(test_invalid_shader_profile_groups_fail_admission);
     RUN_TEST(test_scan_shader_graph_blobs);
     RUN_TEST(test_scan_backend_expansion_is_only_for_graph_blobs);
     return UNITY_END();

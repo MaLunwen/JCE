@@ -2,7 +2,7 @@
 #define JCE_SHADOW_PANCAKE_SH
 
 /*
- * shadow_pancake.sh -- one line, in one place, for every shadow caster.
+ * shadow_pancake.sh -- directional shadow near-plane handling.
  *
  * THE PROBLEM.  A cascade's orthographic box is fitted to the camera's frustum
  * slice and pushed back toward the sun by a heuristic amount (jce_csm.c,
@@ -66,12 +66,18 @@
  * range.  Neither reads as an error anywhere.  So it is verified per backend by
  * capture, not by argument.
  *
- * It lives in one file because five vertex shaders need it and a convention
- * copied five times is a convention that will disagree with itself.
+ * Shared shadow vertex shaders also draw perspective spot and point views.
+ * These keep ordinary near-plane clipping to avoid writing false occluders
+ * when geometry intersects the light's near plane.
  */
 
-vec4 jce_shadow_pancake(vec4 clip)
+vec4 jce_shadow_pancake(mat4 viewProjection, vec4 clip)
 {
+    // Orthographic clip-space w is independent of the input position.
+    if (mul(viewProjection, vec4(1.0, 0.0, 0.0, 0.0)).w != 0.0 ||
+        mul(viewProjection, vec4(0.0, 1.0, 0.0, 0.0)).w != 0.0 ||
+        mul(viewProjection, vec4(0.0, 0.0, 1.0, 0.0)).w != 0.0)
+        return clip;
 #if BGFX_SHADER_LANGUAGE_GLSL
 	clip.z = max(clip.z, -clip.w);
 #else

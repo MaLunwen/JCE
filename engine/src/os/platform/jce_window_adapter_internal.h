@@ -79,6 +79,9 @@ typedef struct JceWindowAdapterProvider {
     void *user;
 } JceWindowAdapterProvider;
 bool jce_window_observe_display_adapter(JceWindow *window,JceWindowAdapterObservation *out);
+/* Supply GL_RENDERER from the current context. An uncertain or unsupported
+ * observation returns false and clears both PCI identifiers. */
+bool jce_window_match_gl_renderer(const char *renderer, uint16_t *vendor, uint16_t *device);
 bool jce_window_observe_performance_adapter(JceWindow *window, JceWindowAdapterObservation *out);
 #if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
 bool jce_window_legacy_d3d11_available(void);

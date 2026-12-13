@@ -11,6 +11,7 @@
  */
 
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
 #include "renderer/jce_pbr_cull_override.h"
 #include "renderer/jce_model_depth_internal.h"
 #include <jce/renderer/jce_lighting_system.h>
@@ -666,6 +667,7 @@ void sr_draw_depth_prepass(JceSceneRenderer *sr, JceScene *scene,
     }
     const uint64_t pre_lg = sr->frame_list_gen;
     const uint64_t pre_xf = jce_scene_get_xform_counter(scene);
+    const uint64_t shadow_only_gen = jce_scene_shadow_only_generation(scene);
     struct SrPrepassCacheSlot *pcslot =
         &sr->pre_cache[(size_t)(view_id_base & 3u)];
     /* Capture the prior producer before invalidating/reusing this bounded slot.
@@ -674,6 +676,7 @@ void sr_draw_depth_prepass(JceSceneRenderer *sr, JceScene *scene,
         pcslot->target_generation == sr->ssao_target_generation &&
         pcslot->scene == (const void *)scene &&
         pcslot->list_gen == pre_lg &&
+        pcslot->shadow_only_generation == shadow_only_gen &&
         pcslot->w == sr->ssao_w && pcslot->h == sr->ssao_h &&
         memcmp(&pcslot->vp, &pre_vp, sizeof(jce_mat4)) == 0 &&
         pcslot->had_velocity == write_velocity &&
@@ -780,9 +783,11 @@ void sr_draw_depth_prepass(JceSceneRenderer *sr, JceScene *scene,
     sr->crowd_vel_group_count = 0;
 
     const bool kc = sr->kindcache_on;
+    const bool have_shadow_only = jce_scene_has_shadow_only_meshes(scene);
     uint64_t _t0_ppl = jce_time_perf_counter();
     for (int i = 0; i < list->count; i++) {
         JceEntity e = list->entities[i];
+        if (have_shadow_only && jce_scene_mesh_renderer_shadow_only(scene, e)) continue;
         /* MUST agree with the colour pass: this prepass feeds SSAO, SSR and
          * the TAA motion vectors, and a disagreement draws objects with no
          * motion vector -- the shimmer the cull_aspect comment records. */
@@ -988,6 +993,7 @@ void sr_draw_depth_prepass(JceSceneRenderer *sr, JceScene *scene,
         pcslot->target_generation = sr->ssao_target_generation;
         pcslot->scene     = (const void *)scene;
         pcslot->list_gen  = pre_lg;
+        pcslot->shadow_only_generation = shadow_only_gen;
         pcslot->previous_xform_valid = pre_cache_identity;
         if (pre_cache_identity) pcslot->previous_xform = pcslot->xform;
         pcslot->xform     = pre_xf;
@@ -1263,78 +1269,7 @@ static void sr_cull_xform_range(uint32_t begin, uint32_t end, void *user)
     }
 }
 
-/* ── Persistent cull broad-phase: per-entity space-handle map ─────────────
- * The cull grid is kept across frames (insert once, update only moved, remove
- * despawned).  This open-addressed table maps a STABLE entity id to its space
- * handle + the AABB it was last bucketed with, so the per-frame maintenance is
- * proportional to entities that actually moved/appeared/vanished — a static
- * city pays ~0/frame.  Mirrors the wcache hashing. */
-static uint32_t sr_cull_map_hash(uint32_t e) { return e * 2654435761u; }
-
-static struct SrCullSpaceEntry *sr_cull_map_find(JceSceneRenderer *sr,
-                                                 uint32_t entity)
-{
-    if (!sr->cull_map || sr->cull_map_cap == 0 || entity == 0) return NULL;
-    uint32_t mask = sr->cull_map_cap - 1;
-    uint32_t h = sr_cull_map_hash(entity) & mask;
-    for (uint32_t i = 0; i < sr->cull_map_cap; i++) {
-        uint32_t s = (h + i) & mask;
-        struct SrCullSpaceEntry *en = &sr->cull_map[s];
-        if (!en->used) return NULL;                  /* open slot ends probe */
-        if (en->entity == entity) return en;
-    }
-    return NULL;
-}
-
-static bool sr_cull_map_grow(JceSceneRenderer *sr, uint32_t need)
-{
-    uint32_t new_cap = sr->cull_map_cap ? sr->cull_map_cap : 1024;
-    while (new_cap < need * 2u) new_cap *= 2u;       /* load factor < 0.5 */
-    struct SrCullSpaceEntry *ns = (struct SrCullSpaceEntry *)
-        JCE_CALLOC(new_cap, sizeof(struct SrCullSpaceEntry));
-    if (!ns) return false;
-    if (sr->cull_map) {
-        uint32_t nmask = new_cap - 1;
-        for (uint32_t i = 0; i < sr->cull_map_cap; i++) {
-            struct SrCullSpaceEntry *o = &sr->cull_map[i];
-            if (!o->used) continue;
-            uint32_t h = sr_cull_map_hash(o->entity) & nmask;
-            while (ns[h].used) h = (h + 1) & nmask;
-            ns[h] = *o;
-        }
-        JCE_FREE(sr->cull_map);
-    }
-    sr->cull_map = ns;
-    sr->cull_map_cap = new_cap;
-    return true;
-}
-
-static struct SrCullSpaceEntry *sr_cull_map_insert_slot(JceSceneRenderer *sr,
-                                                        uint32_t entity)
-{
-    if (sr->cull_map_cap == 0 || (sr->cull_map_count + 1) * 2u >= sr->cull_map_cap) {
-        if (!sr_cull_map_grow(sr, sr->cull_map_count + 1)) return NULL;
-    }
-    uint32_t mask = sr->cull_map_cap - 1;
-    uint32_t h = sr_cull_map_hash(entity) & mask;
-    while (sr->cull_map[h].used && sr->cull_map[h].entity != entity)
-        h = (h + 1) & mask;
-    struct SrCullSpaceEntry *en = &sr->cull_map[h];
-    if (!en->used) { en->used = true; en->entity = entity; sr->cull_map_count++; }
-    return en;
-}
-
-/* Drop EVERY persistent handle + the map (used when the grid must be rebuilt
- * because its world bounds/resolution changed).  The grid itself is reset by
- * the caller; here we just forget the handle bookkeeping so everything is
- * reinserted fresh. */
-static void sr_cull_map_clear(JceSceneRenderer *sr)
-{
-    if (sr->cull_map)
-        memset(sr->cull_map, 0,
-               sr->cull_map_cap * sizeof(struct SrCullSpaceEntry));
-    sr->cull_map_count = 0;
-}
+#include "jce_sr_cull_grid.inc.h"
 
 /* Build a transient grid from the entity list and frustum-cull it.
  * Output: visible[i] = true if entity list->entities[i] passes culling.
@@ -1617,6 +1552,7 @@ uint32_t sr_compute_visible(JceSceneRenderer *sr,
         s_persist_disabled = (dv && dv[0] && dv[0] != '0') ? 1 : 0;
     }
     if (s_persist_disabled) {
+        if (ref_vis) JCE_FREE(ref_vis);
         if (!sr->cull_space) {
             JceSpaceConfig cfg = { 0 };
             cfg.type         = JCE_SPACE_GRID;
@@ -1636,14 +1572,7 @@ uint32_t sr_compute_visible(JceSceneRenderer *sr,
             if (visible[i]) continue;
             jce_space_insert(sr->cull_space, aabbs[i], (uint32_t)i);
         }
-        if (sr->cull_hit_cap < (uint32_t)list->count) {
-            uint32_t nc = sr->cull_hit_cap ? sr->cull_hit_cap : 256u;
-            while (nc < (uint32_t)list->count) nc *= 2u;
-            uint32_t *g = (uint32_t *)JCE_REALLOC(sr->cull_hit_buf,
-                                                  nc * sizeof(uint32_t));
-            if (g) { sr->cull_hit_buf = g; sr->cull_hit_cap = nc; }
-        }
-        if (!sr->cull_hit_buf) {
+        if (!sr_cull_hits_reserve(sr, (uint32_t)list->count)) {
             for (int i = 0; i < list->count; i++) visible[i] = true;
             return (uint32_t)list->count;
         }
@@ -1700,89 +1629,11 @@ uint32_t sr_compute_visible(JceSceneRenderer *sr,
 
     if (!sr->cull_space) {
         for (int i = 0; i < list->count; i++) visible[i] = true;
+        if (ref_vis) JCE_FREE(ref_vis);
         return (uint32_t)list->count;
     }
 
-    /* New cull generation: entities seen this call are stamped with it; any map
-     * entry NOT stamped is despawned (or off-list) and removed below. */
-    const uint32_t gen = ++sr->cull_gen;
-
-    for (int i = 0; i < list->count; i++) {
-        if (visible[i]) continue;     /* transform-less; already kept, not gridded */
-        uint32_t e = (uint32_t)list->entities[i];
-        struct SrCullSpaceEntry *en = sr_cull_map_find(sr, e);
-        if (!en) {
-            en = sr_cull_map_insert_slot(sr, e);
-            if (!en) { /* OOM: fall back to keeping it visible (never wrongly cull) */
-                visible[i] = true;
-                continue;
-            }
-            en->handle = jce_space_insert(sr->cull_space, aabbs[i], (uint32_t)i);
-            en->last_min = aabbs[i].min;
-            en->last_max = aabbs[i].max;
-            sr->stat_cull_inserted++;
-        } else {
-            /* Re-bucket only when the AABB actually changed (moved/animated);
-             * the cell-range guard inside jce_space_update makes a sub-cell move
-             * free too, but skipping the call entirely keeps static entities at
-             * literally zero work. */
-            const jce_vec3 nmn = aabbs[i].min, nmx = aabbs[i].max;
-            if (nmn.x != en->last_min.x || nmn.y != en->last_min.y ||
-                nmn.z != en->last_min.z || nmx.x != en->last_max.x ||
-                nmx.y != en->last_max.y || nmx.z != en->last_max.z) {
-                jce_space_update(sr->cull_space, en->handle, aabbs[i]);
-                en->last_min = nmn;
-                en->last_max = nmx;
-                sr->stat_cull_updated++;
-            }
-            /* Remap the stable handle to THIS frame's render-list index for the
-             * query (cheap; no cell touch). */
-            jce_space_set_user_id(sr->cull_space, en->handle, (uint32_t)i);
-        }
-        en->seen_gen = gen;
-    }
-
-    /* Sweep: remove entities that were in the map but are absent this frame
-     * (despawned / unloaded / now off-list).  Two passes: (1) remove the dead
-     * from the broad-phase + mark their slots empty; (2) if ANY died, rehash the
-     * survivors into a clean table so the open-addressed probe chains have no
-     * holes (no tombstones, no stale-handle UAF, no fragile backward-shift). */
-    if (sr->cull_map && sr->cull_map_count > 0) {
-        uint32_t dead = 0;
-        for (uint32_t s = 0; s < sr->cull_map_cap; s++) {
-            struct SrCullSpaceEntry *en = &sr->cull_map[s];
-            if (!en->used || en->seen_gen == gen) continue;
-            jce_space_remove(sr->cull_space, en->handle);
-            *en = (struct SrCullSpaceEntry){0};   /* mark empty */
-            dead++;
-        }
-        if (dead) {
-            sr->stat_cull_removed = dead;
-            sr->cull_map_count   -= dead;
-            /* Compact-rehash survivors into a fresh same-capacity table. */
-            struct SrCullSpaceEntry *clean = (struct SrCullSpaceEntry *)
-                JCE_CALLOC(sr->cull_map_cap, sizeof(struct SrCullSpaceEntry));
-            if (clean) {
-                uint32_t mask = sr->cull_map_cap - 1;
-                for (uint32_t s = 0; s < sr->cull_map_cap; s++) {
-                    struct SrCullSpaceEntry *o = &sr->cull_map[s];
-                    if (!o->used) continue;
-                    uint32_t h = sr_cull_map_hash(o->entity) & mask;
-                    while (clean[h].used) h = (h + 1) & mask;
-                    clean[h] = *o;
-                }
-                JCE_FREE(sr->cull_map);
-                sr->cull_map = clean;
-            }
-            /* On OOM keep the holey table; sr_cull_map_find stops at the first
-             * empty slot, so a hole can cause a MISS (then re-insert as new = a
-             * duplicate broad-phase object).  To stay correct under that rare
-             * path, force a full rebuild next frame. */
-            else {
-                sr->cull_space_built = false;
-            }
-        }
-    }
+    sr_cull_grid_sync(sr, list, aabbs, visible);
 
     /* Latch the steady-state snapshot: cache the transform-less keep-set
      * (visible[i] pre-set true by pass-B mode 0) and the frame identity so
@@ -1820,15 +1671,9 @@ cull_query:
 
     /* Frustum query: heap hit buffer, grown to cover the worst case (every
      * entity visible).  Was a 128 KB stack array. */
-    if (sr->cull_hit_cap < (uint32_t)list->count) {
-        uint32_t nc = sr->cull_hit_cap ? sr->cull_hit_cap : 256u;
-        while (nc < (uint32_t)list->count) nc *= 2u;
-        uint32_t *g = (uint32_t *)JCE_REALLOC(sr->cull_hit_buf,
-                                              nc * sizeof(uint32_t));
-        if (g) { sr->cull_hit_buf = g; sr->cull_hit_cap = nc; }
-    }
-    if (!sr->cull_hit_buf || sr->cull_hit_cap == 0) {
+    if (!sr_cull_hits_reserve(sr, (uint32_t)list->count)) {
         for (int i = 0; i < list->count; i++) visible[i] = true;
+        if (ref_vis) JCE_FREE(ref_vis);
         return (uint32_t)list->count;
     }
 

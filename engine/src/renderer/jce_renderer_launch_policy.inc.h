@@ -125,6 +125,10 @@ static JceRendererLaunchDiagnostics renderer_launch_diagnostics_snapshot(void)
 static unsigned renderer_launch_latency_support(bgfx_renderer_type_t type)
 {
     if (type == BGFX_RENDERER_TYPE_DIRECT3D11 || type == BGFX_RENDERER_TYPE_VULKAN) return 1;
+    /* The browser provider bounds its completion queue and uniform ring with this field. */
+#if JCE_PLATFORM_WEB
+    if (type == BGFX_RENDERER_TYPE_WEBGPU) return 1;
+#endif
     if (type == BGFX_RENDERER_TYPE_DIRECT3D12) return 2;
     if (type == BGFX_RENDERER_TYPE_OPENGL || type == BGFX_RENDERER_TYPE_OPENGLES) return 3;
     if (type == BGFX_RENDERER_TYPE_NOOP) return 4;

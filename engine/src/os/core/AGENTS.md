@@ -1,5 +1,27 @@
 # engine/src/os/core — Core / Foundation (L2)
 
+Optional JceJsonParserLease hosts retain the one blocking parser mutex across
+calls. Hosts and active/waiting parsers have separate private reference counts;
+no host means the existing safe temporary epoch. Acquiring holds no parse lock.
+Release clears its unique owner slot and is not a global idle barrier. Final
+mutex destruction and token free occur outside the admission state guard, only
+when both populations retire. No Engine init is required. New admission refusal
+clears an earlier VFS parse error before reporting its current IO/lease failure.
+Allocator hooks/locale remain frozen, and tree mutation ownership is unchanged.
+
+
+Core JSON parsing routes through one private parse epoch. A short admission
+state guard counts active parsers and blocking-mutex waiters; only the vendor
+parse waits on the blocking JceMutex, without holding that state guard. The
+last host/borrower retires the detached mutex after parser unlock. Standalone SDK callers
+need no Engine session, and no mutex survives an inactive epoch. Creation
+failure refuses parsing and releases file staging, without an unlocked retry.
+Allocator hooks/locale must remain frozen; sharing mutable document nodes is
+outside this guard. Parse diagnostics still use caller-thread TLS. The bounded
+complete-owner controls distinguish forced scheduling from a sanitizer proof;
+per-epoch allocation/time costs require the separate small/medium CPU A/B.
+
+
 Core sampling calls the private OS `jce_dbghelp_native_internal.h` adapter for
 optional module-list refresh. The adapter borrows the already-linked DbgHelp
 module; a missing export returns false with CALL_NOT_IMPLEMENTED rather than
@@ -104,6 +126,19 @@ The same worker fixture is compiled with existing NDEBUG selection both ways:
 debug tracking checks live/buckets/peak; Release still checks concurrent pf
 totals and the disabled snapshot's zeroed result. MSVC Interlocked ordering can
 be stronger than GNU relaxed ordering; lock-free is not a zero-overhead claim.
+
+LOCAL save-slot reads admit a regular host file's 64-bit metadata before
+payload access. Size-only/undersized requests read no payload; sizes above
+UINT32_MAX are refused without narrowing. The existing capped host reader
+retains the admitted allocation bound through file growth, and the same-open
+size/read pair must be complete and fit the destination before any copy.
+No active asset mount supplies save data. Small native binary/empty/reload
+cases and typed metadata/read race controls share the complete production
+owner in test_jce_platform_services.c; oversized cases allocate only tiny test
+buffers, never multi-GB files. The focused platform_services_read_bounds CMake
+fixture reuses an explicitly selected SDK Core and verified pinned Unity.
+These CPU controls do not certify cloud backends, concurrent writers, power-loss
+durability, script bindings or three-entry application save behavior.
 
 > Lowest engine layer. Everything else depends on this. See repo-root `AGENTS.md`.
 
@@ -771,3 +806,60 @@ lifetime, and recreation may reuse its address. Current snapshots are not
 continuous instance accounting or complete task lifetimes.
 
 The private jce_half_internal.h owns the existing round-to-nearest-even binary16 encoder, moved unchanged from net_quant. The public network wrapper delegates to it; water mip upload uses it without depending on networking. It adds no public ABI or third-party dependency.
+
+The additive jce_path_normalize_host_absolute facade qualifies native host roots
+before sharing the ordinary segment normalizer. Windows drive roots and complete
+UNC server/share roots are explicit; current-drive, drive-relative, device and
+invalid/incomplete UNC roots refuse. POSIX leading-slash paths retain ordinary
+colon names. UNC server/share is one protected prefix, so parent reduction cannot
+consume it. There is no fixed path cap, filesystem lookup or symlink/containment
+claim. Alias allocation remains with the existing normalizer; ordinary failures
+clear valid output, while forward-overlap allocation refusal preserves input.
+The real test_jce_path fixture covers native roots, UNC parent boundaries, invalid
+root forms, aliases/capacity, allocation refusal and paths longer than 1024 bytes.
+
+## Compact LOCAL text-save service
+
+`jce_platform_init_local_saves` accepts only an explicit fully qualified host
+root and owns a compact cloudsaves-path context. It never loads, defaults or
+flushes services.json and allocates no achievement/stat/leaderboard tables.
+The full LOCAL constructor remains unchanged: its historical malformed-state
+load/default and unconditional shutdown-flush behavior is still a separate
+known issue, not repaired or certified by the compact path. Core does not find
+user directories, inspect product identity or acquire Platform process leases.
+
+New bounded text APIs require a private capability installed only by that
+constructor. A caller-supplied backend.kind, even LOCAL with matching callbacks,
+cannot authorize a context cast. Existing blob read/write callbacks and the one
+private slot mapper serve both LOCAL contexts; no vtable or public structure
+grows. Exact 1..64 ASCII keys [a-z0-9_-] map to text-<key>, with no sanitization,
+case folding, truncation or Windows device-name aliases. Text is strict UTF-8
+without embedded NUL, up to 1 MiB. It is not parsed as game JSON.
+
+An owned text read is allocated with jce_malloc and released by the caller with
+jce_free. Existing bounded FS intermediates still use jce_fs_buffer_free.
+Their internal failure is ambiguous IO_ERROR; NO_MEMORY denotes only the known
+owned output-allocation refusal. Absolute probe ABSENT alone gives NOT_FOUND;
+UNKNOWN never becomes a fresh slot. CREATE_NEW uses exclusive FS creation and
+never falls back; only pre-attempt PRESENT gives EXISTS. A false exclusive write
+may retain a partial new file and must stay IO_ERROR. REPLACE explicitly permits
+atomic overwrite/upsert, not CAS, fsync or power-loss durability. Existing fixed
+sibling temporary naming requires HostStore/caller writer serialization.
+
+The complete PlatformServices fixture retains legacy tests and adds exact byte,
+capability, UTF-8, size, partial-create, ambiguous read and owned-retirement
+controls. Its ordinary omissions and explicit-directory child modes are CPU
+controls; they do not certify process leases, HostStore lifetime, Project-ID
+namespaces, VM bindings, actual game restore gating or graphical product saves.
+
+The public blob-write facade rejects NULL plus positive size before dispatch,
+including custom backends; the shared LOCAL helper also rejects direct callback
+misuse. NULL/0 retains its valid empty-blob meaning. The counted safe backend
+control never dereferences invalid input: omitting only the facade guard must
+fail callback_count0 versus1 rather than reproducing an out-of-bounds read.
+
+The public `jce_fs_host_entry_kind` queries final-component metadata using
+the existing native presence adapter. It distinguishes ordinary files,
+directories, known missing entries and other outcomes (including links and
+special devices). It never opens or enumerates the target. Callers that need
+ancestor checks must inspect each component and account for external races.

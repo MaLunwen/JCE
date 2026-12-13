@@ -56,6 +56,11 @@
  * to 100 (jce_postfx_set_view_base) so the two ranges never collide. */
 #define JCE_VIEW_RUNTIME_GAME 30
 
+/* Standalone app composition, after the complete runtime scene span and
+ * separate from stock postfx. Editor-only baked views are inactive here. */
+#define JCE_VIEW_RUNTIME_PROJECT_POSTFX 150u
+#define JCE_VIEW_RUNTIME_PROJECT_POSTFX_COUNT 16u
+
 /* Editor gizmo / grid / selection overlay — drawn AFTER PostFX so it
  * doesn't get tone-mapped or bloomed. Targets the postfx output FBO. */
 #define JCE_VIEW_EDITOR_OVERLAY 50

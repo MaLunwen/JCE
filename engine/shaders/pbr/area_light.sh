@@ -44,7 +44,7 @@
 #define JCE_MAX_AREA_LIGHTS 4
 
 uniform vec4 u_areaLights[JCE_MAX_AREA_LIGHTS * 4];
-uniform vec4 u_areaParams;   /* x = count, yzw reserved */
+uniform vec4 u_areaParams;   /* x = area count, y = receiver layer, z = extra points */
 
 /* Solid angle of the quad (p0,p1,p2,p3) as seen from `pos`, in steradians.
  *

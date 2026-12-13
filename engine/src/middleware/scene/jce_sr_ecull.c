@@ -1,9 +1,28 @@
 /* Scene-renderer world/bounds miss replay; serial cache mutations. */
 #include "jce_sr_internal.h"
+#include "jce_scene_internal.h"
 #include "jce_sr_unique_index.h"
 #include "jce_sr_nodraw.h"
 #include <jce/os/core/jce_perf_phase.h>
 #include <jce/os/core/jce_timer.h>
+
+static void sr_classify_mesh(SrEntityCull *ec, const JceMeshRenderer *mr)
+{
+    /* No skinned/LOD/special parts reached here → plain mesh.  glTF path →
+     * MODEL (multi-primitive model submit); else → PRIM_MESH (shared mesh). */
+    ec->render_kind = sr_is_gltf_model_path(mr->mesh_path)
+                          ? SR_RK_MODEL : SR_RK_PRIM_MESH;
+    /* Parallel-gather eligible: a PRIM_MESH whose material is pure
+     * factors (no texture maps, no custom .mat.json program) — its cmd
+     * is a pure function of read-only state, buildable on a worker. */
+    ec->parallel_eligible =
+        (ec->render_kind == SR_RK_PRIM_MESH) &&
+        !mr->mesh_path[0] &&   /* pure shape primitive → shared mesh, no cache load */
+        mr->alpha_mode != JCE_ALPHA_BLEND &&  /* opaque queue only (no transparent drop) */
+        !mr->has_albedo_runtime &&  /* runtime albedo → not factor-only (texture path) */
+        !mr->albedo_tex[0] && !mr->mr_tex[0] && !mr->normal_tex[0] &&
+        !mr->ao_tex[0] && !mr->emissive_tex[0] && !mr->material_path[0];
+}
 
 /* Fix #1: one-shot per-entity render-kind classification (see SrEntityCull /
  * SR_RK_*).  Called ONCE per entity per frame in the ecull build region so the
@@ -47,27 +66,13 @@ void sr_classify_entity(JceScene *scene, JceEntity e, SrEntityCull *ec)
         ec->render_kind = SR_RK_OTHER;
         return;
     }
-    if (jce_scene_has_mesh_renderer(scene, e)) {
-        JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, e);
-        if (mr) {
-            /* No skinned/LOD/special parts reached here → plain mesh.  glTF path →
-             * MODEL (multi-primitive model submit); else → PRIM_MESH (shared mesh). */
-            ec->render_kind = sr_is_gltf_model_path(mr->mesh_path)
-                                  ? SR_RK_MODEL : SR_RK_PRIM_MESH;
-            /* Parallel-gather eligible: a PRIM_MESH whose material is pure
-             * factors (no texture maps, no custom .mat.json program) — its cmd
-             * is a pure function of read-only state, buildable on a worker. */
-            ec->parallel_eligible =
-                (ec->render_kind == SR_RK_PRIM_MESH) &&
-                !mr->mesh_path[0] &&   /* pure shape primitive → shared mesh, no cache load */
-                mr->alpha_mode != JCE_ALPHA_BLEND &&  /* opaque queue only (no transparent drop) */
-                !mr->has_albedo_runtime &&  /* runtime albedo → not factor-only (texture path) */
-                !mr->albedo_tex[0] && !mr->mr_tex[0] && !mr->normal_tex[0] &&
-                !mr->ao_tex[0] && !mr->emissive_tex[0] && !mr->material_path[0];
-            return;
-        }
+    const JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, e);
+    if (mr) {
+        sr_classify_mesh(ec, mr);
+        return;
     }
-    ec->render_kind = sr_entity_has_no_draw(scene, e) ? SR_RK_NO_DRAW : SR_RK_OTHER;
+    ec->render_kind = (ec->kc_has_light || !sr_entity_has_no_draw(scene, e))
+        ? SR_RK_OTHER : SR_RK_NO_DRAW;
 }
 
 /* True when this entity OR any ancestor carries a runtime-moved component, so it
@@ -105,7 +110,7 @@ void sr_ecull_metadata_begin(JceSceneRenderer *sr, JceScene *scene,
     }
     sr->ecull_metadata_next = (SrMetadataKey){
         scene, list_generation, structural_generation,
-        jce_scene_get_enable_gen(scene), jce_scene_get_cull_data_gen(scene)
+        jce_scene_get_enable_gen(scene), jce_scene_internal_metadata_gen(scene)
     };
     sr->ecull_metadata_trusted = !disabled && sr->kindcache_on &&
         sr->ecull_metadata_valid && sr_metadata_key_matches(
@@ -167,16 +172,27 @@ void sr_ecull_build_miss(JceSceneRenderer *sr, JceScene *scene,
     sr->ecull[eci].has_aabb     = sr_shadow_caster_aabb(sr, scene, e, wptr, &mn, &mx);
     sr->ecull[eci].wmin         = mn;
     sr->ecull[eci].wmax         = mx;
+    /* Resolve only after bounds loading (which may call user code). */
+    const JceMeshRenderer *plain = !sr->ecull_metadata_trusted && sr->kindcache_on
+        ? jce_scene_internal_plain_root_mesh(scene, e) : NULL;
     if (!sr->ecull_metadata_trusted)
-        sr->ecull[eci].casts_shadow = sr_entity_casts_shadow(scene, e);
+        sr->ecull[eci].casts_shadow = plain ? !plain->shadow_cast_off : sr_entity_casts_shadow(scene, e);
 
     sr_ecull_detail_phase(detail, &start, "ecull_bounds");
 
     /* Fix#1 (rank-1): classify render-kind HERE on the miss path so the wcache
      * store below captures it — every later frame's hit then skips the ~16
      * has_* probes.  Dynamics (never stored) re-run this each frame as before. */
-    if (sr->kindcache_on && !sr->ecull_metadata_trusted)
+    if (plain) {
+        SrEntityCull *ec = &sr->ecull[eci];
+        ec->kc_has_light = false;
+        ec->kc_enabled = entity_enabled(scene, e);
+        ec->parallel_eligible = false;
+        if (ec->kc_enabled) sr_classify_mesh(ec, plain);
+        else ec->render_kind = SR_RK_DISABLED;
+    } else if (sr->kindcache_on && !sr->ecull_metadata_trusted) {
         sr_classify_entity(scene, e, &sr->ecull[eci]);
+    }
     sr->ecull[eci].layer = jce_scene_get_entity_layer(scene, e);
     sr->ecull_light_byte[eci] = sr->ecull[eci].kc_has_light ? 1u : 0u;
     sr->ecull_fast_byte[eci]  = SR_RK_IS_FAST(sr->ecull[eci].render_kind) ? 1u : 0u;
@@ -188,7 +204,7 @@ void sr_ecull_build_miss(JceSceneRenderer *sr, JceScene *scene,
      * ancestor) are mutated in place by the runtime without an epoch bump, so
      * they are never cached and always take the recompute path above. */
     if (!sr->ecull_metadata_trusted)
-        sr->ecull[eci].transform_dynamic = jce_scene_entity_is_dynamic(scene, e);
+        sr->ecull[eci].transform_dynamic = !plain && jce_scene_entity_is_dynamic(scene, e);
     const bool e_is_dynamic = sr->ecull[eci].transform_dynamic;
     if (wcache_on && !e_is_dynamic)
         sr_wcache_store(sr, e, &sr->ecull[eci],

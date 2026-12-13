@@ -46,6 +46,8 @@
 
 #include "ui/jce_editor_panels.h"
 #include "ui/jce_editor_style.h"
+#include "ui/jce_editor_short_label.h"
+#include "ui/jce_editor_imgui_locale.h"
 #include "ui/jce_editor_font_picker.h"
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_config.h"
@@ -382,6 +384,26 @@ void draw_tab_general()
     ImGui::TextWrapped("%s", jce_editor_i18n("panel.preferences.frame_rate_help"));
 }
 
+static void prefs_locale_label(JceLocale locale, char *display, size_t capacity)
+{
+    const char *name = jce_editor_i18n_locale_native_name(locale);
+    const char *note = jce_editor_i18n_lookup_locale(locale, "_meta.layoutNote");
+    char shaped[192];
+    name = ed_arabic_short_label(name && name[0] ? name : "?", shaped, sizeof(shaped));
+    const int percent = jce_editor_i18n_locale_preview_percent(locale);
+    if (note && *note) {
+        char note_display[256];
+        note = ed_arabic_short_label(note, note_display, sizeof(note_display));
+        if (percent >= 0)
+            std::snprintf(display, capacity, "%s (%s, %d%%)", name, note, percent);
+        else
+            std::snprintf(display, capacity, "%s (%s)", name, note);
+    } else if (percent >= 0)
+        std::snprintf(display, capacity, "%s (%d%%)", name, percent);
+    else
+        std::snprintf(display, capacity, "%s", name);
+}
+
 /* Picker-only BCP-47-style labels. Never rename locale files or persisted
  * identifiers: legacy "en" and "zh_cn" remain stable disk/API codes.
  * Distinguish same-name translations by their actual code; DO NOT assume
@@ -417,24 +439,17 @@ void draw_tab_appearance()
     bool prefs_dirty = false;
     bool cfg_dirty   = false;
 
-    /* The language picker below shows every locale's NATIVE name; the
-     * Korean/Cyrillic glyphs those names need are locale-gated out of
-     * non-ko/ru/uk sessions (memory charter).  Lift the gates the moment
-     * the user reaches this tab — one deferred atlas rebuild, latched for
-     * the session — so "한국어" / "Русский" never show as "?" here. */
+    /* A deferred atlas rebuild admits every native-name script on the
+       first visit to Appearance and preserves configured font overrides. */
     jce_editor_style_ensure_locale_picker_glyphs();
 
-    /* Language — picker is data-driven: it walks every installed
-     * locale via jce_editor_i18n_locale_count() and asks each one for
-     * its own "language.native_name" string. Adding a new locale only
-     * requires (a) a JSON file in assets/i18n/ and (b) one enum entry
-     * + filename in jce_editor_i18n.cpp — no edits to this panel. */
+    /* The PAK registers both complete and preview catalogs. */
     {
         const int  n_loc   = jce_editor_i18n_locale_count();
         const int  cur_loc = (int)jce_editor_i18n_get_locale();
-        const char *cur_label = jce_editor_i18n_locale_native_name((JceLocale)cur_loc);
-        if (!cur_label) cur_label = "?";
-        char cur_tag[32], cur_display[192];
+        char cur_label[384];
+        prefs_locale_label((JceLocale)cur_loc, cur_label, sizeof(cur_label));
+        char cur_tag[32], cur_display[448];
         prefs_locale_display_tag(
             jce_editor_i18n_locale_code((JceLocale)cur_loc), cur_tag);
         std::snprintf(cur_display, sizeof(cur_display), "%s [%s]",
@@ -443,15 +458,15 @@ void draw_tab_appearance()
         if (ImGui::BeginCombo(jce_editor_i18n("preferences.language"),
                               cur_display)) {
             for (int i = 0; i < n_loc; ++i) {
-                const char *lbl = jce_editor_i18n_locale_native_name((JceLocale)i);
-                if (!lbl || !*lbl) lbl = "?";
+                char lbl[384];
+                prefs_locale_label((JceLocale)i, lbl, sizeof(lbl));
                 /* Defensive: append a per-index suffix so any future
                  * collision between two locales sharing the same
                  * native_name (e.g. en.json key missing in another
                  * locale and falling back to "English") can't ever
                  * blow up ImGui's "2 visible items with conflicting
                  * ID" assert. */
-                char tag[32], unique[192];
+                char tag[32], unique[448];
                 prefs_locale_display_tag(
                     jce_editor_i18n_locale_code((JceLocale)i), tag);
                 std::snprintf(unique, sizeof(unique), "%s [%s]##loc_%d",
@@ -459,6 +474,7 @@ void draw_tab_appearance()
                 bool sel = (i == cur_loc);
                 if (ImGui::Selectable(unique, sel) && i != cur_loc) {
                     jce_editor_i18n_set_locale((JceLocale)i);
+                    ed_apply_imgui_locale();
                     /* Persist the new locale so it survives a restart.
                        Without this the runtime switch happens but the config
                        save below writes the OLD language back to disk. */

@@ -48,7 +48,7 @@ function(jce_editor_launch_diagnostics_controls)
     _jce_editor_launch_extract(core_tick "${core}" "
     if (s_editor.overview_diagnostics) {" "
     if (s_editor.frame_kpi_path[0]) {")
-    set(core_reset "    memset(&s_editor, 0, sizeof(s_editor));")
+    set(core_reset "    s_editor = {};")
     _jce_editor_launch_extract(core_shutdown "${core}" "void jce_editor_shutdown(void)" "bool jce_editor_process_event(const JceEvent *event)")
     _jce_editor_launch_require_wire("${core_shutdown}" "${core_reset}" 1)
     _jce_editor_launch_require_wire("${core_init}" "    editor_launch_diagnostics_begin();" 1)

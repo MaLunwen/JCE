@@ -34,6 +34,7 @@ struct JceEditorGameInputViewport {
     bool pointer_valid; /* real UI cursor snapshot, never a button/event */
     float pointer_x, pointer_y;
     JceEditorGameInputOwner owner;
+    bool keyboard_focused; /* current Game View dock/children; independent of pointer hover */
 };
 
 struct JceEditorGameInputSample {

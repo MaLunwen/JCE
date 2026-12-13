@@ -98,10 +98,14 @@ static void app_draw(const JceServices *services, void *user)
 static void app_event(const JceEvent *event, void *user)
 {
     LifecycleProbe *state = user;
-    (void)event;
     ++state->events;
-    if (state->destroy_on_event && !state->destroy_request_entered)
+    if (state->destroy_on_event && !state->destroy_request_entered) {
+        TEST_ASSERT_EQUAL_INT(JCE_EVENT_DROP_FILE, event->type);
+        TEST_ASSERT_EQUAL_UINT32(47, event->drop.window_id);
+        TEST_ASSERT_EQUAL_FLOAT(12.5f, event->drop.x);
         request_callback_destroy(state);
+        TEST_ASSERT_EQUAL_STRING("/host/scene file.glb", jce_event_drop_data(event));
+    }
 }
 static void app_exit(void *user)
 {
@@ -360,7 +364,10 @@ static void test_event_destroy_retains_dispatch_owner(void)
     probe.try_nested_iterate = true;
     SDL_Event event;
     memset(&event, 0, sizeof event);
-    event.type = SDL_EVENT_USER;
+    event.type = SDL_EVENT_DROP_FILE;
+    event.drop.windowID = 47;
+    event.drop.x = 12.5f;
+    event.drop.data = "/host/scene file.glb";
     TEST_ASSERT_EQUAL_INT(JCE_APP_CONTINUE, jce_engine_event(engine, &event));
     TEST_ASSERT_EQUAL_UINT(1, probe.events);
     verify_callback_destroy_and_close(engine, config_path);

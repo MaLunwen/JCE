@@ -1,0 +1,5 @@
+# Keep the optional Metal-surface and GL adapters in a distinct package.
+[conf]
+bgfx/1.146.9306-550:tools.cmake.cmaketoolchain:extra_variables={"CMAKE_POLICY_VERSION_MINIMUM":"3.5", "CMAKE_PROJECT_INCLUDE": "{{ profile_dir | replace('\\', '/') }}/../../cmake/JCEBgfxApple.cmake"}
+bgfx/1.146.9306-550:tools.info.package_id:confs=["user.jce:apple_renderers"]
+bgfx/1.146.9306-550:user.jce:apple_renderers=metal-surface-gl-v1

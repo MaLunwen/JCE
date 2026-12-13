@@ -20,8 +20,7 @@ inline void jce_editor_viewport_sync_window_focus(const JceWindow *window)
     ImGui::GetIO().AddFocusEvent(focused);
 }
 
-/* The engine already skips minimized host frames. These are the actual ImGui
- * viewport visibility and focus observations, not OS occlusion/presentation. */
+/* Logger overrides apply only inside a drawable host frame. */
 enum class JceEditorFrameLogViewportPolicy { Capture, Natural, Invalid };
 
 inline JceEditorFrameLogViewportPolicy jce_editor_frame_log_viewport_policy(const char *value)
@@ -48,38 +47,40 @@ inline bool jce_editor_viewport_capture_requested(bool game_capture)
             JceEditorFrameLogViewportPolicy::Natural;
     return game_capture || frame_capture || draw_capture;
 }
-inline bool jce_editor_viewport_wants_render(ImVec2 start, ImVec2 size,
-                                             bool explicit_capture)
+/* Both viewport panels use the current ImGui clip rect. Input focus belongs
+ * to the input paths and has no bearing on a visible panel's image. */
+inline JceEditorViewportPolicyReason jce_editor_viewport_render_policy(
+    ImVec2 start, ImVec2 size, bool explicit_capture)
 {
+    using Reason = JceEditorViewportPolicyReason;
+    const ImVec2 end(start.x + size.x, start.y + size.y);
     if (!std::isfinite(start.x) || !std::isfinite(start.y) ||
         !std::isfinite(size.x) || !std::isfinite(size.y) ||
-        size.x <= 0.0f || size.y <= 0.0f) return false;
-    /* Explicit captures still render a positive, clipped/unfocused viewport;
-     * invalid/empty layout cannot manufacture a rendered capture. */
-    if (explicit_capture) return true;
-    return !ImGui::GetIO().AppFocusLost &&
-        ImGui::IsRectVisible(start, ImVec2(start.x + size.x, start.y + size.y));
+        !std::isfinite(end.x) || !std::isfinite(end.y) ||
+        size.x <= 0.0f || size.y <= 0.0f) return Reason::InvalidLayout;
+    if (explicit_capture) return Reason::Capture;
+    return ImGui::IsRectVisible(start, end) ? Reason::Admitted : Reason::Clipped;
 }
 
-/* Keep the original admission owner authoritative; this overload only explains
- * its result. Invalid layout precedes focus/clip, explicit capture precedes
- * valid-layout focus/clip. The three-argument CPU controls remain unchanged. */
+inline bool jce_editor_viewport_policy_admits(JceEditorViewportPolicyReason reason)
+{
+    return reason == JceEditorViewportPolicyReason::Admitted ||
+           reason == JceEditorViewportPolicyReason::Capture;
+}
+
+inline bool jce_editor_viewport_wants_render(ImVec2 start, ImVec2 size,
+                                            bool explicit_capture)
+{
+    return jce_editor_viewport_policy_admits(
+        jce_editor_viewport_render_policy(start, size, explicit_capture));
+}
+
 inline bool jce_editor_viewport_wants_render(ImVec2 start, ImVec2 size,
                                             bool explicit_capture,
                                             const char *static_trace_name)
 {
-    const bool admitted = jce_editor_viewport_wants_render(start, size, explicit_capture);
-    if (!jce_trace_enabled()) return admitted;
-    JceEditorViewportPolicyReason reason;
-    if (admitted) reason = explicit_capture ? JceEditorViewportPolicyReason::Capture
-                                           : JceEditorViewportPolicyReason::Admitted;
-    else if (!std::isfinite(start.x) || !std::isfinite(start.y) ||
-             !std::isfinite(size.x) || !std::isfinite(size.y) ||
-             size.x <= 0.0f || size.y <= 0.0f)
-        reason = JceEditorViewportPolicyReason::InvalidLayout;
-    else reason = ImGui::GetIO().AppFocusLost ? JceEditorViewportPolicyReason::FocusLost
-                                            : JceEditorViewportPolicyReason::Clipped;
+    const auto reason = jce_editor_viewport_render_policy(start, size, explicit_capture);
     jce_editor_viewport_policy_trace(static_trace_name, reason);
-    return admitted;
+    return jce_editor_viewport_policy_admits(reason);
 }
 #endif

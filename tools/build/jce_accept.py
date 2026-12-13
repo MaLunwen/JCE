@@ -34,7 +34,7 @@ Stages, in order, each PASS / FAIL / SKIP with a reason:
 
 Usage:
 
-    python scripts/jce_accept.py --project examples/caged_kingdom
+    python scripts/jce_accept.py --project tests/consumers/elemental_serenity
     python scripts/jce_accept.py --project space --bundle dist/apps/<app>/<platform>-<arch>-<variant> --skip-package
 """
 

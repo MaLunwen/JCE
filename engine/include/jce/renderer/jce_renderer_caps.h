@@ -185,7 +185,8 @@ typedef enum JceRendererBackend {
        silently picks it on machines whose real GPU drivers all fail
        — those machines must still drop to the SDL software fallback
        (the blue/orange info-panel UI). */
-    JCE_BACKEND_NOOP
+    JCE_BACKEND_NOOP,
+    JCE_BACKEND_WEBGPU
 } JceRendererBackend;
 
 /* Graphics API compatibility tier selected when the bgfx package and JCE

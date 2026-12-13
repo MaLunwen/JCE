@@ -2349,17 +2349,21 @@ void sr_draw_water(JceSceneRenderer *sr, JceScene *scene,
         bgfx_set_uniform(sr->u_water_crest, crest_params, 2);
     }
     if (!legacy_gl21 && BGFX_HANDLE_IS_VALID(sr->u_water_normal_detail)) {
-        /* Reset every draw, including missing/disabled extensions and non-FFT
-         * bodies. The field owns phase; rain and Gerstner retain scene time. */
+        /* Reset every draw. An authored Gerstner body borrows the same scene
+         * time as its waves; an actual FFT field retains its evaluated phase.
+         * Requested FFT -> analytic fallback is not a Gerstner opt-in. */
         float detail_params[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        const JceWaterNormalDetailComponent *detail = water_mode == JCE_WATER_MODE_FFT
+        const bool gerstner_detail = wc->water_mode == JCE_WATER_MODE_GERSTNER &&
+                                     water_mode == JCE_WATER_MODE_GERSTNER;
+        const bool fft_detail = water_mode == JCE_WATER_MODE_FFT && wfield;
+        const JceWaterNormalDetailComponent *detail = (gerstner_detail || fft_detail)
             ? jce_scene_get_water_normal_detail(scene, e) : NULL;
-        if (wfield && jce_water_normal_detail_valid(detail) &&
+        if ((gerstner_detail || fft_detail) && jce_water_normal_detail_valid(detail) &&
             jce_scene_comp_enabled(scene, e, jce_component_find("WaterNormalDetail"))) {
             detail_params[0] = detail->frequency_low;
             detail_params[1] = detail->frequency_high;
             detail_params[2] = detail->strength;
-            detail_params[3] = (float)jce_water_field_phase(wfield);
+            detail_params[3] = fft_detail ? (float)jce_water_field_phase(wfield) : wtime[0];
         }
         bgfx_set_uniform(sr->u_water_normal_detail, detail_params, 1);
     }
@@ -3475,6 +3479,31 @@ static SrSkySubmitResult sr_draw_sky_gradient(JceSceneRenderer *sr, const JceSce
         sky_colors[8]  = sr->dome_ground[0];  sky_colors[9]  = sr->dome_ground[1];
         sky_colors[10] = sr->dome_ground[2];  sky_colors[11] = 1.0f;
     }
+    /* WebGPU validates all WGSL bindings, including inactive sky branches.
+     * Authored sky and cloud textures override these neutral bindings below. */
+    if (bgfx_get_renderer_type() == BGFX_RENDERER_TYPE_WEBGPU &&
+        BGFX_HANDLE_IS_VALID(sr->white_tex)) {
+        const struct {
+            uint8_t stage;
+            const char *name;
+            bgfx_uniform_handle_t *uniform;
+        } samplers[] = {
+            {0, "s_equirect", &sr->u_sky_equirect},
+            {1, "s_sky_transmittance", &sr->u_sky_transmittance},
+            {2, "s_sky_clouds", &sr->u_sky_clouds},
+            {3, "s_sky_multiscatter", &sr->u_sky_multiscatter},
+            {4, "s_cloud_detail", &sr->u_cloud_detail},
+            {7, "s_sky_cloud_resolved", &sr->u_sky_cloud_resolved},
+        };
+        for (unsigned i = 0; i < sizeof(samplers) / sizeof(samplers[0]); ++i) {
+            bgfx_uniform_handle_t *uniform = samplers[i].uniform;
+            if (!BGFX_HANDLE_IS_VALID(*uniform))
+                *uniform = bgfx_create_uniform(samplers[i].name, BGFX_UNIFORM_TYPE_SAMPLER, 1);
+            if (BGFX_HANDLE_IS_VALID(*uniform))
+                bgfx_set_texture(samplers[i].stage, *uniform, sr->white_tex, UINT32_MAX);
+        }
+    }
+
     bgfx_set_uniform(sr->u_sky_colors, sky_colors, 3);
 
     /* Stylized dome uniforms: always uploaded with the captured (or
@@ -4969,6 +4998,7 @@ void jce_scene_renderer_reset_entity_caches(JceSceneRenderer *sr)
         sr_bounds_cache_reset(sr);
     for (int c = 0; c < JCE_CSM_MAX_CASCADES; ++c)
         sr->shadow_cache_valid[c] = false;   /* CSM cascade skip-cache */
+    sr->local_history_valid = 0;
     sr->shadow_cache_cascades = 0;           /* poison the global-clean key */
     sr->shadow_space_valid    = false;       /* CSM caster-space fit cache */
 

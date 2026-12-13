@@ -16,7 +16,7 @@ WHAT IT CHECKS
 1. The recipe is SINGLE-SOURCED: no tool re-declares DETERMINISM locally, and
    every tool that captures imports it.
 2. BGFX_NAME covers EXACTLY the backend set the ENGINE accepts, parsed out of
-   engine/src/renderer/jce_renderer.c.  A table that drifts from the engine
+   the shared renderer launch policy. A table that drifts from the engine
    cannot detect a fallback -- and an unlisted backend used to be waved
    through.
 3. actual_backend() anchors on the module tag.  The engine's LOG_TAG is
@@ -35,12 +35,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS = REPO_ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 
-RENDERER_C = REPO_ROOT / "engine" / "src" / "renderer" / "jce_renderer.c"
+BACKEND_POLICY = REPO_ROOT / "engine" / "src" / "renderer" / "jce_renderer_backend_policy_internal.h"
 # Every tool that LAUNCHES the engine to produce a number or an image.  All of
 # them must pin the same environment, or two "identical" runs are not identical.
 MEASURING_TOOLS = ("visual_diff.py", "render_parity.py", "perf_bench.py",
                    "benchmark_suite.py", "envshot.py", "frame_budget.py", "probe_scene_watch.py",
-                   "media_preview_probe.py", "build/jce_accept.py")
+                   "media_preview_probe.py", "build/jce_accept.py", "validation/passive_window.py")
 # The subset that PHOTOGRAPHS the engine.  Only these need the blank-frame
 # guard: a perf number cannot be blank, a screenshot can.
 CAPTURING_TOOLS = ("visual_diff.py", "render_parity.py", "envshot.py",
@@ -144,12 +144,13 @@ def fail(msg):
 
 def engine_backend_names():
     """The JCE_BACKEND strings the engine compares against, from its source."""
-    if not RENDERER_C.is_file():
+    if not BACKEND_POLICY.is_file():
         return None
-    text = RENDERER_C.read_text(encoding="utf-8", errors="replace")
-    names = set()
-    for m in re.finditer(r'strcmp\(\s*low\s*,\s*"([a-z0-9]+)"\s*\)\s*==\s*0', text):
-        names.add(m.group(1))
+    text = BACKEND_POLICY.read_text(encoding="utf-8", errors="replace")
+    names = set(re.findall(r'!strcmp\(name, "([a-z0-9]+)"\)', text))
+    prefixes = re.findall(r'!strncmp\(name, "([a-z]+-)", \d+\)', text)
+    tiers = re.findall(r'!strcmp\(tier, "([a-z]+)"\)', text)
+    names.update(prefix + tier for prefix in prefixes for tier in tiers)
     return names or None
 
 
@@ -229,7 +230,7 @@ def main():
     engine = engine_backend_names()
     if engine is None:
         fail("could not read the engine's accepted backend names from %s"
-             % RENDERER_C.relative_to(REPO_ROOT).as_posix())
+             % BACKEND_POLICY.relative_to(REPO_ROOT).as_posix())
     else:
         known = set(jd.BGFX_NAME) | set(n for n in jd.NO_ASSERTION if n)
         missing = engine - known
@@ -276,6 +277,15 @@ def main():
     refuses(gles, "opengl", "OpenGLES as a match for opengl")
     gl = decoy.replace("Direct3D 11", "OpenGL")
     refuses(gl, "opengles", "OpenGL as a match for opengles")
+
+    webgpu = decoy.replace("Direct3D 11", "WebGPU")
+    try:
+        if jd.assert_backend(webgpu, "webgpu") != "WebGPU":
+            fail("the WebGPU renderer name did not survive capture admission")
+    except RuntimeError as exc:
+        fail("a genuine WebGPU capture was rejected: %s" % exc)
+    refuses(gles, "webgpu", "a WebGL fallback for a requested WebGPU capture")
+    refuses(webgpu, "gles", "a WebGPU capture marked as a WebGL run")
 
     # 5. the blank-frame guard actually rejects a uniform frame
     W = H = 1600

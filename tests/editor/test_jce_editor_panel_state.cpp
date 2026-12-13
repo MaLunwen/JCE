@@ -8,6 +8,7 @@
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_toast.h"
 #include "ui/jce_editor_style.h"
+#include "ui/jce_editor_imgui_locale.h"
 #include "viewers/jce_file_viewer.h"
 #include <jce/os/core/jce_log.h>
 #include <jce/renderer/jce_renderer_caps.h>
@@ -22,7 +23,7 @@ int saved_count = 64, save_calls, shutdown_hierarchy, shutdown_viewer, shutdown_
 int shutdown_bundle_browser, init_console, shutdown_console;
 int init_assets_directory, shutdown_assets_directory;
 std::vector<std::string> shutdown_order;
-int warning_toasts, error_toasts;
+int warning_toasts, error_toasts, toolkit_locale_changes;
 struct Record { JceLogLevel level; std::string tag, message; };
 std::vector<Record> records;
 void observe(const JceLogRecord *record, void *)
@@ -40,7 +41,7 @@ void seed(bool found, uint32_t low, uint32_t high, int count)
     allow_save = true;
     saved_count = count;
     save_calls = 0;
-    warning_toasts = error_toasts = 0;
+    warning_toasts = error_toasts = toolkit_locale_changes = 0;
 }
 bool visible(JceEditorPanel panel)
 {
@@ -68,6 +69,7 @@ extern "C" bool jce_editor_config_set_ui_int(JceEditorConfig *, const char *key,
 { CHECK(std::strcmp(key, "panels.visible_count") == 0); saved_count = value; return true; }
 extern "C" JceLocale jce_editor_i18n_locale_from_code(const char *) { return JCE_LOCALE_EN; }
 extern "C" void jce_editor_i18n_set_locale(JceLocale) {}
+void ed_apply_imgui_locale() { ++toolkit_locale_changes; }
 extern "C" const char *jce_editor_i18n(const char *key) { return key; }
 extern "C" int jce_editor_theme_from_string(const char *) { return JCE_THEME_DARK; }
 extern "C" void jce_editor_apply_theme(int) {}
@@ -112,6 +114,7 @@ TEST_CASE("panel registry restores full-width masks and keeps append-only defaul
        Scene/Game/Toolbar slots must not inherit the absent zero bits. */
     seed(true, 0, 0, 3);
     jce_editor_panels_init();
+    CHECK(toolkit_locale_changes == 1);
     CHECK_FALSE(visible(JCE_PANEL_HIERARCHY));
     CHECK_FALSE(visible(JCE_PANEL_CONSOLE));
     CHECK(visible(JCE_PANEL_SCENE_VIEW));
@@ -220,7 +223,7 @@ TEST_CASE("Console mirrors each severity through real log sink and raises only w
 {
     jce_editor_console_clear();
     records.clear();
-    warning_toasts = error_toasts = 0;
+    warning_toasts = error_toasts = toolkit_locale_changes = 0;
     jce_log_set_level(JCE_LOG_LEVEL_DEBUG);
     jce_log_set_sink(observe, nullptr);
     jce_editor_console_log_level(JCE_CONSOLE_DEBUG, "fixture debug");

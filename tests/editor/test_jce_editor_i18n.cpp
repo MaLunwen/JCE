@@ -21,7 +21,9 @@
 #include <jce/os/core/jce_alloc.h>
 #include <jce/resource/jce_archive_writer.h>
 
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 TEST_CASE("locale_count is zero before init (locales are runtime-discovered)")
 {
@@ -191,4 +193,120 @@ TEST_CASE("installed labels and qualified keys are searchable across locales")
     CHECK(jce_editor_i18n_search_match(key, nullptr, "projet", &matched));
     CHECK(matched == fr_locale);
     CHECK(jce_editor_i18n_get_locale() == zh_locale);
+}
+
+TEST_CASE("expanded PAK catalogs resolve region tags and one-level language fallback")
+{
+    JceArchiveWriterConfig config = {};
+    config.emit_debug_paths = true;
+    JceArchiveWriter *writer = jce_archive_writer_create(&config);
+    REQUIRE(writer);
+    auto add = [&](const char *path, const char *json) {
+        REQUIRE(jce_archive_writer_add(writer, path, json, std::strlen(json)));
+    };
+    /* More than the old 32-locale limit; English deliberately added last. */
+    char path[48];
+    for (int i = 0; i < 34; ++i) {
+        std::snprintf(path, sizeof(path), "i18n/x_%02d.json", i);
+        add(path, R"({"value":"custom"})");
+    }
+    add("i18n/preview/es.json", R"({"menu.file":"shadowed preview"})");
+    add("i18n/preview/xp.json", R"({"_meta.nativeName":"Preview","menu.file":"Partial","extra":"Ignored"})");
+    add("i18n/preview/nested/xx.json", R"({"menu.file":"nested"})");
+    add("i18n/es.json", R"({"menu.save":"Guardar","menu.file":"Archivo"})");
+    add("i18n/es_419.json", R"({"_meta.nativeName":"Latinoam\u00e9rica","menu.save":"Guardar aqu\u00ed","toolbar.tip":"{menu.file}"})");
+    add("i18n/pt.json", R"({"_meta.fallback":"pt_br","menu.file":"Ficheiro"})");
+    add("i18n/pt_br.json", R"({"menu.save":"Salvar"})");
+    add("i18n/no.json", R"({"menu.file":"Fil"})");
+    add("i18n/zh_cn.json", R"({"menu.file":"F"})");
+    add("i18n/zh_tw.json", R"({"menu.file":"W"})");
+    std::string thai;
+    for (int i = 0; i < 3500; ++i) thai += "\xe0\xb8\x81"; // U+0E01
+    const std::string json = "{\"guide.long\":\"" + thai + "\",\"guide.expanded\":\"{guide.long}\"}";
+    add("i18n/th.json", json.c_str());
+    add("i18n/en.json", R"({"menu.file":"File","menu.save":"Save","menu.help":"Help"})");
+    size_t size = 0;
+    void *blob = nullptr;
+    REQUIRE(jce_archive_writer_finish(writer, &blob, &size));
+    JcePakArchive *pak = jce_pak_open(blob, size);
+    REQUIRE(pak);
+    REQUIRE(jce_editor_i18n_init(pak));
+
+    CHECK(jce_editor_i18n_locale_count() == 44);
+    const JceLocale latin = jce_editor_i18n_locale_from_code("es_419");
+    const auto xp = jce_editor_i18n_locale_from_code("xp");
+    REQUIRE(xp != JCE_LOCALE_EN);
+    CHECK(jce_editor_i18n_locale_preview_percent(xp) == 33); // one of three English UI keys
+    CHECK(jce_editor_i18n_locale_preview_percent(JCE_LOCALE_EN) == -1);
+    CHECK(jce_editor_i18n_locale_preview_percent(JCE_LOCALE_INVALID) == -1);
+    CHECK(jce_editor_i18n_locale_preview_percent(jce_editor_i18n_locale_from_code("es")) == -1);
+    CHECK(jce_editor_i18n_locale_from_code("xx") == JCE_LOCALE_EN);
+    jce_editor_i18n_set_locale(xp);
+    CHECK(std::strcmp(jce_editor_i18n("menu.file"), "Partial") == 0);
+    CHECK(std::strcmp(jce_editor_i18n("menu.help"), "Help") == 0);
+    CHECK(latin != JCE_LOCALE_EN);
+    CHECK(jce_editor_i18n_locale_from_code("ES-419") == latin);
+    CHECK(jce_editor_i18n_locale_from_code("es-MX") == latin);
+    CHECK(jce_editor_i18n_locale_from_code("es-Latn-MX") == latin);
+    CHECK(jce_editor_i18n_locale_from_code("pt-BR-u-nu-latn") == jce_editor_i18n_locale_from_code("pt_br"));
+    CHECK(jce_editor_i18n_locale_from_code("es-ES") != latin);
+    CHECK(jce_editor_i18n_locale_from_code("x_33") != JCE_LOCALE_EN);
+    CHECK(jce_editor_i18n_locale_from_code("nb-NO") == jce_editor_i18n_locale_from_code("no"));
+    CHECK(jce_editor_i18n_locale_from_code("zh-Hant-HK") == jce_editor_i18n_locale_from_code("zh_tw"));
+    CHECK(jce_editor_i18n_locale_from_code("not-a-catalog") == JCE_LOCALE_EN);
+    jce_editor_i18n_set_locale(latin);
+    CHECK(std::strcmp(jce_editor_i18n("menu.save"), "Guardar aqu\xc3\xad") == 0);
+    CHECK(std::strcmp(jce_editor_i18n("toolbar.tip"), "Archivo") == 0);
+    CHECK(std::strcmp(jce_editor_i18n("menu.help"), "Help") == 0);
+    CHECK(jce_editor_i18n_lookup_locale(latin, "menu.file") == nullptr);
+    jce_editor_i18n_set_locale(jce_editor_i18n_locale_from_code("pt-PT"));
+    CHECK(std::strcmp(jce_editor_i18n("menu.file"), "Ficheiro") == 0);
+    CHECK(std::strcmp(jce_editor_i18n("menu.save"), "Salvar") == 0);
+    jce_editor_i18n_set_locale(jce_editor_i18n_locale_from_code("pt-BR"));
+    CHECK(std::strcmp(jce_editor_i18n("menu.file"), "Ficheiro") == 0);
+    CHECK(std::strcmp(jce_editor_i18n("menu.help"), "Help") == 0);
+
+    jce_editor_i18n_set_locale(jce_editor_i18n_locale_from_code("th"));
+    CHECK(thai == jce_editor_i18n("guide.long"));
+    const std::string expanded = jce_editor_i18n("guide.expanded");
+    CHECK(expanded.size() > 1024u);
+    CHECK(thai.starts_with(expanded));
+    CHECK(expanded.size() % 3 == 0u); // A buffer limit never splits the codepoint.
+
+    jce_editor_i18n_shutdown();
+    jce_pak_close(pak);
+    jce_free(blob);
+    jce_archive_writer_destroy(writer);
+}
+
+TEST_CASE("long localized widget labels keep the full ID and every combo item")
+{
+    std::string visible;
+    for (int i = 0; i < 500; ++i) visible += "\xE0\xB8\x81";  // Thai ko kai
+    const std::string suffix = "control";
+    const char *label = jce_editor_i18n_id(visible.c_str(), suffix.c_str());
+    CHECK(std::string(label) == visible + "###control." + visible);
+
+    const char *choices[] = {visible.c_str(), "second", visible.c_str(), "fourth"};
+    const char *list = jce_editor_i18n_combo(choices, 4);
+    for (auto choice : choices) {
+        REQUIRE(std::strcmp(list, choice) == 0);
+        list += std::strlen(list) + 1;
+    }
+    CHECK(*list == 0);
+    CHECK(jce_editor_i18n_combo(nullptr, 0)[1] == 0);
+    jce_editor_i18n_shutdown();
+}
+
+TEST_CASE("Arabic UI labels and combo choices preserve logical lookup and stable IDs")
+{
+    const char *logical = "\xD9\x84\xD8\xA7";
+    const char *shaped = "\xEF\xBB\xBB";
+    CHECK(std::string(jce_editor_i18n(logical)) == logical);
+    CHECK(std::string(jce_editor_i18n_id(logical, "field")) ==
+          std::string(shaped) + "###field." + logical);
+    const char *keys[] = {logical, "English"};
+    const char *combo = jce_editor_i18n_combo(keys, 2);
+    REQUIRE(std::string(combo) == shaped);
+    CHECK(std::string(combo + std::strlen(combo) + 1) == "English");
 }

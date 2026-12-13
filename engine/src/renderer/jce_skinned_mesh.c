@@ -7,6 +7,7 @@
 #include "jce_pick_capability_internal.h"
 #include "jce_pick_geometry_internal.h"
 #include "jce_skinned_mesh_deform_internal.h"
+#include "jce_pbr_mesh_internal.h"
 #include "jce_view_wireframe_internal.h"
 #include "jce_upload_metrics.h"
 #include "jce_mesh_index_data.h"
@@ -32,7 +33,7 @@ struct JceSkinnedMesh {
     uint32_t num_verts;
     uint32_t num_indices;
     uint32_t num_wf_indices;
-    bool     is_skinned;  /* true = JceSkinnedVertex, false = JcePbrVertex */
+    bool     is_skinned;  /* true for JceSkinnedVertex, else a static PBR layout */
 
     /* In-asset auto-LOD index buffers (large-world-opt P1 #6).  Each level
      * shares THIS mesh's vertex buffer (vbh) and binds a reduced index set so a
@@ -72,10 +73,18 @@ struct JceSkinnedMesh {
 /* Vertex layout helpers                                               */
 /* ================================================================== */
 
-static void init_pbr_layout(bgfx_vertex_layout_t *layout)
+static void init_pbr_layout(bgfx_vertex_layout_t *layout, bool extended)
 {
     bgfx_vertex_layout_begin(layout, bgfx_get_renderer_type());
     jce_vertex_layout_add_pbr_base(layout);
+    if (extended) {
+        bgfx_vertex_layout_add(layout, BGFX_ATTRIB_TEXCOORD1, 2,
+                               BGFX_ATTRIB_TYPE_FLOAT, false, false);
+        bgfx_vertex_layout_add(layout, BGFX_ATTRIB_TEXCOORD2, 2,
+                               BGFX_ATTRIB_TYPE_FLOAT, false, false);
+        bgfx_vertex_layout_add(layout, BGFX_ATTRIB_COLOR0, 4,
+                               BGFX_ATTRIB_TYPE_FLOAT, false, false);
+    }
     bgfx_vertex_layout_end(layout);
 }
 
@@ -270,13 +279,12 @@ JceSkinnedMesh *jce_skinned_mesh_create(
     return m;
 }
 
-JceSkinnedMesh *jce_pbr_mesh_create(
-    const JcePbrVertex *vertices, uint32_t num_verts,
-    const uint32_t *indices, uint32_t num_indices,
-    bool retain_cpu)
+static JceSkinnedMesh *create_pbr_mesh(
+    const void *vertices, uint32_t num_verts,
+    const uint32_t *indices, uint32_t num_indices, bool retain_cpu, bool extended)
 {
-    if (!vertices || num_verts == 0 ||
-        num_verts > UINT32_MAX / sizeof(JcePbrVertex) ||
+    const uint32_t stride = extended ? sizeof(JcePbrExtendedVertex) : sizeof(JcePbrVertex);
+    if (!vertices || num_verts == 0 || num_verts > UINT32_MAX / stride ||
         (indices && num_indices > UINT32_MAX / sizeof(*indices)))
         return NULL;
 
@@ -284,36 +292,48 @@ JceSkinnedMesh *jce_pbr_mesh_create(
     if (!m) return NULL;
     sm_init_handles(m);
 
-    init_pbr_layout(&m->layout);
+    init_pbr_layout(&m->layout, extended);
     m->num_verts   = num_verts;
     m->num_indices = num_indices;
     m->is_skinned  = false;
 
-    /* Morph deform: optionally retain an undeformed CPU copy (FEATURE 3.1).
-     * JcePbrVertex has the same pos@0 / normal@12 offsets as the skinned
-     * vertex, but a different (smaller) stride. */
+    /* Morphing copies the full source stride and only changes its base pose. */
     if (retain_cpu) {
-        uint32_t bytes = num_verts * (uint32_t)sizeof(JcePbrVertex);
+        uint32_t bytes = num_verts * stride;
         m->base_cpu = JCE_MALLOC(bytes);
         if (m->base_cpu) {
             memcpy(m->base_cpu, vertices, bytes);
-            m->stride        = (uint32_t)sizeof(JcePbrVertex);
+            m->stride        = stride;
             m->pos_offset    = (uint32_t)offsetof(JcePbrVertex, pos);
             m->normal_offset = (uint32_t)offsetof(JcePbrVertex, normal);
         }
     }
 
-    if (!sm_create_buffers(m, vertices, (uint32_t)sizeof(*vertices), indices)) {
+    if (!sm_create_buffers(m, vertices, stride, indices)) {
         jce_skinned_mesh_destroy(m);
         return NULL;
     }
 
     if (!jce_pick_gpu_readback_available())
-        retain_pick_source(m, vertices, (uint32_t)sizeof(*vertices), indices);
+        retain_pick_source(m, vertices, stride, indices);
 
     LOG_DEBUG(LOG_TAG, "created PBR mesh: %u verts, %u indices",
               num_verts, num_indices);
     return m;
+}
+
+JceSkinnedMesh *jce_pbr_mesh_create(
+    const JcePbrVertex *vertices, uint32_t num_verts,
+    const uint32_t *indices, uint32_t num_indices, bool retain_cpu)
+{
+    return create_pbr_mesh(vertices, num_verts, indices, num_indices, retain_cpu, false);
+}
+
+JceSkinnedMesh *jce_pbr_mesh_create_extended(
+    const JcePbrExtendedVertex *vertices, uint32_t num_verts,
+    const uint32_t *indices, uint32_t num_indices, bool retain_cpu)
+{
+    return create_pbr_mesh(vertices, num_verts, indices, num_indices, retain_cpu, true);
 }
 
 void jce_skinned_mesh_destroy(JceSkinnedMesh *mesh)
@@ -722,17 +742,29 @@ uint32_t jce_skinned_mesh_add_lod(JceSkinnedMesh *mesh,
         return mesh->lod_count;
     if (mesh->lod_count >= JCE_SM_MAX_LOD)
         return mesh->lod_count;
-    /* Every LOD index must address the shared base vertex buffer. */
-    for (uint32_t i = 0; i < num_indices; ++i)
-        if (indices[i] >= mesh->num_verts)
-            return mesh->lod_count;
+    if (num_indices > UINT32_MAX / sizeof(uint32_t)) return mesh->lod_count;
+    uint32_t max_index = 0;
+    for (uint32_t i = 0; i < num_indices; ++i) {
+        if (indices[i] >= mesh->num_verts) return mesh->lod_count;
+        if (indices[i] > max_index) max_index = indices[i];
+    }
 
-    const bgfx_memory_t *imem =
-        bgfx_copy(indices, num_indices * (uint32_t)sizeof(uint32_t));
-    const uint64_t payload_bytes_1 = imem ? imem->size : 0u;
+    // 0xffff is the restart index on 16-bit backends. Keep it addressable in 32 bits.
+    const bool compact = max_index < UINT16_MAX;
+    const bgfx_memory_t *imem;
+    if (compact) {
+        imem = bgfx_alloc(num_indices * (uint32_t)sizeof(uint16_t));
+        if (!imem) return mesh->lod_count;
+        uint16_t *dst = (uint16_t *)imem->data;
+        for (uint32_t i = 0; i < num_indices; ++i) dst[i] = (uint16_t)indices[i];
+    } else {
+        imem = bgfx_copy(indices, num_indices * (uint32_t)sizeof(uint32_t));
+        if (!imem) return mesh->lod_count;
+    }
+    const uint32_t payload_bytes = imem->size;
     bgfx_index_buffer_handle_t ibh =
-        bgfx_create_index_buffer(imem, BGFX_BUFFER_INDEX32);
-    jce_upload_metrics_record(JCE_UPLOAD_STATIC_INDEX, payload_bytes_1,
+        bgfx_create_index_buffer(imem, compact ? BGFX_BUFFER_NONE : BGFX_BUFFER_INDEX32);
+    jce_upload_metrics_record(JCE_UPLOAD_STATIC_INDEX, payload_bytes,
         ibh.idx != UINT16_MAX);
     if (ibh.idx == UINT16_MAX) return mesh->lod_count;  /* pool exhausted: skip */
 

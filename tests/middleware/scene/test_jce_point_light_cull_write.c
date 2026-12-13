@@ -8,6 +8,7 @@
 #undef LOG_TAG
 #include "middleware/scene/jce_sr_internal.h"
 #include <jce/renderer/jce_lighting_system.h>
+#include "renderer/jce_lighting_system_internal.h"
 
 typedef struct PointWriteObservation {
     unsigned sets;

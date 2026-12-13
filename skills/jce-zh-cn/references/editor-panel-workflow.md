@@ -143,14 +143,22 @@ Play 临时显示设置由既有 Play host 和私有
 
 隔离项目的 RenderSettings 必须验证实际 active ISOLATED VFS，通过公共文件字节及既有 JSON-memory parser 读取；拒绝时不能重试 CWD 宿主文件。合法 VFS 不要求旧 convenience-reader 回调。保留 HOST source/cooked 降级及质量覆盖，在 DIST 中按上下文区分文件、仅质量配置与默认值。1MiB 只限制调用方复制分配，不能限制 PAK open 的提前解压。回归使用真实 PAK、冲突 CWD、实际 active-FS 切换、缺失/损坏内容及旧宿主派发负控；这些属于 CPU 内容证据，不证明 GUI 或像素。
 
-既有 Editor update 在 NewFrame 前通过无状态 viewport-work helper，将公共窗口 flags 同步到 ImGui AddFocusEvent。当前 ImGui 的 AppFocusLost 会在 EndFrame 清除，不能缓存持续的原生焦点；连续后台帧必须重新观测。窗口查询失败时不编造焦点，显式正尺寸捕获保留入口。以真实 ImGui 队列验证实际 preframe 接线及缺失同步/旧可见性负控；OS 操作与 GPU/呈现实测单独验收。
+编辑器在 NewFrame 前将原生窗口输入焦点同步到 ImGui。EndFrame 会清除
+AppFocusLost，下一帧继续读取窗口标志。Scene 和 Game 面板使用有限正尺寸与
+裁剪区域决定绘制，可见窗口失焦后仍逐帧渲染。显式捕获可在几何验证后绕过
+裁剪，可绘帧也继续处理既有的 probe 维护。分别验证输入事件、视口选择与
+维护调用，原生显示另做验证。
 
-停止编辑时，活动/空闲/后台默认分别为 60/30/5 Hz；两秒无输入后进入空闲，Play 失焦默认 15 Hz。停止状态与 Play 消费同一可选后台保存设置，Play 使用其专属默认值。Editor 私有 adapter 将空闲、暂停、后台限制与有效 active 或 project×preview 正 cap 取最小值，初始 begin、手动暂停后失焦也不能反向升帧。0 表示该项不加限制，不能抹掉另一个正 cap；全0才不限速。始终从原始偏好和合成 running cap 重算，不用临时目标污染恢复。保存值和通用 Runtime policy 不变。authoring 与 Play 复用引擎既有 deadline owner，有效目标未变时不逐帧重调 FPS setter 或重设 deadline。临时失焦/暂停期间更新 preview cap，释放时恢复新合成的运行 FPS。原生呈现频率和 GPU 开销须另行实测。
+编辑状态和 Play 预览的默认上限均为 60 Hz。两秒无输入后进入空闲。
+空闲与后台的默认值均为 0，继承活动帧率或有效的工程/Play 预览上限；
+两种状态共用同一已保存的后台偏好。用户显式设置正上限时适用较小的
+有效正值。Play 中暂停或失焦时仍保留工程约束。沿用引擎现有帧节奏计时器，
+仅在目标变化时设置 FPS。临时上限解除后恢复最新合成的运行帧率。
 
 使用实际 presentation/cadence owner 与接线控制；以下命令需要兼容的编辑器测试树和编译环境：
 
 ```bash
-python scripts/jce.py test --suite editor --filter "^test_jce_editor_(play_presentation|cadence(_old_apply|_old_shared_background|_missing_preview_cap)?)$"
+python scripts/jce.py test --suite editor --filter "^test_jce_editor_(play_presentation|cadence(_old_apply|_wrong_background|_missing_preview_cap|_old_temporary_caps|_old_initial_caps|_old_pause_caps|_old_limits)?)$"
 python -B -m unittest tools.tests.test_editor_play_presentation -v
 ```
 
@@ -246,15 +254,14 @@ CPU 布局、命中与保存证据不证明物理重复 Play 像素、字体/图
 
 ## 编辑工作量测量
 
-停止状态默认active60/idle30/unfocused5Hz，并消费保存覆盖；两秒无输入后进入idle。
-这些是帧上限，不是dirty-only渲染。focused可见Scene与Game每个获准UI帧分别绘制，
-即使未Play；后台dock tab的ImGui Begin=false则不执行内容。普通失焦经AppFocusLost
-拒绝viewport 3D，但UI仍可按后台上限提交。最小化、OS暂停或零drawable跳整段render；
-CPU进程/Build/Test维护、输入及trace轮询继续独立处理。
+记录正常负载时，分别覆盖可见聚焦、可见失焦、停止、Play、最小化与恢复。
+Scene 和 Game 在各自可见的合格 UI 帧上独立渲染。隐藏的 dock tab 会在
+ImGui Begin 返回 false 时跳过内容。可见失焦帧继续绘制，空闲与后台默认沿用
+活动或 Play 上限。最小化、OS 暂停或无 drawable 时跳过宿主的普通渲染。
+CPU 进程、Build/Test 维护、输入与 trace 轮询沿用各自的处理路径。
 
-非空`JCE_KPI_FRAME_LOG`、`JCE_KPI_DRAW_LOG`或显式Game捕获会让clipped/unfocused
-viewport继续工作，改变普通后台负载。其capture观测须与普通idle/active/background/
-minimized对照分开。`JCE_EDITOR_CADENCE_DIAG=1`提供有界mode/rate/flags/VSync转换，
+显式捕获及 FrameLog/DrawLog 的捕获模式可使已裁剪的视口工作。应分别记录
+默认诊断与自然负载模式。`JCE_EDITOR_CADENCE_DIAG=1`提供有界mode/rate/flags/VSync转换，
 不触发上述viewport覆盖。固定尺寸复用offscreen target，真实panel/dynres改变会create/
 retire；可用serial/size/生命周期与中央accepted submit事件定位CPU工作量。当前没有
 独立canonical backbuffer-reset计数。provider计时/资源快照是锁存观测，不是present或
@@ -265,3 +272,13 @@ sprite、真实字形和命中顺序，再消费Build Profiles/Recheck/Report/St
 Input Manager绑定编辑保存、Fonts真实Ink Free/降级、Asset/Bundle预览及作者配置的
 shadow/grass。仅菜单可见或CPU owner通过不证明这些物理操作。性能对照关闭其他渲染
 应用，绑定进程birth/adapter LUID；保留DWM身份/查询可用性，不能据同步升高推断合成原因。
+
+## 从桌面打开和拖入文件
+
+可以把项目目录、项目清单、场景或场景 Bundle 拖到编辑器。切换文档前先停止 Play；
+有未保存的场景修改时，可以保存、放弃或取消。同批次可带普通文件，文档打开成功后会显示这些文件的预览。
+多选普通文件拖到编辑器可逐个预览。拖到当前可见的资源浏览器，则会将文件复制到当前项目正在显示的资源目录。
+重名文件保留原件，并为副本编号。拖入普通目录会在资源浏览器中临时浏览该目录。
+系统“打开方式”和命令行文件参数都可以打开文档或预览。完整的类型及路径限制见 README 的桌面打开章节。
+
+将项目资源目录中的网格拖到场景画布，可放置在落点；把纹理或材质拖到已有网格上可赋值，拖入 HDR 可设置天空盒。场景编辑支持撤销。外部目录或此处无法应用的文件会转入文件预览。

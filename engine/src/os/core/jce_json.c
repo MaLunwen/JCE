@@ -12,8 +12,9 @@
  * function pointers, so any tree allocated before the swap is later freed by
  * cJSON_Delete through the NEW free — a cross-allocator free, i.e. exactly
  * the P0 class this audit already had to fix twice elsewhere.  Several TUs
- * still call cJSON directly (scene, resource, ai_dispatch), so a lazy
- * "install on first facade call" cannot guarantee it wins the race against
+ * still allocate/build/print nodes through cJSON directly (scene/resource),
+ * although parsing now shares the Core guard. A lazy "install on first
+ * facade call" cannot guarantee it wins the race against
  * the first allocation.
  *
  * The safe fix is to install the hooks exactly once BEFORE any cJSON
@@ -26,6 +27,8 @@
 #include "jce/os/core/jce_filesystem.h"
 #include "jce/os/core/jce_log.h"
 #include "jce/os/core/jce_path.h"
+#include <jce/os/core/jce_thread.h>
+#include <jce/os/core/jce_alloc.h>
 
 #include <cjson/cJSON.h>
 #include <SDL3/SDL.h>
@@ -41,9 +44,9 @@
 /* Thread-local rather than a plain static because asset loads parse JSON on
  * worker threads: a global record would be a data race AND would routinely
  * hand the main thread some other load's failure.  This is also why cJSON's
- * cJSON_GetErrorPtr() is not used — that one IS a plain global; the *Opts
- * parse entry points hand the same pointer back per call, so we take it from
- * there instead. */
+ * cJSON_GetErrorPtr() is not used. The *Opts parse entry points return an
+ * error pointer per call; their otherwise unused global error writes are
+ * serialized by the shared parse epoch below. */
 #ifdef _MSC_VER
 static __declspec(thread) char   tl_err[192]   = {0};
 static __declspec(thread) size_t tl_err_offset = (size_t)-1;
@@ -121,6 +124,132 @@ static void s_log_failure(const char *path)
         LOG_ERROR(LOG_TAG, "'%s': %s", path, tl_err);
 }
 
+/* A parse epoch owns one blocking mutex for every admitted parser and waiter.
+ * Unlike Engine-session services this must work before Engine init and after
+ * shutdown for standalone SDK callers. Optional explicit hosts retain it
+ * across calls; the last host/borrower retires it after unlock. Inactive
+ * epochs retain no heap resource. Only short
+ * admission/publication uses this state guard, never parsing or mutex waiting.
+ * Frozen allocator hooks/locale and independent document ownership remain
+ * caller constraints. */
+struct JceJsonParserLease {
+    JceMutex *mutex;
+};
+static struct {
+    SDL_AtomicInt state_lock;
+    JceMutex *mutex;
+    size_t borrowers;
+    size_t hosts;
+} s_parse_epoch;
+
+static void s_parse_state_lock(void)
+{
+    while (!SDL_CompareAndSwapAtomicInt(&s_parse_epoch.state_lock, 0, 1))
+        SDL_Delay(0);
+}
+
+static void s_parse_state_unlock(void)
+{
+    SDL_SetAtomicInt(&s_parse_epoch.state_lock, 0);
+}
+
+/* Called only under the admission state guard. */
+static JceMutex *s_parse_detach_unused(void)
+{
+    JceMutex *mutex = NULL;
+    if (!s_parse_epoch.hosts && !s_parse_epoch.borrowers) {
+        mutex = s_parse_epoch.mutex;
+        s_parse_epoch.mutex = NULL;
+    }
+    return mutex;
+}
+
+JceJsonParserLease *jce_json_parser_acquire(void)
+{
+    s_err_clear();
+    JceJsonParserLease *lease = jce_malloc(sizeof(*lease));
+    if (!lease) {
+        s_err_set_io("cannot allocate JSON parser lease");
+        return NULL;
+    }
+    bool admitted = false;
+    s_parse_state_lock();
+    if (!s_parse_epoch.mutex)
+        s_parse_epoch.mutex = jce_mutex_create();
+    if (s_parse_epoch.mutex && s_parse_epoch.hosts != (size_t)-1) {
+        ++s_parse_epoch.hosts;
+        lease->mutex = s_parse_epoch.mutex;
+        admitted = true;
+    }
+    s_parse_state_unlock();
+    if (!admitted) {
+        jce_free(lease);
+        s_err_set_io("cannot create or retain JSON parser mutex");
+        return NULL;
+    }
+    return lease;
+}
+
+void jce_json_parser_release(JceJsonParserLease **owner)
+{
+    if (!owner || !*owner) return;
+    JceJsonParserLease *lease = *owner;
+    *owner = NULL;
+    s_parse_state_lock();
+    --s_parse_epoch.hosts;
+    JceMutex *retired = s_parse_detach_unused();
+    s_parse_state_unlock();
+    if (retired) jce_mutex_destroy(retired);
+    jce_free(lease);
+}
+
+static JceMutex *s_parse_borrow(void)
+{
+    JceMutex *mutex = NULL;
+    s_parse_state_lock();
+    if (!s_parse_epoch.mutex)
+        s_parse_epoch.mutex = jce_mutex_create();
+    if (s_parse_epoch.mutex && s_parse_epoch.borrowers != (size_t)-1) {
+        mutex = s_parse_epoch.mutex;
+        ++s_parse_epoch.borrowers; /* Includes callers blocked on this mutex. */
+    }
+    s_parse_state_unlock();
+    if (mutex) jce_mutex_lock(mutex);
+    return mutex;
+}
+
+static void s_parse_retire(JceMutex *mutex)
+{
+    JceMutex *retired = NULL;
+    jce_mutex_unlock(mutex);
+    s_parse_state_lock();
+    --s_parse_epoch.borrowers;
+    retired = s_parse_detach_unused();
+    s_parse_state_unlock();
+    /* A fresh epoch may begin; nobody can still borrow this retired mutex. */
+    if (retired) jce_mutex_destroy(retired);
+}
+
+/* False means admission failed, distinct from an admitted malformed document.
+ * File callers must release their bytes and refuse rather than misreporting a
+ * parser error or retrying through an unlocked fallback. */
+static bool s_parse_guarded(const char *text, size_t len, bool terminated,
+                            JceJson **out, const char **end)
+{
+    JceMutex *mutex = s_parse_borrow();
+    *out = NULL;
+    if (!mutex) {
+        /* Admission failure supersedes a malformed first VFS attempt. */
+        s_err_clear();
+        s_err_set_io("cannot create or borrow JSON parser mutex");
+        return false;
+    }
+    *out = terminated ? cJSON_ParseWithOpts(text, end, 0)
+                      : cJSON_ParseWithLengthOpts(text, len, end, 0);
+    s_parse_retire(mutex);
+    return true;
+}
+
 /* ── Lifecycle ─────────────────────────────────────────────────────── */
 
 JceJson *jce_json_parse(const char *text, size_t len)
@@ -132,9 +261,8 @@ JceJson *jce_json_parse(const char *text, size_t len)
     }
 
     const char *end = NULL;
-    JceJson    *j   = (len == 0)
-                    ? cJSON_ParseWithOpts(text, &end, 0)
-                    : cJSON_ParseWithLengthOpts(text, len, &end, 0);
+    JceJson *j = NULL;
+    if (!s_parse_guarded(text, len, len == 0, &j, &end)) return NULL;
     if (!j) s_err_set_parse(text, len ? len : strlen(text), end);
     return j;
 }
@@ -153,7 +281,7 @@ JceJson *jce_json_parse_strict(const char *text, size_t len)
     if (len == 0)
         len = strlen(text);
     limit = text + len;
-    j = cJSON_ParseWithLengthOpts(text, len, &end, 0);
+    if (!s_parse_guarded(text, len, false, &j, &end)) return NULL;
     if (!j) {
         s_err_set_parse(text, len, end);
         return NULL;
@@ -190,8 +318,12 @@ JceJson *jce_json_parse_file(const char *path)
         void     *vbuf = jce_fs_host_read_all(path, &sz);
         if (vbuf) {
             const char *end = NULL;
-            JceJson    *j   = cJSON_ParseWithLengthOpts((const char *)vbuf,
-                                                        (size_t)sz, &end, 0);
+            JceJson *j = NULL;
+            if (!s_parse_guarded((const char *)vbuf, (size_t)sz, false,
+                                  &j, &end)) {
+                jce_fs_buffer_free(vbuf);
+                return NULL;
+            }
             /* Must read the buffer before it is released. */
             if (!j) s_err_set_parse((const char *)vbuf, (size_t)sz, end);
             jce_fs_buffer_free(vbuf);
@@ -239,7 +371,11 @@ JceJson *jce_json_parse_file(const char *path)
     buf[nread] = '\0';
 
     const char *end = NULL;
-    JceJson    *j   = cJSON_ParseWithLengthOpts(buf, nread, &end, 0);
+    JceJson *j = NULL;
+    if (!s_parse_guarded(buf, nread, false, &j, &end)) {
+        SDL_free(buf);
+        return NULL;
+    }
     if (j) s_err_clear();  /* a VFS miss on the way here is not a failure */
     else   s_err_set_parse(buf, nread, end);
     SDL_free(buf);

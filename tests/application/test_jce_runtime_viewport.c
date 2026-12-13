@@ -19,8 +19,36 @@ static const char source[] =
 static JceScene *scene;
 static JceEntity entity;
 static JceRuntime *active_runtime;
+#ifdef JCE_IDENTITY_OBSERVE_VM
+/* Forward the real private dependency, observing the complete constructor's
+ * immutable declaration before actual VM installation and Lua on_start. */
+#undef rt_script_install_vm
+extern void rt_script_install_vm(JceRuntime *runtime);
+static JceProjectIdentityStatus expected_identity_status;
+static const char *expected_identity_id;
+static unsigned observed_vm_install;
+static JceProjectIdentityStatus observed_identity_status;
+static char observed_identity_id[JCE_PROJECT_IDENTITY_CAPACITY];
+void identity_observe_script_install(JceRuntime *runtime)
+{
+    observed_identity_status = jce_runtime_project_identity(
+        runtime, observed_identity_id, sizeof(observed_identity_id));
+    ++observed_vm_install;
+    rt_script_install_vm(runtime);
+}
+static void check_identity_before_vm(void)
+{
+    TEST_ASSERT_EQUAL_INT(expected_identity_status, observed_identity_status);
+    TEST_ASSERT_EQUAL_STRING(expected_identity_id ? expected_identity_id : "", observed_identity_id);
+}
+#endif
+
 void setUp(void)
 {
+#ifdef JCE_IDENTITY_OBSERVE_VM
+    expected_identity_status = JCE_PROJECT_IDENTITY_ABSENT;
+    expected_identity_id = ""; observed_vm_install = 0;
+#endif
     TEST_ASSERT_TRUE(jce_fs_host_write_all(SCRIPT_FILE,source,sizeof source-1u));
     scene=jce_scene_create(); TEST_ASSERT_NOT_NULL(scene);
     entity=jce_scene_create_entity(scene,"viewport-probe");
@@ -103,9 +131,82 @@ static void legacy_and_unknown_options_tail_keep_their_declared_contract(void)
     TEST_ASSERT_NOT_NULL(rt);observed(1024,512,0,0);jce_runtime_destroy(rt);active_runtime=NULL;
     rt=create(NULL,0);TEST_ASSERT_NOT_NULL(rt);observed(0,0,0,0);jce_runtime_destroy(rt);active_runtime=NULL;
 }
+
+static void identity_is_copied_before_vm_and_legacy_starts_absent(void)
+{
+    char input[] = "0123456789abcdef0123456789abcdef";
+    const char expected[] = "0123456789abcdef0123456789abcdef";
+    JceRuntimeDesc desc={0}; desc.scene=scene; desc.enable_physics=false;
+    JceRuntimeCreateOptions options={800,450};
+#ifdef JCE_IDENTITY_OBSERVE_VM
+    expected_identity_status = JCE_PROJECT_IDENTITY_VALID;
+    expected_identity_id = expected;
+#endif
+    active_runtime = jce_runtime_create_with_identity(&desc,NULL,&options,sizeof(options),
+        JCE_PROJECT_IDENTITY_VALID,input,32);
+    TEST_ASSERT_NOT_NULL(active_runtime); observed(800,450,0,0);
+#ifdef JCE_IDENTITY_OBSERVE_VM
+    check_identity_before_vm();
+#endif
+    memset(input,'f',32); char id[33];
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_VALID,
+        jce_runtime_project_identity(active_runtime,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING(expected,id);
+    jce_runtime_step(active_runtime,1.0f/60.0f);
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_VALID,
+        jce_runtime_project_identity(active_runtime,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING(expected,id);
+#ifdef JCE_IDENTITY_OBSERVE_VM
+    TEST_ASSERT_EQUAL_UINT(1,observed_vm_install);
+    expected_identity_status = JCE_PROJECT_IDENTITY_ABSENT;
+    expected_identity_id = "";
+#endif
+    jce_runtime_destroy(active_runtime); active_runtime=NULL;
+    TEST_ASSERT_NOT_NULL(create(NULL,0));
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_ABSENT,
+        jce_runtime_project_identity(active_runtime,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("",id);
+}
+
+static void unavailable_identity_never_breaks_ordinary_runtime(void)
+{
+    const JceProjectIdentityStatus inputs[] = {JCE_PROJECT_IDENTITY_INVALID,
+        JCE_PROJECT_IDENTITY_CONFLICT,JCE_PROJECT_IDENTITY_VALID,
+        JCE_PROJECT_IDENTITY_VALID,JCE_PROJECT_IDENTITY_ABSENT,
+        (JceProjectIdentityStatus)99};
+    const char *ids[] = {NULL,NULL,"bad",NULL,"0123456789abcdef0123456789abcdef",NULL};
+    const size_t sizes[] = {0,0,3,32,32,0};
+    for (unsigned i=0;i<sizeof(inputs)/sizeof(inputs[0]);++i) {
+        JceRuntimeDesc desc={0};desc.scene=scene;desc.enable_physics=false;
+        const JceProjectIdentityStatus expected = i==1 ? JCE_PROJECT_IDENTITY_CONFLICT
+                                                     : JCE_PROJECT_IDENTITY_INVALID;
+#ifdef JCE_IDENTITY_OBSERVE_VM
+        expected_identity_status=expected; expected_identity_id="";
+#endif
+        active_runtime=jce_runtime_create_with_identity(&desc,NULL,NULL,0,
+            inputs[i],ids[i],sizes[i]);
+        TEST_ASSERT_NOT_NULL(active_runtime); char id[33]="poison";
+#ifdef JCE_IDENTITY_OBSERVE_VM
+        check_identity_before_vm();
+#endif
+        TEST_ASSERT_EQUAL_INT(expected,jce_runtime_project_identity(active_runtime,id,sizeof(id)));
+        TEST_ASSERT_EQUAL_STRING("",id);
+        TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+            jce_runtime_project_identity(active_runtime,id,sizeof(id)-1));
+        jce_runtime_step(active_runtime,1.0f/60.0f);
+        jce_runtime_destroy(active_runtime);active_runtime=NULL;
+    }
+    char id[33]="poison";
+    TEST_ASSERT_EQUAL_INT(JCE_PROJECT_IDENTITY_INVALID,
+        jce_runtime_project_identity(NULL,id,sizeof(id)));
+    TEST_ASSERT_EQUAL_STRING("",id);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(identity_is_copied_before_vm_and_legacy_starts_absent);
+    RUN_TEST(unavailable_identity_never_breaks_ordinary_runtime);
     RUN_TEST(initial_extent_precedes_on_start_and_outside_pointer_steps);
     RUN_TEST(resize_notifies_layout_without_a_simulation_tick);
     RUN_TEST(invalid_values_clear_extent_without_making_pointer_valid);

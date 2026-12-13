@@ -10,6 +10,9 @@
 #include "jce_asset_cooker.h"
 #include "jce_bundle_contract_internal.h"
 #include "jce_cook_policy.h"
+#include "jce_media_source.h"
+#include "jce_audio_import_settings.h"
+#include "media/midi/jce_midi_sequence.h"
 
 #include <xxhash.h>
 /* cgltf is the engine's single glTF authority -- used here ONLY to probe an
@@ -66,7 +69,7 @@ static cJSON *cook_read_import_json(const char *vpath,
     uint8_t *buf = read_asset(sp, resource_root, resolve_fn, resolve_user,
                               emap, &sz);
     if (!buf) return NULL;
-    cJSON *root = cJSON_ParseWithLength((const char *)buf, sz);
+    cJSON *root = sz ? jce_json_parse((const char *)buf, sz) : NULL;
     JCE_FREE(buf);
     return root;
 }
@@ -85,7 +88,7 @@ static cJSON *cook_read_import_json(const char *vpath,
  *
  * A parse failure returns false so a malformed/unusual input keeps the exact
  * pre-existing behaviour (hand it to assimp and let that path report). */
-static bool gltf_assimp_roundtrip_is_lossy(const uint8_t *raw, size_t raw_size)
+static bool gltf_preserve_source(const uint8_t *raw, size_t raw_size, bool preserve_glb)
 {
     cgltf_options options;
     cgltf_data   *data = NULL;
@@ -93,6 +96,14 @@ static bool gltf_assimp_roundtrip_is_lossy(const uint8_t *raw, size_t raw_size)
     if (cgltf_parse(&options, raw, (cgltf_size)raw_size, &data)
             != cgltf_result_success || !data)
         return false;
+
+    /* An authored runtime GLB can opt out of additional LOD/meshlet streams.
+     * Still parse and validate it before bypassing the converter. */
+    if (preserve_glb && data->file_type == cgltf_file_type_glb &&
+        cgltf_validate(data) == cgltf_result_success) {
+        cgltf_free(data);
+        return true;
+    }
 
     bool lossy = (data->skins_count > 0) || (data->animations_count > 0);
     for (cgltf_size m = 0; !lossy && m < data->meshes_count; ++m) {
@@ -119,7 +130,13 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
 {
     if (out_size) *out_size = raw_size;
     if (st) { st->failed = false; st->err[0] = '\0'; }
-    if (!raw || raw_size == 0) return raw;
+    if (!raw || raw_size == 0) {
+        if (st && jce_media_source(vpath) != JCE_MEDIA_OTHER) {
+            st->failed = true;
+            snprintf(st->err, sizeof(st->err), "empty media source");
+        }
+        return raw;
+    }
 
     CookClass cls = jce_bundle_classify_cook(vpath);
     if (cls == COOK_CLASS_NONE) return raw;
@@ -130,6 +147,10 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
      * compression (BC3/ASTC) is also lossy-corrupted for a precision LUT.
      * Return the raw bytes untouched so the PAK contains a plain PNG. */
     if (cls == COOK_CLASS_TEXTURE && jce_cook_path_is_lut(vpath)) {
+        if (st && jce_media_source(vpath) == JCE_MEDIA_HEIF) {
+            st->failed = true;
+            snprintf(st->err, sizeof(st->err), "use a lossless PNG for a LUT strip");
+        }
         return raw;   /* passthrough — keep exact PNG bytes */
     }
 
@@ -208,9 +229,22 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
     if (cls == COOK_CLASS_AUDIO) {
         JceCookOptions opt = JCE_COOK_DEFAULT;
         opt.platform = (JceCookPlatform)target_platform;
-        /* No sidecar here: the bundle packer cooks from a blob it
-         * already holds, with no asset path to look beside. */
-        JceCookResult r = jce_cook_audio(raw, raw_size, &opt, NULL);
+        JceAudioImportSettings settings;
+        const bool midi = jce_media_source(vpath) == JCE_MEDIA_MIDI;
+        if (midi) {
+            (void)jce_audio_import_settings_from_json(imp, &settings);
+            if (!jce_audio_import_render_midi(&settings)) {
+                JceMidiSequence score = {0};
+                if (!jce_midi_sequence_parse(&score, raw, raw_size) && st) {
+                    st->failed = true;
+                    snprintf(st->err, sizeof(st->err), "invalid or unsupported MIDI score");
+                }
+                jce_midi_sequence_dispose(&score);
+                if (imp) cJSON_Delete(imp);
+                return raw;
+            }
+        }
+        JceCookResult r = jce_cook_audio(raw, raw_size, &opt, midi ? &settings : NULL);
         if (imp) cJSON_Delete(imp);
         if (!r.success || !r.data) {
             if (st) { st->failed = true;
@@ -236,7 +270,7 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
          * The runtime needs no change either way: jce_audio_decode_cpu_memory
          * already branches on jce_asset_is_cooked and decodes encoded sources
          * from the PAK.  So when the cook inflates, keep the source. */
-        if (r.size > raw_size) {
+        if (!midi && r.size > raw_size) {
             pack_log_info("audio: %s kept encoded (%zu B; cooking to PCM "
                           "would be %zu B, %.1fx)",
                           vpath ? vpath : "(asset)", raw_size, r.size,
@@ -255,10 +289,9 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
      * the round-trip would mangle (see the cgltf guard below); if conversion
      * fails we ship the source bytes verbatim (a .gltf/.glb still loads at
      * runtime). */
-    if (imp) cJSON_Delete(imp);   /* model import.json (scale/normals) is
-                                     honoured by the editor importer, not the
-                                     bundle-time GLB converter; consult here
-                                     only to detect presence. */
+    bool preserve_glb = ends_with_ci(vpath, ".glb") &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(imp, "preserveSourceGlb"));
+    if (imp) cJSON_Delete(imp);
     {
         const char *dot = strrchr(vpath, '.');
         const char *ext_hint = dot ? dot + 1 : "";
@@ -274,7 +307,7 @@ uint8_t *jce_bundle_cook_asset(const char *vpath, uint8_t *raw, size_t raw_size,
          * glTF still goes through the converter, so the meshopt dedup +
          * auto-LOD + auto-meshlet cook is unchanged for the common case. */
         if ((ends_with_ci(vpath, ".glb") || ends_with_ci(vpath, ".gltf")) &&
-            gltf_assimp_roundtrip_is_lossy(raw, raw_size))
+            gltf_preserve_source(raw, raw_size, preserve_glb))
             return raw;
 
         uint8_t *glb = NULL;

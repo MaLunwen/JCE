@@ -23,13 +23,14 @@ for (const prior of [[], ['$consumerStartup'], ['$consumerStartup', bootstrapRoo
 
 ports.JceWebGlQueryContext=library.$JceWebGlQueryContext;
 ports.jceWebGlInvalidateContext=library.$jceWebGlInvalidateContext;
+ports.jceWebGlCanvasInvalidated=library.$jceWebGlCanvasInvalidated;
 ports.jceWebGlObserveActualContext=library.$jceWebGlObserveActualContext;
 function textAt(p){let end=p;while(bytes[end])++end;return Buffer.from(bytes.subarray(p,end)).toString();}
 function query(){return library.jce_webgl_observe_query_context(4,64,192,256,192);}
 function snapshot(){return library.jce_webgl_read_context_snapshot(640);}
 function context(enabled,api='WebGL 2.0 (OpenGL ES 3.0 port)',shading='WebGL GLSL ES 3.00',renderer='renderer port') {
  const listeners=new Map();return {lost:false,VERSION:1,SHADING_LANGUAGE_VERSION:2,RENDERER:3,extensions:[],parameters:[],
- canvas:{adds:0,removes:0,addEventListener(n,f){this.adds++;listeners.set(n,f);},removeEventListener(n,f){this.removes++;if(listeners.get(n)===f)listeners.delete(n);},emit(n){if(listeners.has(n))listeners.get(n)();},count(){return listeners.size;}},
+ canvas:{adds:0,removes:0,addEventListener(n,f){this.adds++;listeners.set(n,f);},removeEventListener(n,f){this.removes++;if(listeners.get(n)===f)listeners.delete(n);},emit(n){if(listeners.has(n))listeners.get(n)({currentTarget:this});},count(){return listeners.size;}},
  isContextLost(){return this.lost;},getExtension(n){this.extensions.push(n);return enabled.includes(n)?{}:null;},
  getParameter(n){this.parameters.push(n);return n===1?api:n===2?shading:renderer;}};
 }
@@ -57,7 +58,11 @@ epoch=words[161];ports.GL.currentContext.handle=13;assert.equal(snapshot(),1);
 assert.equal(words[160],13);assert.notEqual(words[161],epoch);assert.equal(first.canvas.count(),2);
 const second=context(['EXT_texture_norm16'],'WebGL 2.0 (OpenGL ES 3.0 second)','WebGL GLSL ES 3.00 second','second renderer');
 ports.GLctx=second;ports.GL.currentContext.handle=14;assert.equal(query(),2);assert.equal(words[1],4);
-assert.equal(first.canvas.count(),0);assert.equal(snapshot(),1);assert.equal(textAt(1040),'second renderer');
+assert.equal(first.canvas.count(),0);
+const replacementEpoch=ports.JceWebGlQueryContext.epoch;
+ports.jceWebGlCanvasInvalidated({currentTarget:first.canvas});
+assert.equal(ports.JceWebGlQueryContext.epoch,replacementEpoch);
+assert.equal(snapshot(),1);assert.equal(textAt(1040),'second renderer');
 assert.equal(second.parameters.length,3);
 library.jce_webgl_query_error(0x500);assert.deepEqual(errors,[0x500]);
 epoch=words[161];library.jce_webgl_reset_context_cache();assert.equal(second.canvas.count(),0);

@@ -31,12 +31,13 @@ target_link_libraries(jce_tools_imgui INTERFACE imgui::imgui)
 #
 # _jce_add_layer(<name>
 #     DIRS      dir1 [dir2 ...]       # subdirectories under engine/src/
+#     [EXCLUDE_SOURCES path ...]       # files assigned to a separate library
 #     [LINK_PUBLIC  lib ...]           # PUBLIC  link dependencies
 #     [LINK_PRIVATE lib ...]           # PRIVATE link dependencies
 #     [CXX]                            # set LINKER_LANGUAGE CXX
 # )
 function(_jce_add_layer NAME)
-	cmake_parse_arguments(ARG "CXX" "" "DIRS;LINK_PUBLIC;LINK_PRIVATE" ${ARGN})
+	cmake_parse_arguments(ARG "CXX" "" "DIRS;EXCLUDE_SOURCES;LINK_PUBLIC;LINK_PRIVATE" ${ARGN})
 
 	# Collect sources from the listed directories (recursive — picks up
 	# OS-specific subdirectories like platform/macos/, platform/android/).
@@ -56,6 +57,9 @@ function(_jce_add_layer NAME)
 		list(APPEND _srcs ${_dir_srcs})
 	endforeach()
 
+	if(ARG_EXCLUDE_SOURCES)
+		list(REMOVE_ITEM _srcs ${ARG_EXCLUDE_SOURCES})
+	endif()
 	add_library(${NAME} STATIC ${_srcs})
 
 	if(ARG_CXX)
@@ -166,10 +170,8 @@ endif()
 # intermediate (see root CMakeLists.txt), without mutating this preference —
 # so flipping back to release naturally restores the user's chosen value.
 option(JCE_ENABLE_PATENTED_CODECS
-	"Compile vendored fdk-aac / OpenH264 / libhevc adapters (AAC, H.264, H.265). \
-Patent-encumbered in many jurisdictions; you are responsible for licensing. \
-Default ON for release; the dist variant always forces OFF for royalty-free \
-redistribution." ON)
+	"Build the AAC, H.264 and H.265 decoders, including HEVC-based HEIC/HEIF stills. \
+Release defaults ON; dist always disables these decoders." ON)
 
 # Effective switch — the rest of this file reads only this. Set by the root
 # CMakeLists.txt before this file runs (default: == JCE_ENABLE_PATENTED_CODECS;
@@ -190,7 +192,7 @@ if(JCE_PATENTED_CODECS_ENABLED)
 endif()
 
 if(JCE_PATENTED_CODECS_ENABLED)
-	message(STATUS "JCE: patented codecs ENABLED (AAC/H.264/H.265 via fdk-aac/OpenH264/libhevc)")
+	message(STATUS "JCE: patented codecs ENABLED (AAC: FDK-AAC; H.264: OpenH264; H.265 video and HEVC-based HEIC/HEIF stills: AOSP libhevc)")
 
 	# AOSP libhevc decoder (Apache-2.0, static library)
 	add_subdirectory(
@@ -223,11 +225,21 @@ if(JCE_PATENTED_CODECS_ENABLED)
 			$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>)
 	endif()
 else()
-	message(STATUS "JCE: patented codecs DISABLED (royalty-free path: Opus + AV1)")
+	message(STATUS "JCE: patented codecs DISABLED (AAC, H.264, H.265 and HEVC-based HEIC/HEIF stills)")
 endif()
 
+# The HEIF container reader is compiled only in codec-enabled builds.
+# Disabled video builds retain their normal H.265 stubs and common YUV code.
+set(_hevc_sources "${_ENGINE_SRC}/middleware/video/jce_heic.c")
+if(JCE_PATENTED_CODECS_ENABLED)
+	list(APPEND _hevc_sources
+		"${_ENGINE_SRC}/middleware/video/jce_h265_decode.c"
+		"${_ENGINE_SRC}/middleware/video/jce_yuv_convert.c"
+		"${_ENGINE_SRC}/middleware/video/jce_yuv_convert_avx2.c")
+endif()
 _jce_add_layer(jce_video
 	DIRS      middleware/video
+	EXCLUDE_SOURCES ${_hevc_sources}
 	LINK_PUBLIC jce_core
 	LINK_PRIVATE sdl::sdl dav1d::dav1d libvpx::libvpx webm::webm Opus::opus)
 target_include_directories(jce_video SYSTEM PRIVATE "${JCE_MINIMP4_SOURCE_DIR}")
@@ -246,7 +258,16 @@ else()
 endif()
 
 if(JCE_PATENTED_CODECS_ENABLED)
-	target_link_libraries(jce_video PRIVATE fdk-aac openh264dec libhevcdec)
+	# The image cooker and video player share one HEVC decoder. Keeping it in
+	# its own archive also avoids making host packers depend on the renderer
+	# that embeds their output, or on unrelated audio and video decoders.
+	add_library(jce_hevc_image STATIC ${_hevc_sources})
+	target_include_directories(jce_hevc_image PRIVATE "${_ENGINE_SRC}")
+	target_compile_definitions(jce_hevc_image PRIVATE JCE_BUILDING_ENGINE=1
+		PUBLIC JCE_ENABLE_PATENTED_CODECS=1)
+	target_link_libraries(jce_hevc_image PRIVATE jce_core libhevcdec sdl::sdl)
+	jce_target_warnings(jce_hevc_image STRICT)
+	target_link_libraries(jce_video PRIVATE fdk-aac openh264dec jce_hevc_image)
 	target_compile_definitions(jce_video PUBLIC JCE_ENABLE_PATENTED_CODECS=1)
 endif()
 
@@ -256,6 +277,27 @@ _jce_add_layer(jce_audio
 	LINK_PRIVATE sdl::sdl miniaudio::miniaudio jce_video flecs::flecs_static
 	            Opus::opus Ogg::ogg)
 
+# MIDI is shared with offline cookers and included in every codec policy.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JCEMidiSources.cmake")
+jce_target_midi_backend(jce_audio)
+
+if(EMSCRIPTEN)
+    # Scope the browser device adapter to the TU which compiles miniaudio.
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _ma_config)
+    find_file(_ma_source miniaudio.h HINTS ${miniaudio_INCLUDE_DIRS_${_ma_config}}
+        ${miniaudio_INCLUDE_DIRS_RELEASE} REQUIRED)
+    set(_ma_web_dir "${CMAKE_CURRENT_BINARY_DIR}/web-audio")
+    set(_ma_web_header "${_ma_web_dir}/miniaudio.h")
+    set(_ma_adapter "${CMAKE_CURRENT_SOURCE_DIR}/cmake/jce_miniaudio_web.cmake")
+    add_custom_command(OUTPUT "${_ma_web_header}"
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${_ma_source}" "-DOUTPUT=${_ma_web_header}" -P "${_ma_adapter}"
+        DEPENDS "${_ma_source}" "${_ma_adapter}" VERBATIM)
+    target_sources(jce_audio PRIVATE "${_ma_web_header}")
+    set_property(SOURCE "${_ENGINE_SRC}/middleware/audio/jce_miniaudio_impl.c"
+        APPEND PROPERTY INCLUDE_DIRECTORIES "${_ma_web_dir}")
+    set_property(SOURCE "${_ENGINE_SRC}/middleware/audio/jce_miniaudio_impl.c"
+        APPEND PROPERTY OBJECT_DEPENDS "${_ma_web_header}")
+endif()
 if(JCE_PATENTED_CODECS_ENABLED)
 	target_link_libraries(jce_audio PRIVATE fdk-aac)
 	target_compile_definitions(jce_audio PUBLIC JCE_ENABLE_PATENTED_CODECS=1)
@@ -417,6 +459,10 @@ _jce_add_layer(jce_renderer
 		cgltf::cgltf
 	CXX)
 
+if(JCE_PATENTED_CODECS_ENABLED)
+	target_link_libraries(jce_renderer PRIVATE jce_hevc_image)
+endif()
+
 # Fixed BRDF stock is part of the renderer archive, including standalone SDK use.
 include("${CMAKE_SOURCE_DIR}/cmake/JCEEmbedStock.cmake")
 set(_brdf_stock "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer/data/brdf_256.f16")
@@ -426,7 +472,17 @@ add_custom_target(jce_ibl_stock_verify
         -P "${CMAKE_SOURCE_DIR}/cmake/JCEVerifyIblStock.cmake"
     VERBATIM)
 add_dependencies(jce_renderer jce_ibl_stock_verify)
-jce_target_embed_stock(jce_renderer "${_brdf_stock}" jce_ibl_stock_256)
+# The checked-in bake remains canonical RGBA16F. The offline encoder checks
+# every B/A bit before omitting those constant channels from the linked table.
+set(_brdf_embed "${_brdf_stock}")
+if(Python3_Interpreter_FOUND)
+    set(_brdf_embed "${CMAKE_CURRENT_BINARY_DIR}/generated/brdf_256.jrg")
+    set(_brdf_encoder "${CMAKE_SOURCE_DIR}/tools/assets/pack_ibl_stock.py")
+    add_custom_command(OUTPUT "${_brdf_embed}"
+        COMMAND "${Python3_EXECUTABLE}" "${_brdf_encoder}" "${_brdf_stock}" "${_brdf_embed}"
+        DEPENDS "${_brdf_stock}" "${_brdf_encoder}" VERBATIM)
+endif()
+jce_target_embed_stock(jce_renderer "${_brdf_embed}" jce_ibl_stock_256)
 
 # RenderDoc capture: compile-time gate (PRIVATE — only jce_gpu_capture.c reads
 # it). No link: the in-app API is resolved at runtime from the injected module
@@ -578,6 +634,8 @@ target_include_directories(jce_pak_key_defaults PRIVATE
 target_compile_definitions(jce_pak_key_defaults PRIVATE
 	JCE_BUILDING_ENGINE=1)
 target_link_libraries(jce_application PUBLIC jce_pak_key_defaults)
+# The F3 overlay must also work for graphical hosts with no content archive.
+jce_target_embed_stock(jce_application "${CMAKE_CURRENT_SOURCE_DIR}/ui/fonts/Unispace-HUD.ttf" jce_perf_overlay_font)
 
 if(JCE_BUILD_JNI)
 	# Desktop JNI is an Application host beside the SDL entry point. Platform
@@ -595,6 +653,11 @@ target_link_libraries(jce_ui PUBLIC jce_application)
 # ================================================================== #
 
 add_library(JCE INTERFACE)
+if(JCE_WEBGPU_BROWSER)
+	jce_add_webgpu_browser_provider()
+	set_property(SOURCE src/renderer/jce_depth_priming.c APPEND PROPERTY COMPILE_DEFINITIONS JCE_BROWSER_DEPTH_PRIMING=1)
+	target_link_libraries(jce_renderer PUBLIC jce_bgfx_browser)
+endif()
 
 # Expose the CMake-generated version header to all JCE consumers.
 target_include_directories(JCE INTERFACE "${CMAKE_BINARY_DIR}/include")
@@ -637,8 +700,12 @@ elseif(JCE_PLATFORM_ANDROID)
 	target_link_libraries(JCE INTERFACE
 		EGL GLESv3 android log)
 elseif(JCE_PLATFORM_IOS)
-	target_link_libraries(JCE INTERFACE
+	set(JCE_APPLE_FRAMEWORK_DIR "@executable_path/Frameworks")
+	set(JCE_APPLE_FRAMEWORKS
 		"-framework Metal"
+		"-framework OpenGLES"
+		"-framework CoreFoundation"
+		"-framework CoreVideo"
 		"-framework QuartzCore"
 		"-framework UIKit"
 		"-framework Foundation"
@@ -652,8 +719,12 @@ elseif(JCE_PLATFORM_IOS)
 		"-framework CoreMotion"
 		"-framework CoreServices")
 elseif(JCE_PLATFORM_MACOS)
-	target_link_libraries(JCE INTERFACE
+	set(JCE_APPLE_FRAMEWORK_DIR "@executable_path/../Frameworks")
+	set(JCE_APPLE_FRAMEWORKS
 		"-framework Metal"
+		"-framework OpenGL"
+		"-framework CoreText"
+		"-framework CoreFoundation"
 		"-framework QuartzCore"
 		"-framework Cocoa"
 		"-framework IOKit"
@@ -668,6 +739,13 @@ elseif(WIN32)
 	# Static SDK consumers must receive the transitive system imports used by
 	# curl/Schannel and network-interface discovery inside jce_engine_deps.
 	target_link_libraries(JCE INTERFACE psapi crypt32 secur32 iphlpapi)
+endif()
+
+# Keep source and installed SDK app links identical. The runpath lets an
+# app embed an optional signed framework without linking a Vulkan loader.
+if(JCE_PLATFORM_IOS OR JCE_PLATFORM_MACOS)
+	target_link_libraries(JCE INTERFACE ${JCE_APPLE_FRAMEWORKS})
+	target_link_options(JCE INTERFACE "LINKER:-rpath,${JCE_APPLE_FRAMEWORK_DIR}")
 endif()
 
 # Linux + macOS: dladdr() is in libdl on glibc; on macOS it's in libSystem

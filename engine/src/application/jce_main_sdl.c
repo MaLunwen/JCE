@@ -10,10 +10,10 @@
  * Application/game code must define a single C function with the
  * signature:
  *
- *     JceAppDesc jce_app_get_desc(void);
+ *     void JCE_CALL jce_app_register_desc_v1(void);
  *
  * The convenience macro JCE_MAIN(my_factory) in <jce/app/jce_main.h>
- * generates that definition by forwarding to a user-named factory.
+ * generates it with producer-sized registration of a user-named factory.
  *
  * Linkage notes:
  *   - SDL_main.h provides main()/WinMain in this TU; static-lib link
@@ -38,7 +38,7 @@
 #include <SDL3/SDL_main.h>
 
 /* Application-supplied factory.  See <jce/app/jce_main.h>. */
-extern JceAppDesc jce_app_get_desc(void);
+extern void JCE_CALL jce_app_register_desc_v1(void);
 
 typedef struct JceSdlHost {
     JceEngine *engine;
@@ -90,8 +90,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     JceSdlHost *host = (JceSdlHost *)JCE_CALLOC(1, sizeof(*host));
     if (!host) return SDL_APP_FAILURE;
     *appstate = host;
-    JceAppDesc desc = jce_app_get_desc();
-    jce_engine_set_app_desc(&desc);
+    jce_app_register_desc_v1();
     const uint64_t before = jce_engine_terminal_cursor_internal();
     JceAppResult result = jce_engine_create_owned(argc, argv, &host->engine);
     host->terminal_session = jce_engine_terminal_after_create_internal(before);

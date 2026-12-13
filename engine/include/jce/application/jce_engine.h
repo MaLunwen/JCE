@@ -125,6 +125,13 @@ JCE_API void JCE_CALL jce_engine_set_app_desc(const JceAppDesc *desc);
        jce_engine_set_app_desc_sized((desc), sizeof(JceAppDesc))
 #endif
 
+/* Host-thread capability query for the current admitted Engine descriptor,
+ * including app.init and DRAINING. True means prepare_exit is installed; it
+ * does not promise successful cleanup. False outside an Engine lifetime or
+ * on another thread. Stock hosts use this to refuse persistence whose finite
+ * retirement could otherwise be lost inside a legacy void-only app.exit. */
+JCE_API bool JCE_CALL jce_engine_has_app_prepare_exit(void);
+
 /* Set optional config file path override used by jce_engine_create.
    Pass NULL or empty string to clear override. */
 JCE_API void JCE_CALL jce_engine_set_config_path(const char *path);
@@ -277,6 +284,15 @@ JCE_API JceInputActions *JCE_CALL jce_engine_get_actions(JceEngine *e);
  * live MSAA reset). */
 JCE_API void JCE_CALL jce_engine_apply_graphics_config(
         const struct JceConfig *cfg, struct JceRenderer *renderer);
+
+/* Optional main-thread launch handoff. Called only when the normal instance
+ * lock could not be acquired. Return true only after an existing instance
+ * acknowledged the request. Configure before create; NULL disables it.
+ * An optional process-lifetime lock_name selects an independent instance group
+ * without changing the user-visible title; NULL keeps the title-based group.
+ * This does not change JceAppDesc or the default behavior of existing hosts. */
+typedef bool (*JceDuplicateLaunchFn)(void *user);
+JCE_API void JCE_CALL jce_engine_set_duplicate_handler(JceDuplicateLaunchFn handler, void *user, const char *lock_name);
 
 /* ---- Programmatic quit ------------------------------------------ */
 

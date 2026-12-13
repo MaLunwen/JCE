@@ -121,6 +121,18 @@ static void test_resizable_creation_uses_document_owner_only_on_web(void)
     TEST_ASSERT_EQUAL_UINT64(0, creation_flags & SDL_WINDOW_FILL_DOCUMENT);
 #endif
 }
+static void test_resizable_web_window_requests_physical_pixels(void)
+{
+    create(JCE_WINDOW_RESIZABLE);
+    TEST_ASSERT_NOT_NULL(owned);
+#if JCE_WINDOW_FILL_WEB_CONTROL
+    TEST_ASSERT_EQUAL_UINT64(SDL_WINDOW_HIGH_PIXEL_DENSITY,
+                             creation_flags & SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#else
+    TEST_ASSERT_EQUAL_UINT64(0, creation_flags & SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#endif
+}
+
 static void test_fixed_creation_preserves_requested_canvas_policy(void)
 {
     const uint32_t flags = JCE_WINDOW_HIDDEN | JCE_WINDOW_OPENGL;
@@ -180,6 +192,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_resizable_creation_uses_document_owner_only_on_web);
+    RUN_TEST(test_resizable_web_window_requests_physical_pixels);
     RUN_TEST(test_fixed_creation_preserves_requested_canvas_policy);
     RUN_TEST(test_resizable_fullscreen_preserves_unsigned_creation_flags);
     RUN_TEST(test_actual_size_and_resize_keep_existing_cached_owners);

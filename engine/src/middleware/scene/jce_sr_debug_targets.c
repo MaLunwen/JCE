@@ -196,7 +196,7 @@ int jce_sr_debug_targets_build(const JceSrDebugTargetState *st,
         PUSH("shadow.map",
              "The single directional shadow map. Depth from the light, so it "
              "reads like gbuffer.depth rather than like a picture.",
-             st->shadow_tex, st->shadow_map_size, st->shadow_map_size,
+             st->shadow_tex, st->shadow_single_map_size, st->shadow_single_map_size,
              JCE_RT_KIND_SHADOW);
     }
     if (st->shadow_valid && st->shadow_use_csm) {
@@ -306,6 +306,7 @@ static void state_from_renderer(const JceSceneRenderer *sr,
         st->csm_tex[i] = sr->csm_tex[i].idx;
     }
     st->shadow_map_size      = sr->shadow_map_size;
+    st->shadow_single_map_size = sr->shadow_single_map_size;
     st->dyn_csm_atlas_size   = sr->dyn_csm_atlas_size;
     st->shadow_tex           = sr->shadow_tex.idx;
     st->dyn_csm_atlas_tex    = sr->dyn_csm_atlas_tex.idx;

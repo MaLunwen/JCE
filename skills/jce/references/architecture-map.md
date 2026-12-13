@@ -4,14 +4,16 @@ Read AGENTS.md and the closest module charter before changing a module.
 The maintained map is contracts/module-memory-index.md.
 
 - engine/include/jce/ owns the public C99 API; engine/src/ owns implementation.
-- editor/ and examples/ consume public SDK interfaces. Consumer code does not include engine internals or vendor headers.
+- The editor and consumer projects use public SDK interfaces. Consumer code does not include engine internals or vendor headers.
 - scripting/ implements language adapters over the same C ABI.
 - tools/ owns reusable automation with explicit inputs; scripts/ owns manual and forwarding entrypoints.
-- A game's content, balance, packaging defaults and dedicated tools belong under examples/.
+- The example catalog in examples/ holds launchers, licenses, provenance and published content. Game rules, authoring assets, packaging defaults and dedicated tools belong to each consumer. The Cinderwatch and Elemental Serenity authoring trees under tests/consumers/ are local inputs.
 - contracts/ contains stable authorities. Local plans and delivery records belong under ignored docs/.
 - Optional unpublished AI workflows belong under private/; public core builds must not require them.
 
 Follow lower-to-higher layering from OS primitives through renderer, middleware, runtime and application to consumers. Reuse each service's authoritative owner in contracts/dependency-ownership.yml. A new wrapper is not a reason to duplicate allocation, scheduling, physics or rendering implementations.
+
+Private shared media under `engine/src/media/` can depend on OS/core and its approved third-party adapters. Resource cookers and runtime middleware consume it through the same private interfaces.
 
 Static-instance velocity resources belong to each SceneRenderer, through the
 private prepare/release functions in `engine/src/middleware/scene/jce_sr_cull.c`.

@@ -20,6 +20,7 @@
 
 static JceComponentDesc g_rows[JCE_COMP_MAX];
 static int              g_count = 0;
+static JceComponentPresenceIndex g_presence;
 
 /* O(1) legacy-flag → comp_id map (bit index 0..63).  Built incrementally
  * at registration; -1 = unassigned bit.  Hot paths (the per-frame
@@ -92,7 +93,20 @@ int jce_component_register(const JceComponentDesc *d)
         if (bit >= 0 && g_flag_to_id[bit] < 0)
             g_flag_to_id[bit] = g_count;
     }
-    return g_count++;
+    /* The first owner of a legacy bit never changes. Classify each row once
+     * so a render metadata miss only walks actual presence callbacks. */
+    const int id = g_count++;
+    if (!d->legacy_flag)
+        g_presence.zero_ids[g_presence.zero_count++] = id;
+    if (jce_component_from_legacy_flag(d->legacy_flag) != id &&
+        jce_component_find("Light") != id)
+        g_presence.opaque_ids[g_presence.opaque_count++] = id;
+    return id;
+}
+
+const JceComponentPresenceIndex *jce_component_presence_index(void)
+{
+    return &g_presence;
 }
 
 const JceComponentDesc *jce_component_desc(int comp_id)

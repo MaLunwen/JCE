@@ -12,11 +12,15 @@ from collections import Counter
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from normalize_lf import is_text, normalized, replace_checked
+
 GENERATED = {"build", "dist", "out", "build_standalone", "node_modules",
              "__pycache__", "bin", "obj", "artifacts", "_cooked",
              ".vs", ".scannerwork", ".binsize_history", ".playwright-mcp", ".jce"}
@@ -47,9 +51,10 @@ VISIBLE = [
     "tests/consumers/elemental_serenity/src/main.c",
     "tests/consumers/elemental_serenity/resources/assets/scenes/elemental_serenity.scene.json",
     "tests/consumers/elemental_serenity/resources/assets/scripts/es_director.lua",
-    "examples/caged_kingdom/CMakeLists.txt",
-    "examples/caged_kingdom/src/game/_policy_probe.c",
-    "examples/caged_kingdom/resources/assets/scenes/black_hole_lab.scene.json",
+    "examples/open_project.py",
+    "examples/cinderwatch/open_project.cmd",
+    "examples/cinderwatch/README.md",
+    "examples/elemental_serenity/SOURCE_AND_TERMS.md",
 ]
 IGNORED = [
     ".editorconfig",
@@ -64,7 +69,12 @@ IGNORED = [
     "engine/src/renderer/internal/stb_image.h",
     ".env", ".claude/settings.local.json", "build/jce-policy-probe.txt",
     "dist/jce-policy-probe.txt", "out/jce-policy-probe.txt",
+    "_retired_examples/2026-12-13/caged_kingdom/way/jce-policy-probe.md",
     "examples/minesweeper/build/jce-policy-probe.txt",
+    "examples/cinderwatch/build/jce-policy-probe.txt",
+    "examples/cinderwatch/dist/jce-policy-probe.exe",
+    "examples/local/local_assets/jce-policy-probe.mp4",
+    "examples/td_lab/tower-defense.jbundle",
     "examples/snake_seven/csharp/bin/jce-policy-probe.dll",
     "scripting/csharp/obj/jce-policy-probe.json",
     "tools/lint/__pycache__/jce-policy-probe.pyc",
@@ -164,18 +174,6 @@ def owned_paths(root, skipped):
         raise RuntimeError("\n".join(errors))
 
 
-def is_text(data, attr):
-    if attr.get("text") == "unset" or b"\0" in data:
-        return False
-    # Same binary safeguard on fixtures as on a real workspace. Keep encodings.
-    return not any(c < 9 or 13 < c < 32 for c in data[:8192])
-
-
-def normalized(data, eol):
-    lf = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return lf.replace(b"\n", b"\r\n") if eol == "crlf" else lf
-
-
 def inspect(root, all_owned=False, fix=False):
     skipped = Counter()
     names = sorted(set(owned_paths(root, skipped) if all_owned else
@@ -206,7 +204,7 @@ def inspect(root, all_owned=False, fix=False):
         target = normalized(data, eol)
         if data != target:
             if fix:
-                p.write_bytes(target)
+                replace_checked(root, name, data, target, stat.S_IMODE(p.lstat().st_mode))
                 changed.append(name)
             else:
                 violations.append(f"working text must use {eol}: {name}")

@@ -26,6 +26,8 @@ jce_add_unit_test(test_jce_script_asset_json
     SOURCES test_jce_script_asset_json.c
     LINK    jce_core jce_script)
 
+include("${CMAKE_CURRENT_LIST_DIR}/owned_text/lua_controls.cmake")
+
 jce_add_unit_test(test_jce_script_touch
     SOURCES test_jce_script_touch.c
     LINK    jce_core jce_script)

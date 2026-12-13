@@ -61,6 +61,71 @@ static void si_lock_diagnostic(const char *stage, const char *name)
 }
 #endif
 
+bool JCE_CALL jce_single_instance_session_id(uint32_t *out)
+{
+    if (!out) return false;
+#if defined(_WIN32)
+    DWORD session;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) return false;
+    *out = (uint32_t)session;
+#else
+    *out = 0;
+#endif
+    return true;
+}
+
+bool JCE_CALL jce_single_instance_profile_identity(const char *dir, char *out, size_t cap)
+{
+    if (!dir || !*dir || !out || cap < 96) return false;
+#if defined(_WIN32)
+    WCHAR wide[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, dir, -1, wide, 1024)) return false;
+    HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool ok = GetFileInformationByHandle(handle, &info) &&
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        (info.nFileIndexHigh || info.nFileIndexLow);
+    CloseHandle(handle);
+    if (!ok) return false;
+    snprintf(out, cap, "JCE-profile-%08lx-%08lx%08lx", (unsigned long)info.dwVolumeSerialNumber,
+             (unsigned long)info.nFileIndexHigh, (unsigned long)info.nFileIndexLow);
+#else
+    struct stat info;
+    if (stat(dir, &info) != 0 || !S_ISDIR(info.st_mode)) return false;
+    snprintf(out, cap, "JCE-profile-%llx-%llx-%llx", (unsigned long long)geteuid(),
+             (unsigned long long)info.st_dev, (unsigned long long)info.st_ino);
+#endif
+    return true;
+}
+
+bool jce_single_instance_prepare_inbox(const char *path)
+{
+    if (!path || !*path) return false;
+#if defined(_WIN32)
+    WCHAR wide[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024))
+        return false;
+    if (!CreateDirectoryW(wide, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    const DWORD flags = GetFileAttributesW(wide);
+    return flags != INVALID_FILE_ATTRIBUTES && (flags & FILE_ATTRIBUTE_DIRECTORY)
+        && !(flags & FILE_ATTRIBUTE_REPARSE_POINT);
+#elif defined(O_DIRECTORY) && defined(O_NOFOLLOW)
+    if (mkdir(path, 0700) != 0 && errno != EEXIST) return false;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    struct stat info;
+    bool ok = fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) &&
+        info.st_uid == geteuid() && !(info.st_mode & 0022) && fchmod(fd, 0700) == 0;
+    close(fd);
+    return ok;
+#else
+    return false;
+#endif
+}
+
 static void sanitize_name(const char *name, char *out, size_t out_size)
 {
     if (!out || out_size == 0) return;

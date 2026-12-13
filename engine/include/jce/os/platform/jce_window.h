@@ -63,12 +63,18 @@ JCE_API JceWindow  *jce_window_create(const JceWindowConfig *cfg);
 JCE_API void        jce_window_destroy(JceWindow *win);
 
 /* Accessors. */
+/* Main-thread ID of a live window for matching JceDropEvent.window_id.
+ * Returns zero for an unavailable window. */
+JCE_API uint32_t JCE_CALL jce_window_get_id(const JceWindow *win);
 /* Main-thread query of the platform adapter's current supported JCE flags.
  * This is observed state, not a copy of creation intent. Unknown backend bits
  * are omitted. Valid zero flags return true. Invalid win/output returns false
  * without modifying *out_flags. INPUT_FOCUS is observation only; flags do not
  * certify OS foreground ownership, unobscured pixels or GPU presentation. */
 JCE_API bool        jce_window_get_flags(const JceWindow *win, uint32_t *out_flags);
+/* Host animation preference at the time of the call. False if unavailable. */
+JCE_API bool        jce_window_prefers_reduced_motion(void);
+
 /* Cached drawable pixels used by the renderer/Canvas. */
 JCE_API void        jce_window_get_size(JceWindow *win, uint32_t *w, uint32_t *h);
 /* Actual cached SDL window points used by physical mouse events, refreshed at

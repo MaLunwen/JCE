@@ -28,7 +28,7 @@
  * (`ok`) rather than made with a NULL argument the host would have to
  * interpret.
  *
- * 109 entry points plus 3 meta (nativeApiVersion / nativeOpen / nativeClose).
+ * 117 entry points plus 3 meta (nativeApiVersion / nativeOpen / nativeClose).
  */
 
 #include <jni.h>
@@ -2150,4 +2150,221 @@ JNIEXPORT void JNICALL Java_com_jce_script_JceScript_nGetViewportSize(
     outFloat[1] = (jfloat)out_wh[1];
     if (j_outFloat)
         (*env)->SetFloatArrayRegion(env, j_outFloat, 0, 2, outFloat);
+}
+
+
+/* jce.save_available -> jce_script_api_save_available (value_return) */
+JNIEXPORT jboolean JNICALL Java_com_jce_script_JceScript_nSaveAvailable(
+    JNIEnv *env, jclass cls, jlong api)
+{
+    jboolean ret = (jboolean)0;
+
+    (void)env;
+    (void)cls;
+    ret = (jboolean)jce_script_api_save_available(jce_java_api(api));
+    return ret;
+}
+
+
+/* jce.save_read -> jce_script_api_save_read (owned_string_release) */
+JNIEXPORT jstring JNICALL Java_com_jce_script_JceScript_nSaveRead(
+    JNIEnv *env, jclass cls, jlong api, jstring j_key)
+{
+    jstring ret = NULL;
+    char stackbuf[1024];
+    char *heap = NULL;
+    char *buf = stackbuf;
+    int cap = (int)sizeof stackbuf;
+    int n;
+    const char *key = NULL;
+    int ok = 1;
+
+    (void)cls;
+    if (j_key) {
+        key = (*env)->GetStringUTFChars(env, j_key, NULL);
+        if (!key)
+            ok = 0;
+    }
+    if (ok) {
+        stackbuf[0] = '\0';
+        n = jce_script_api_save_read(jce_java_api(api), key, buf, cap);
+        if (n >= cap) {
+            heap = (char *)malloc((size_t)n + 1u);
+            if (heap) {
+                buf = heap;
+                cap = n + 1;
+                n = jce_script_api_save_read(jce_java_api(api), key, buf, cap);
+            }
+        }
+        if (n >= 0)
+            ret = (*env)->NewStringUTF(env, buf);
+        free(heap);
+    }
+    if (key)
+        (*env)->ReleaseStringUTFChars(env, j_key, key);
+    return ret;
+}
+
+
+/* jce.save_write -> jce_script_api_save_write (owned_string_release) */
+JNIEXPORT jstring JNICALL Java_com_jce_script_JceScript_nSaveWrite(
+    JNIEnv *env, jclass cls, jlong api, jstring j_key, jstring j_text,
+    jboolean create_new)
+{
+    jstring ret = NULL;
+    char stackbuf[1024];
+    char *heap = NULL;
+    char *buf = stackbuf;
+    int cap = (int)sizeof stackbuf;
+    int n;
+    const char *key = NULL;
+    const char *text = NULL;
+    int ok = 1;
+
+    (void)cls;
+    if (j_key) {
+        key = (*env)->GetStringUTFChars(env, j_key, NULL);
+        if (!key)
+            ok = 0;
+    }
+    if (ok && j_text) {
+        text = (*env)->GetStringUTFChars(env, j_text, NULL);
+        if (!text)
+            ok = 0;
+    }
+    if (ok) {
+        stackbuf[0] = '\0';
+        n = jce_script_api_save_write(jce_java_api(api), key, text, (bool)create_new, buf, cap);
+        if (n >= cap) {
+            heap = (char *)malloc((size_t)n + 1u);
+            if (heap) {
+                buf = heap;
+                cap = n + 1;
+                n = jce_script_api_save_write(jce_java_api(api), key, text, (bool)create_new, buf, cap);
+            }
+        }
+        if (n >= 0)
+            ret = (*env)->NewStringUTF(env, buf);
+        free(heap);
+    }
+    if (text)
+        (*env)->ReleaseStringUTFChars(env, j_text, text);
+    if (key)
+        (*env)->ReleaseStringUTFChars(env, j_key, key);
+    return ret;
+}
+
+
+/* jce.save_poll -> jce_script_api_save_poll (owned_string_release) */
+JNIEXPORT jstring JNICALL Java_com_jce_script_JceScript_nSavePoll(
+    JNIEnv *env, jclass cls, jlong api, jstring j_request)
+{
+    jstring ret = NULL;
+    char stackbuf[1024];
+    char *heap = NULL;
+    char *buf = stackbuf;
+    int cap = (int)sizeof stackbuf;
+    int n;
+    const char *request = NULL;
+    int ok = 1;
+
+    (void)cls;
+    if (j_request) {
+        request = (*env)->GetStringUTFChars(env, j_request, NULL);
+        if (!request)
+            ok = 0;
+    }
+    if (ok) {
+        stackbuf[0] = '\0';
+        n = jce_script_api_save_poll(jce_java_api(api), request, buf, cap);
+        if (n >= cap) {
+            heap = (char *)malloc((size_t)n + 1u);
+            if (heap) {
+                buf = heap;
+                cap = n + 1;
+                n = jce_script_api_save_poll(jce_java_api(api), request, buf, cap);
+            }
+        }
+        if (n >= 0)
+            ret = (*env)->NewStringUTF(env, buf);
+        free(heap);
+    }
+    if (request)
+        (*env)->ReleaseStringUTFChars(env, j_request, request);
+    return ret;
+}
+
+
+/* jce.save_cancel -> jce_script_api_save_cancel (value_return) */
+JNIEXPORT jboolean JNICALL Java_com_jce_script_JceScript_nSaveCancel(
+    JNIEnv *env, jclass cls, jlong api, jstring j_request)
+{
+    jboolean ret = (jboolean)0;
+    const char *request = NULL;
+    int ok = 1;
+
+    (void)cls;
+    if (j_request) {
+        request = (*env)->GetStringUTFChars(env, j_request, NULL);
+        if (!request)
+            ok = 0;
+    }
+    if (ok) {
+        ret = (jboolean)jce_script_api_save_cancel(jce_java_api(api), request);
+    }
+    if (request)
+        (*env)->ReleaseStringUTFChars(env, j_request, request);
+    return ret;
+}
+
+
+/* jce.save_release -> jce_script_api_save_release (value_return) */
+JNIEXPORT jboolean JNICALL Java_com_jce_script_JceScript_nSaveRelease(
+    JNIEnv *env, jclass cls, jlong api, jstring j_request)
+{
+    jboolean ret = (jboolean)0;
+    const char *request = NULL;
+    int ok = 1;
+
+    (void)cls;
+    if (j_request) {
+        request = (*env)->GetStringUTFChars(env, j_request, NULL);
+        if (!request)
+            ok = 0;
+    }
+    if (ok) {
+        ret = (jboolean)jce_script_api_save_release(jce_java_api(api), request);
+    }
+    if (request)
+        (*env)->ReleaseStringUTFChars(env, j_request, request);
+    return ret;
+}
+
+
+/* jce.set_local_trs -> jce_script_api_set_local_trs (value_return) */
+JNIEXPORT jboolean JNICALL Java_com_jce_script_JceScript_nSetLocalTrs(
+    JNIEnv *env, jclass cls, jlong api, jlong e, jfloat px, jfloat py, jfloat pz,
+    jfloat rx, jfloat ry, jfloat rz, jfloat sx, jfloat sy, jfloat sz)
+{
+    jboolean ret = (jboolean)0;
+
+    (void)env;
+    (void)cls;
+    ret = (jboolean)jce_script_api_set_local_trs(jce_java_api(api), (JceScriptEntity)e, (float)px, (float)py, (float)pz, (float)rx, (float)ry, (float)rz, (float)sx, (float)sy, (float)sz);
+    return ret;
+}
+
+
+/* jce.set_local_affine -> jce_script_api_set_local_affine (value_return) */
+JNIEXPORT jboolean JNICALL Java_com_jce_script_JceScript_nSetLocalAffine(
+    JNIEnv *env, jclass cls, jlong api, jlong e, jfloat xx, jfloat xy, jfloat xz,
+    jfloat yx, jfloat yy, jfloat yz, jfloat zx, jfloat zy, jfloat zz, jfloat px,
+    jfloat py, jfloat pz)
+{
+    jboolean ret = (jboolean)0;
+
+    (void)env;
+    (void)cls;
+    ret = (jboolean)jce_script_api_set_local_affine(jce_java_api(api), (JceScriptEntity)e, (float)xx, (float)xy, (float)xz, (float)yx, (float)yy, (float)yz, (float)zx, (float)zy, (float)zz, (float)px, (float)py, (float)pz);
+    return ret;
 }

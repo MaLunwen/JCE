@@ -24,7 +24,7 @@ class DriverCacheOwnershipTests(unittest.TestCase):
                 self.assertIn(ROOT / "build/generators", paths)
                 self.assertIn(ROOT / "dist/sdk" / ("fixture-debug" if config == "Debug" else "fixture"), paths)
             paths = driver._sdk_cache_paths({"t": dict(target, emscripten=True), "variant": "dist", "config": "Release"})
-            self.assertIn(ROOT / "build/web/wasm-dist-sdk", paths)
+            self.assertIn(ROOT / "build/web/wasm/obj/sdk/dist-sdk", paths)
             for host_path in driver._host_cache_paths():
                 self.assertIn(host_path, paths)
             native = driver._sdk_cache_paths({"t":target,"variant":"dist","config":"Release"})
@@ -40,12 +40,12 @@ class DriverCacheOwnershipTests(unittest.TestCase):
             self.assertNotIn(host_path, paths)
 
     def test_app_locks_project_tree_and_selected_sdk(self):
-        target = {"host": "linux", "arch": "arm64"}
+        target = {"key": "linux-arm64", "host": "linux", "arch": "arm64"}
         args = SimpleNamespace(project=str(ROOT / "examples/fixture"), arch="arm64", variant="release")
         with patch.object(driver, "resolve_target", return_value=target), \
                 patch.object(driver, "resolve_sdk", return_value=ROOT / "dist/sdk/chosen"):
             paths = driver._app_cache_paths({"args": args})
-        self.assertIn(ROOT / "examples/fixture/build/linux-arm64-release", paths)
+        self.assertIn(ROOT / "examples/fixture/build/desktop/linux-arm64/release", paths)
         self.assertIn(ROOT / "examples/fixture/build/delivery-admission", paths)
         self.assertIn(ROOT / "dist/sdk/chosen", paths)
 
@@ -58,7 +58,9 @@ class DriverCacheOwnershipTests(unittest.TestCase):
             owned = project / 'build/delivery-admission'
             args = SimpleNamespace(project=str(project), arch='x64', variant='dist',
                 delivery_profile='embedded', registry_proof=None)
-            target = {'host':driver.HOST,'arch':'x86_64'}
+            target_key = next(key for key, row in driver.TARGETS.items()
+                              if row['host'] == driver.HOST and row['arch'] == 'x86_64')
+            target = dict(driver.TARGETS[target_key], key=target_key)
             active, events = [], []
 
             @contextmanager

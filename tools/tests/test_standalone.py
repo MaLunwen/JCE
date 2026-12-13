@@ -181,7 +181,7 @@ class CacheCleanSourceProtectionTests(unittest.TestCase):
                                  [build, build.parent.parent / "conan" / build.name])
             self.assertFalse(build.exists())
             self.assertFalse(toolchain.exists())
-            driver.sync_conan_hooks.assert_called_once_with({})
+            driver.sync_conan_hooks.assert_called_once_with({"CMAKE_POLICY_VERSION_MINIMUM": "3.5"})
             driver.run.assert_not_called()
 
     def test_unreadable_directory_and_scan_budgets_preserve_both_roots(self):
@@ -726,6 +726,7 @@ class NativeStandaloneTests(unittest.TestCase):
             sync_conan_hooks=Mock(), export_conan_recipes=Mock(),
             find_vs_install=lambda arch: None, host_build_profile=lambda: "windows-x64",
             bgfx_graphics_conan_args=shared.bgfx_graphics_conan_args,
+            system_package_conan_args=shared.system_package_conan_args,
             codec_overrides=lambda args: [], run=Mock(), build_jobs=lambda env: "2")
         target = {"host": "windows", "arch": "x86_64", "profile": "windows-x64", "key": "windows-x64"}
         args = SimpleNamespace(variant="dist", clean=False)
@@ -735,9 +736,13 @@ class NativeStandaloneTests(unittest.TestCase):
         command = driver.run.call_args_list[0].args[0]
         self.assertIn("user.jce:bgfx_cpu_profiler=on", command)
         self.assertIn("user.jce:bgfx_debug_annotation=on", command)
-        driver.sync_conan_hooks.assert_called_once_with(env)
-        driver.export_conan_recipes.assert_called_once_with(env)
-        self.assertIs(driver.run.call_args_list[0].kwargs["env"], env)
+        effective_env = {**env, "CMAKE_POLICY_VERSION_MINIMUM": "3.5"}
+        driver.sync_conan_hooks.assert_called_once_with(effective_env)
+        driver.export_conan_recipes.assert_called_once_with(effective_env)
+        self.assertEqual(driver.run.call_args_list[0].kwargs["env"], effective_env)
+        self.assertIsNot(driver.run.call_args_list[0].kwargs["env"], env)
+        self.assertIs(driver.run.call_args_list[0].kwargs["env"], driver.sync_conan_hooks.call_args.args[0])
+        self.assertNotIn("CMAKE_POLICY_VERSION_MINIMUM", env)
         for value in ("", "1", "invalid"):
             driver.run.reset_mock(); driver.sync_conan_hooks.reset_mock()
             driver.export_conan_recipes.reset_mock()
@@ -922,6 +927,7 @@ class NativeStandaloneTests(unittest.TestCase):
                                  find_vs_install=lambda arch: None,
                                  host_build_profile=lambda: "windows-x64",
                                  bgfx_graphics_conan_args=lambda env: [], codec_overrides=lambda args: [],
+                                 system_package_conan_args=shared.system_package_conan_args,
                                  run=Mock(), build_jobs=Mock(side_effect=lambda env=None: (env or {}).get("CMAKE_BUILD_PARALLEL_LEVEL", "6")), log=Mock())
         args = SimpleNamespace(variant="dist", clean=False)
         target = {"host": "windows", "arch": "x86_64", "profile": "windows-x64", "key": "windows-x64"}
@@ -931,8 +937,12 @@ class NativeStandaloneTests(unittest.TestCase):
         self.assertIn("compiler.runtime=static", commands[0])
         self.assertEqual(commands[0][commands[0].index("-c:a") + 1], "tools.build:jobs=2")
         self.assertEqual(commands[2][-2:], ["-j", "2"])
-        self.assertEqual(driver.build_jobs.call_args_list, [unittest.mock.call(env), unittest.mock.call(env)])
-        self.assertIs(driver.run.call_args_list[0].kwargs["env"], env)
+        effective_env = {**env, "CMAKE_POLICY_VERSION_MINIMUM": "3.5"}
+        self.assertEqual(driver.build_jobs.call_args_list, [unittest.mock.call(effective_env), unittest.mock.call(env)])
+        self.assertEqual(driver.run.call_args_list[0].kwargs["env"], effective_env)
+        self.assertIsNot(driver.run.call_args_list[0].kwargs["env"], env)
+        self.assertIs(driver.run.call_args_list[2].kwargs["env"], env)
+        self.assertNotIn("CMAKE_POLICY_VERSION_MINIMUM", env)
         self.assertIn("*:shared=False", commands[0])
         self.assertIn("-DJCE_EDITOR_STANDALONE=ON", commands[1])
         self.assertIn("-DJCE_BUILD_VARIANT=dist", commands[1])
@@ -949,6 +959,9 @@ class NativeStandaloneTests(unittest.TestCase):
 
 class NativePackageLayoutTests(unittest.TestCase):
     def test_default_package_build_uses_canonical_cache_and_artifact(self):
+        spec = importlib.util.spec_from_file_location("jce_standalone_package_args", ROOT / "tools/build/jce.py")
+        shared = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shared)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             target = dict(NativeCacheSelectionTests.target, profile="windows-x64")
@@ -975,6 +988,7 @@ class NativePackageLayoutTests(unittest.TestCase):
             driver = SimpleNamespace(ROOT=root, HOST="windows", DRY_RUN=False, host_arch=lambda: "x86_64",
                 resolve_target=lambda arch: target, msvc_env=lambda selected: {},
                 bgfx_graphics_conan_args=Mock(return_value=[]), codec_overrides=Mock(return_value=[]),
+                system_package_conan_args=shared.system_package_conan_args,
                 sync_conan_hooks=Mock(), export_conan_recipes=Mock(), find_vs_install=Mock(return_value=None),
                 host_build_profile=Mock(return_value="windows-x64"), build_jobs=Mock(return_value="2"),
                 find_host_shaderc=Mock(return_value=root / "shaderc.exe"), run=Mock(side_effect=run),

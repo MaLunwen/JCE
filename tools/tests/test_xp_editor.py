@@ -744,7 +744,7 @@ class XpEditorBuildControls(unittest.TestCase):
                     "bgfx/*:tools=False", "*:shared=False"):
             self.assertIn(arg, command)
         self.assertTrue(any(arg.startswith("user.jce:windows_xp_abi=") for arg in command))
-        self.assertIn('tools.info.package_id:confs=["user.jce:windows_xp","user.jce:windows_xp_abi"]', command)
+        self.assertIn('tools.info.package_id:confs+=["user.jce:windows_xp"]', command)
         self.assertIn(str(self.repo / "conan/profiles/windows-x64"), command)
         self.assertEqual(kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"], "2")
         self.assertNotIn("LIB", kwargs["env"])

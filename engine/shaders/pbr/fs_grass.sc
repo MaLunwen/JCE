@@ -52,12 +52,13 @@ uniform vec4 u_csmBiasScales;
 SAMPLER2D(s_cloudShadow, 3);
 uniform vec4 u_cloudShadow;   // x=extent  yz=centre XZ  w=strength
 #include "cloud_shadow.sh"
-SAMPLER2D(s_csmShadow0, 9);
-SAMPLER2D(s_csmShadow1, 10);
-SAMPLER2D(s_csmShadow2, 11);
-SAMPLER2D(s_csmShadow3, 12);
+#include "shadow_sampler.sh"
+JCE_SHADOW_SAMPLER2D(s_csmShadow0, 9);
+JCE_SHADOW_SAMPLER2D(s_csmShadow1, 10);
+JCE_SHADOW_SAMPLER2D(s_csmShadow2, 11);
+JCE_SHADOW_SAMPLER2D(s_csmShadow3, 12);
 
-float grass_csm_filter(sampler2D shadow_map, vec2 uv, float z,
+float grass_csm_filter(JCE_SHADOW_SAMPLER_TYPE shadow_map, vec2 uv, float z,
                        float dbias, float inv_map)
 {
     // 2x2 PCF.

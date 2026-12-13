@@ -282,12 +282,10 @@ JCE_API int  jce_renderer_readback_capture_poll(void);
  * readbacks not yet delivered. */
 /* Which GPU to ask for on a machine that has more than one.  Accepts "auto"
  * (driver default), "integrated"/"intel", "discrete"/"nvidia"/"amd", or a raw
- * PCI vendor id like "0x10DE".  MUST be set before the renderer is created --
- * bgfx binds the adapter at init and cannot be moved without a restart -- so
- * a UI that changes this has to tell the user it applies next launch.  When
- * unset, the JCE_GPU_ADAPTER environment variable is consulted instead.
- * An adapter that is not present is not an error: the driver default is used,
- * which is what makes "discrete" safe to request on a machine without one. */
+ * PCI vendor ID like "0x10DE", optionally followed by a device ID as
+ * "0x8086:0xA788". Set before renderer creation. When unset, JCE_GPU_ADAPTER
+ * supplies the preference. The backend may fall back to another device;
+ * the startup log reports whether the requested device was selected. */
 JCE_API void jce_renderer_set_gpu_adapter_preference(const char *name);
 
 /* Adapters the driver reported, filled after the renderer exists.  Returns
@@ -328,6 +326,26 @@ JCE_API JceShaderHandle  jce_renderer_get_program_color(const JceRenderer *r);
 
 /* Mesh (pos+normal+uv) shader program. */
 JCE_API JceShaderHandle  jce_renderer_get_program_mesh(const JceRenderer *r);
+
+/* App inputs for authored custom PBR shaders on rigid models.
+ * Declare uniform vec4 u_customMaterialParams[16] in the shader. The renderer
+ * copies vec4_count contiguous vectors (four floats each); remaining vectors
+ * are zero. Pass vec4_count=0 to clear. Invalid arguments leave the prior
+ * values in place. Call on the renderer owner before draw encoding.
+ * Stock programs do not receive this block. */
+#define JCE_CUSTOM_MODEL_PARAM_VECS 16u
+JCE_API bool jce_renderer_set_custom_model_params(
+    JceRenderer *r, const float *values, uint32_t vec4_count);
+
+#define JCE_CUSTOM_FRAME_PARAM_VECS 24u
+
+/* App-owned frame values shared by custom rigid-model and scene fullscreen
+ * programs declaring uniform vec4 u_customFrameParams[24]. Copy on the
+ * renderer owner before encoding. A partial bank zeroes its tail. Count zero
+ * clears it. Invalid calls preserve the bank. Unrelated programs do not bind
+ * the bank, and shaders using it may read the same values in either stage. */
+JCE_API bool jce_renderer_set_custom_frame_params(
+    JceRenderer *r, const float *values, uint32_t vec4_count);
 
 /* PBR shader programs. */
 /* THE ONE PLACE A PBR DRAW'S PROGRAM IS DECIDED.

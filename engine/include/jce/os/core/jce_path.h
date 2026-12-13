@@ -137,6 +137,25 @@ JCE_API bool jce_path_replace_extension(char *out, size_t out_size,
 JCE_API bool jce_path_normalize(char *out, size_t out_size,
                                 const char *path);
 
+/** Normalize a fully qualified native host path into canonical '/' form.
+ * Windows requires a drive plus root separator or a complete //server/share;
+ * drive-relative/current-drive roots, device namespaces and invalid UNC roots
+ * are refused. POSIX requires leading '/' and permits colons in names. Dot
+ * segments and duplicate child separators follow jce_path_normalize; '..'
+ * cannot remove a native root or UNC server/share. A UNC root has no trailing
+ * slash, while '/' and drive roots retain theirs. The caller's output capacity
+ * is the only length bound; normalization uses no filesystem/symlink lookup and
+ * establishes no containment or sandbox guarantee. Thread-safe with independent
+ * caller storage.
+ *
+ * out and path may alias, with the same allocation behavior as normalize.
+ * Returns false on invalid/empty input, root underflow, insufficient capacity
+ * or allocation failure. A valid nonzero output buffer is cleared on failure,
+ * except forward-overlap allocation failure preserves all borrowed input bytes.
+ * NULL output or zero capacity returns false without writing. */
+JCE_API bool jce_path_normalize_host_absolute(char *out, size_t out_size,
+                                              const char *path);
+
 /* Make `path` relative to `base` (both should be absolute, or both
    relative to the same root).  Returns false if no common prefix or
    buffer overflow.  Output uses '/' separators. */

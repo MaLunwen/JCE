@@ -34,7 +34,7 @@ struct {
     JceEditorPlayPresentationState presentation;
     struct { JceRuntime *runtime = nullptr; } runtime_stats;
     struct { const JceServices *services = nullptr; } module;
-    int requested_paused_fps = 30, requested_background_fps = 15;
+    int requested_paused_fps = 0, requested_background_fps = 0;
     float render_dt = 0;
 } s_play_host;
 struct Fixture {
@@ -86,12 +86,13 @@ TEST_CASE("authoring defaults are bounded without changing generic engine defaul
     CHECK(fps == 0);
     f.begin(); CHECK(fps == 60);
     f.tick(1999); CHECK(fps == 60);
-    f.tick(2000); CHECK(fps == 30);
-    f.tick(100000); CHECK(fps == 30);
+    f.tick(2000); CHECK(fps == 60);
+    f.tick(100000); CHECK(fps == 60);
+    f.tick(100001, 1000, 0); CHECK(fps == 60);
     CHECK(sync_writes == 0);
 }
 TEST_CASE("keyboard mouse and touch activity restart the same two second clock") {
-    Fixture f; f.begin(); f.tick(2000); CHECK(fps == 30);
+    Fixture f; f.rates.idle = 30; f.begin(); f.tick(2000); CHECK(fps == 30);
     jce_editor_cadence_activity(f.state, 2500); f.tick(2500); CHECK(fps == 60);
     f.tick(4499); CHECK(fps == 60); f.tick(4500); CHECK(fps == 30);
     JceInputFrame input = {};
@@ -106,7 +107,7 @@ TEST_CASE("keyboard mouse and touch activity restart the same two second clock")
     CHECK_FALSE(jce_editor_cadence_input_event(JCE_EVENT_OTHER));
 }
 TEST_CASE("lost focus hidden minimized and unavailable flag observations use background rate") {
-    Fixture f; f.begin();
+    Fixture f; f.rates.background = 5; f.begin();
     for (const auto flags : {0u, JCE_WINDOW_INPUT_FOCUS | JCE_WINDOW_HIDDEN,
                             JCE_WINDOW_INPUT_FOCUS | JCE_WINDOW_MINIMIZED}) {
         f.tick(3000, 1000, flags); CHECK(fps == 5);
@@ -119,17 +120,16 @@ TEST_CASE("canonical persisted UI fields preserve explicit uncapped and high ref
     Fixture f; JceEditorConfig cfg;
     jce_editor_config_defaults(&cfg);
     auto defaults = jce_editor_cadence_rates(cfg);
-    CHECK(defaults.active == 60); CHECK(defaults.idle == 30); CHECK(defaults.background == 5);
-    CHECK(defaults.play_background == 15);
-    /* Previously saved explicit 15 stays authoritative; only absent keys use 5. */
+    CHECK(defaults.active == 60); CHECK(defaults.idle == 0); CHECK(defaults.background == 0);
+    /* An explicit background cap still applies across authoring and Play. */
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, 15));
     f.rates = jce_editor_cadence_rates(cfg); f.begin();
-    f.tick(3000, 1000, 0); CHECK(fps == 15); CHECK(f.rates.play_background == 15);
+    f.tick(3000, 1000, 0); CHECK(fps == 15); CHECK(f.rates.background == 15);
     CHECK(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, -1) == 15);
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_ACTIVE, 144));
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_IDLE, 72));
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, 0));
-    f.rates = jce_editor_cadence_rates(cfg); CHECK(f.rates.play_background == 0);
+    f.rates = jce_editor_cadence_rates(cfg); CHECK(f.rates.background == 0);
     f.tick(0); CHECK(fps == 144);
     f.tick(2000); CHECK(fps == 72); f.tick(3000, 1000, 0); CHECK(fps == 72);
     for (const char *key : {JCE_EDITOR_CADENCE_ACTIVE, JCE_EDITOR_CADENCE_IDLE,
@@ -144,12 +144,11 @@ TEST_CASE("malformed legacy rates fall back without rewriting user configuration
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_IDLE, 1001));
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, 1000));
     const auto rates = jce_editor_cadence_rates(cfg);
-    CHECK(rates.active == 60); CHECK(rates.idle == 30); CHECK(rates.background == 1000);
-    CHECK(rates.play_background == 1000);
+    CHECK(rates.active == 60); CHECK(rates.idle == 0); CHECK(rates.background == 1000);
     CHECK(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_ACTIVE, 99) == -1);
     REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, -1));
     const auto invalid_background = jce_editor_cadence_rates(cfg);
-    CHECK(invalid_background.background == 5); CHECK(invalid_background.play_background == 15);
+    CHECK(invalid_background.background == 0);
     CHECK(jce_editor_config_get_ui_int_or(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, 99) == -1);
 }
 TEST_CASE("stable policy does not rearm the engine deadline every frame and release is idempotent") {
@@ -161,7 +160,7 @@ TEST_CASE("stable policy does not rearm the engine deadline every frame and rele
     jce_editor_cadence_end(f.state); CHECK(fps_writes == closed_writes);
 }
 TEST_CASE("counter zero frequency change reverse clock and overflow do not manufacture idle") {
-    Fixture f; f.begin(); f.tick(2000); CHECK(fps == 30);
+    Fixture f; f.rates.idle = 30; f.begin(); f.tick(2000); CHECK(fps == 30);
     f.tick(100); CHECK(fps == 60);
     f.tick(5000, 2000); CHECK(fps == 60); f.tick(9000, 2000); CHECK(fps == 30);
     f.tick(10000, 0); CHECK(fps == 60); f.tick(UINT64_MAX, 0); CHECK(fps == 60);
@@ -195,7 +194,7 @@ TEST_CASE("actual Play adapter retains low project and preview caps while paused
     for (const auto &rate : {Rate{10,60}, Rate{144,10}, Rate{10,0}, Rate{10,60,0,0}}) {
         INFO("project " << rate.project << ", preview " << rate.preview);
         Fixture f; f.rates.play = rate.preview;
-        f.rates.idle = rate.idle; f.rates.play_background = rate.background;
+        f.rates.idle = rate.idle; f.rates.background = rate.background;
         f.begin(); JceRenderer renderer;
         JceRenderSettings authored = {}; authored.target_framerate = rate.project;
         jce_editor_play_presentation_begin(s_play_host.presentation, &renderer,
@@ -244,7 +243,7 @@ TEST_CASE("actual initial Play policy limits already lost focus and system pause
                  << ", system pause " << system_pause);
             Fixture f; f.begin(); JceRenderer renderer;
             f.rates.play = rate.preview; f.rates.idle = rate.idle;
-            f.rates.play_background = rate.background;
+            f.rates.background = rate.background;
             JceRenderSettings authored = {}; authored.target_framerate = rate.project;
             jce_editor_play_presentation_begin(s_play_host.presentation, &renderer,
                                              authored, f.rates.play);
@@ -269,7 +268,7 @@ TEST_CASE("actual initial Play policy limits already lost focus and system pause
 }
 TEST_CASE("actual Pause adapter retains its cap during focus loss and recalculates raw rates") {
     Fixture f; f.begin(); JceRenderer renderer;
-    f.rates.play = 0; f.rates.idle = 30; f.rates.play_background = 90;
+    f.rates.play = 0; f.rates.idle = 30; f.rates.background = 90;
     JceRenderSettings authored = {}; authored.target_framerate = 144;
     jce_editor_play_presentation_begin(s_play_host.presentation, &renderer, authored, 0);
     jce_lifecycle_shutdown(); jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED);
@@ -321,7 +320,7 @@ TEST_CASE("Play and Pause preserve authored uncapped settings and Stop resumes a
     CHECK(f.state.mode == JceEditorCadenceMode::Suspended);
     jce_editor_play_presentation_restore(presentation); CHECK(fps == 60);
     f.tick(25000); CHECK(fps == 60);
-    f.tick(27000); CHECK(fps == 30);
+    f.tick(27000); CHECK(fps == 60);
     jce_editor_cadence_end(f.state); CHECK(fps == 0);
 }
 TEST_CASE("authored high refresh Play and failed-create restoration retain the editor entry value") {
@@ -334,7 +333,7 @@ TEST_CASE("authored high refresh Play and failed-create restoration retain the e
     f.tick(4000); CHECK(fps == 60);
 }
 
-TEST_CASE("actual main and Play host wire compose legacy background defaults and authored FPS")
+TEST_CASE("actual Play host uses the saved background bound and authored rate")
 {
     for (const int preference : {-1, 15, 0, 240}) {
         for (const int authored_fps : {0, 144}) {
@@ -346,15 +345,11 @@ TEST_CASE("actual main and Play host wire compose legacy background defaults and
                 REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, preference));
             f.rates = jce_editor_cadence_rates(cfg);
             f.rates.play = 0; // Existing authored-only background controls opt out.
-            const int stop_rate = preference < 0 ? 5 : preference;
-            const int play_rate = preference < 0 ? 15 : preference;
-            const int effective_stop = preference == 0 || preference == 240 ? 30 : stop_rate;
+            const int play_rate = preference < 0 ? 0 : preference;
+            const int effective_stop = play_rate == 15 ? 15 : 60;
             const int effective_background = authored_fps == 144 && (play_rate == 0 || play_rate > 144)
                 ? 144 : play_rate;
-            const int paused_background = effective_background == 0 || effective_background > 30
-                ? 30 : effective_background;
-            CHECK(f.rates.background == stop_rate);
-            CHECK(f.rates.play_background == play_rate);
+            CHECK(f.rates.background == play_rate);
             f.begin();
             JceRenderer renderer;
             auto &presentation = s_play_host.presentation;
@@ -369,7 +364,7 @@ TEST_CASE("actual main and Play host wire compose legacy background defaults and
                                                   false, true, 333, 333));
             actual_main_play_wire(f.rates);
             CHECK(s_play_host.policy.background_fps == effective_background);
-            CHECK(s_play_host.policy.paused_fps == 30);
+            CHECK(s_play_host.policy.paused_fps == authored_fps);
             CHECK(fps == authored_fps);
             jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);
             actual_main_play_wire(f.rates);
@@ -380,13 +375,13 @@ TEST_CASE("actual main and Play host wire compose legacy background defaults and
             CHECK(fps == authored_fps);
             s.play_state = JCE_PLAY_PAUSED;
             actual_main_play_wire(f.rates);
-            CHECK(fps == 30);
+            CHECK(fps == authored_fps);
             jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_LOST);
             actual_main_play_wire(f.rates);
-            CHECK(fps == paused_background);
+            CHECK(fps == effective_background);
             jce_lifecycle_emit(JCE_LIFECYCLE_FOCUS_GAINED);
             actual_main_play_wire(f.rates);
-            CHECK(fps == 30);
+            CHECK(fps == authored_fps);
             s.play_state = JCE_PLAY_PLAYING;
             actual_main_play_wire(f.rates);
             CHECK(fps == authored_fps);
@@ -430,6 +425,8 @@ TEST_CASE("actual Play main wire applies preview cap live and restores it across
     for (const auto &rate : rates) {
         INFO("project " << rate.project << ", preview " << rate.preference);
         Fixture f; JceEditorConfig cfg; jce_editor_config_defaults(&cfg);
+        REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_IDLE, 30));
+        REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_BACKGROUND, 15));
         if (rate.preference >= 0)
             REQUIRE(jce_editor_config_set_ui_int(&cfg, JCE_EDITOR_CADENCE_PLAY, rate.preference));
         f.rates = jce_editor_cadence_rates(cfg); f.begin();

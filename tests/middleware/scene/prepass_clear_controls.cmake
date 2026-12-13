@@ -51,6 +51,19 @@ foreach(_preclear_shader IN ITEMS static skinned)
     set(_preclear_shader_path "${CMAKE_SOURCE_DIR}/engine/shaders/pbr/${_preclear_shader_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_preclear_shader_path}")
     file(READ "${_preclear_shader_path}" _preclear_shader_source)
+
+    # The static entry shares its velocity fragment with the other material
+    # variants. Only the actual unconditional wrapper may supply its outputs.
+    if(_preclear_shader STREQUAL "static")
+        string(STRIP "${_preclear_shader_source}" _preclear_shader_entry)
+        if(NOT _preclear_shader_entry MATCHES
+           "^[$]input[^\n]+\n[ \t\r\n]*#[ \t]*include[ \t]+\"fs_gbuffer_vel_body[.]sh\"$")
+            message(FATAL_ERROR "Static G-buffer entry must unconditionally include its velocity shader body exactly once")
+        endif()
+        set(_preclear_body_path "${CMAKE_SOURCE_DIR}/engine/shaders/pbr/fs_gbuffer_vel_body.sh")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_preclear_body_path}")
+        file(READ "${_preclear_body_path}" _preclear_shader_source)
+    endif()
     set(_preclear_velocity_pattern [=[gl_FragData\[([0-7])\][ \t]*=[ \t]*vec4\(delta \* 0\.5 \+ 0\.5,]=])
     set(_preclear_albedo_pattern [=[gl_FragData\[([0-7])\][ \t]*=[ \t]*vec4\(u_gbufferAlbedo\.rgb,]=])
     foreach(_preclear_output IN ITEMS velocity albedo)
@@ -196,7 +209,7 @@ unset(_prestorage_var)
 foreach(_preclear_variable IN ITEMS path source begin end boundary first last begin_offset end_offset
     adapter_path adapter_source adapter_begin adapter_end adapter_begin_offset adapter_end_offset
     adapter_length adapter_current adapter_generated adapter_body adapter_wire adapter_old_depth_validation
-    length current shader shader_name shader_path shader_source velocity_pattern albedo_pattern output
+    length current shader shader_name shader_path shader_source shader_entry body_path velocity_pattern albedo_pattern output
     matches match_count match static_velocity_slot static_albedo_slot skinned_velocity_slot
     skinned_albedo_slot wire old_index1 depth_first depth_last
     depth_wire old_depth_color old_depth_validation dir variant generated target kind)

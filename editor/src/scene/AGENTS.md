@@ -230,8 +230,8 @@ admission. Canonical B/E closure covers CPU return, not GPU completion or a
 complete image. Keep per-frame diagnostics in the existing bounded ring, with
 no extra frame log or allocation. Probe capture is pumped once before layout
 by the admitted host draw through `jce_editor_probe_maintenance.h`. Scene panel
-visibility/clipping does not own progress. Positive drawable, current focus and
-the prior explicit Scene capture override remain authoritative; CPU services
+visibility/clipping does not own progress. A positive drawable host frame
+advances the probe even when the application lacks keyboard focus. CPU services
 never pump this GPU work. Impostor keeps priority. A current-UI-frame busy latch
 survives completion/failure/cancellation so both views retain modal view ids
 until the next pump. Layout-started capture waits for that next pump.
@@ -283,8 +283,15 @@ acceptance remain separate from exact-owner CPU controls.
 ## Game preview and Play camera ownership
 
 GameRender retains its stopped preview camera and admits a separate Play camera
-through public `jce_camera_clone`; an uninitialized preview uses the existing
-default descriptor. Camera-less scenes therefore start from the complete current
+through public `jce_camera_clone`. Before first display or Play admission, a
+stopped preview seeds once from the valid authored primary Camera using the
+existing public scene-camera owner after deferred scene loading ends. A loading
+scene does not consume the pending seed identity. The read-only HistoryIdentity epoch, not
+scene pointer or recycled entity handle, distinguishes new scene admissions;
+Play snapshot restore and ordinary Undo/Redo keep the epoch. Later free-preview
+pose/lens changes survive redraw and Stop. No valid authored source retains the
+current safe fallback and does not retry or warn per frame. An uninitialized
+preview uses the existing default descriptor. Camera-less scenes therefore start from the complete current
 preview navigation, while primary/virtual cameras and gameplay input mutate only
 the Play object. The borrowed display-camera getter expires at Stop/shutdown.
 Play admission, failed creation, Stop/retry and shutdown own allocation/release
@@ -439,3 +446,51 @@ The shared helper's legacy optional defaults preserve existing source callers;
 both production view callers explicitly supply the user's policy. Stopped
 Scene authoring gizmos and Box2D previews remain distinct and are not claimed
 to follow this runtime 3D range. No simulation/collider edits belong here.
+
+Game View document keyboard admission uses its separate private viewport
+keyboard_focused observation: active host plus the exact Game View window or
+its children, without RootWindow/DockHierarchy expansion. Image hover, pointer
+validity and captured-pointer admission retain their existing policies. Modal
+physical keys remain available over the Game toolbar; a focused sibling editor
+dock, hidden viewport or host focus loss refuses them. A visible Game View with
+a live Play Runtime also admits the current input owner's public replay-origin
+snapshot to document bindings before the existing free-pointer gameplay mask.
+An environment request, another input snapshot, retired replay or absent Runtime
+does not grant that admission. It never changes host/dock focus or pointer policy.
+Host focus loss retires the
+observation synchronously; focus gain alone cannot choose a dock. Complete
+UI input-owner/real ImGui docking CPU controls remain distinct from native
+OS key delivery and rendered notebook acceptance.
+
+Game View native input diagnosis is opt-in via JCE_EDITOR_GAME_UI_DIAG=1.
+The private shared owner caps raw/platform, publication and prepare observations
+at 64 rows per process and samples only two ImGui frames after Esc/M/J or host
+focus edges. It observes public ImGui focus, raw key edges and existing overlay
+mailboxes without forwarding input, changing focus or enabling a full trace.
+CPU budget/refusal and dock/max layout controls do not certify OS delivery;
+actual docked/maximized Editor controls remain a separate native requirement.
+
+Game View optional document UI resolves isolated Bundle ui/hud.rml and
+ui/hud.bindings through the active FS's public archive-only bounded reader.
+It never consults process-global PhysFS directories or host project roots for
+isolated documents. Loose projects bind the explicit source asset root through
+`jce_rml_scene_overlay_open_with_host_root`; the UI context copies that root and
+relative styles/images/custom fonts cannot fall into the Editor PAK. Initial
+source markup and bindings keep independent totals and reject short reads before
+opening the UI. The one-attempt cache keys include scene epoch, mode/root and numeric FS identity.
+An isolated UI additionally borrows that fixed FS with PAK_ONLY policy for styles,
+images and explicit custom fonts; the engine PAK remains the shader source.
+Neither route changes process-global CWD or directory mounts. Both pass admitted markup with
+logical URL ui/hud.rml through one overlay parser, without rereading another HUD
+or changing old document-name semantics. Default OS font roles remain separate.
+The private idempotent release_document_context closes UI before active-FS clear,
+Bundle unmount/file close/FS destroy and scene replacement. Stop and shutdown
+reuse it, including explicit null-to-null runtime detach of an Edit preview.
+It clears document/input/cache state, not runtime/camera or viewport resources.
+Failed Stop admission preserves the document/mount. Static Edit HUD preview
+remains allowed; an unbound value is not evidence of a leak.
+Missing/partial/overlimit/creation refusal is terminal until a context/reset edge.
+Real Archive/PAK/VFS and complete load/reset/mount/scene CPU owners prove source
+and order with counted UI/ECS ports. Complete-header C99/C++20 controls check the
+sole parser and source URL. These do not certify native RmlUi resolution, image
+or font upload, pixels, GPU retirement or complete Editor UI acceptance.

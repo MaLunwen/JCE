@@ -19,48 +19,84 @@
 #include "os/core/jce_sha256_internal.h"
 #include "jce_renderer_lifecycle_internal.h"
 #include "jce_shader_deferred.h"
+#include "jce_shader_frame_params_internal.h"
 #include "jce_shader_set_owned_internal.h"
 
+#include <SDL3/SDL_mutex.h>
 #include <bgfx/c99/bgfx.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define LOG_TAG "jce_shaders"
+/* A checked authoring root is installed by the Editor Play owner, never
+ * inferred from cwd, a release build directory, or the consumer's name.
+ * Only renderer-stage logical addresses may shadow packaged engine stock. */
+static char s_authoring_shader_assets[2048];
+typedef struct JceShaderMissingOnce {
+    char path[256];
+    uint32_t attempts;
+} JceShaderMissingOnce;
+static JceShaderMissingOnce s_missing_shaders[96];
+static void log_shader_missing_bounded(const char *path)
+{
+    for (size_t i = 0; i < sizeof s_missing_shaders / sizeof s_missing_shaders[0]; ++i) {
+        JceShaderMissingOnce *item = &s_missing_shaders[i];
+        if (item->path[0] && strcmp(item->path, path) == 0) {
+            if (item->attempts < UINT32_MAX) ++item->attempts;
+            if (item->attempts == 64 || item->attempts == 1024)
+                LOG_WARN(LOG_TAG, "shader still missing: %s (%u attempts, duplicates suppressed)",
+                         path, item->attempts);
+            return;
+        }
+        if (!item->path[0]) {
+            size_t n = strlen(path);
+            if (n >= sizeof item->path) break;
+            memcpy(item->path, path, n + 1);
+            item->attempts = 1;
+            LOG_ERROR(LOG_TAG, "not found in PAK or authored shader assets: %s", path);
+            return;
+        }
+    }
+    /* A full or truncated table must not hide a previously unseen error. */
+    LOG_ERROR(LOG_TAG, "shader missing (dedup table full): %s", path);
+}
+void jce_shaders_set_authoring_asset_root(const char *root)
+{
+    unsigned suppressed = 0, kinds = 0;
+    for (size_t i = 0; i < sizeof s_missing_shaders / sizeof s_missing_shaders[0]; ++i) {
+        if (s_missing_shaders[i].path[0]) {
+            ++kinds;
+            if (s_missing_shaders[i].attempts > 1)
+                suppressed += s_missing_shaders[i].attempts - 1;
+        }
+    }
+    if (kinds && suppressed)
+        LOG_WARN(LOG_TAG, "shader missing summary: %u distinct, %u duplicate attempts suppressed",
+                 kinds, suppressed);
+    memset(s_missing_shaders, 0, sizeof s_missing_shaders);
+    s_authoring_shader_assets[0] = '\0';
+    if (root && root[0]) {
+        size_t n = strlen(root);
+        if (n >= sizeof s_authoring_shader_assets) {
+            LOG_ERROR(LOG_TAG, "%s", "authoring shader root exceeds bounded path capacity");
+            return;
+        }
+        memcpy(s_authoring_shader_assets, root, n + 1);
+    }
+}
 
-/* -- Embedded engine-shader PAK fallback ----------------------------- *
- * The engine static library bundles all stock shader bins (vs_color,
- * fs_pbr, …) for every backend (dx11, spv, glsl, essl, mtl).  When the
- * user PAK is NULL — or doesn't contain a particular shader — we fall
- * back to this embedded archive so a freshly-scaffolded SDK consumer
- * project still renders without shipping a separate engine_shaders.pak.
- *
- * The symbols `jce_engine_shaders_pak_data[]` /
- * `jce_engine_shaders_pak_size` are emitted at build time by
- * `tools/jce_pak --symbol-prefix jce_engine_shaders_pak`.
- *
- * When the engine is built without the embedded shader pack
- * (`-DJCE_EMBED_ENGINE_SHADERS=OFF`), a 1-byte stub keeps the link
- * happy and the fallback becomes a no-op.
- */
-extern const unsigned char jce_engine_shaders_pak[];
-extern const size_t        jce_engine_shaders_pak_size;
+/* The renderer archive provides the standalone SDK stock image. The editor
+ * links a provider that restores that same image from its embedded assets. */
+extern JcePakArchive *jce_open_stock_shader_archive(void);
 
 static const JcePakArchive *embedded_pak(void)
 {
-    static const JcePakArchive *cached = NULL;
-    static int                  tried  = 0;
-    if (!tried) {
-        tried = 1;
-        if (jce_engine_shaders_pak_size > 1) {
-            cached = jce_pak_open(jce_engine_shaders_pak,
-                                  jce_engine_shaders_pak_size);
-            if (!cached) {
-                LOG_WARN(LOG_TAG,
-                         "embedded engine shader pak failed to open "
-                         "(size=%zu)", (size_t)jce_engine_shaders_pak_size);
-            }
-        }
+    static SDL_InitState once;
+    static JcePakArchive *cached;
+    if (SDL_ShouldInit(&once)) {
+        cached = jce_open_stock_shader_archive();
+        SDL_SetInitialized(&once, true);
     }
     return cached;
 }
@@ -81,6 +117,8 @@ static const char *shader_suffix(bgfx_renderer_type_t type)
         return "dx11";
     case BGFX_RENDERER_TYPE_VULKAN:
         return "spv";
+    case BGFX_RENDERER_TYPE_WEBGPU:
+        return "wgsl";
     case BGFX_RENDERER_TYPE_OPENGL:
         return "glsl";
     case BGFX_RENDERER_TYPE_OPENGLES:
@@ -104,6 +142,108 @@ static void deferred_source_free(JceDeferredSource *src)
     memset(src, 0, sizeof *src);
 }
 
+/* bgfx consumes its Memory even when shader creation fails. The callback can
+ * run on the render thread, so it must not borrow the loader or a token slot. */
+static void release_shader_allocation(void *data, void *user)
+{
+    (void)user;
+    JCE_FREE(data);
+}
+
+static void release_shader_file(void *data, void *user)
+{
+    (void)user;
+    jce_fs_buffer_free(data);
+}
+
+static const bgfx_memory_t *take_shader_buffer(void *data, uint32_t size, bool host)
+{
+    bgfx_release_fn_t release = host ? release_shader_file : release_shader_allocation;
+    const bgfx_memory_t *mem = bgfx_make_ref_release(data, size, release, NULL);
+    if (!mem) release(data, NULL);
+    return mem;
+}
+
+/* Optional reflection is retained only for programs which read the bank.
+ * Program aliases retain the same metadata until the last creator releases. */
+typedef struct {
+    bgfx_uniform_handle_t uniform;
+    uint16_t count;
+    uint32_t refs;
+} ShaderFrameParams;
+
+static ShaderFrameParams *s_frame_params;
+static uint32_t s_frame_param_capacity;
+
+static ShaderFrameParams shader_stage_frame_params(bgfx_shader_handle_t shader)
+{
+    ShaderFrameParams result = {0};
+    bgfx_uniform_handle_t storage[64];
+    const uint16_t count = bgfx_get_shader_uniforms(shader, NULL, 0);
+    if (!count) return result;
+    bgfx_uniform_handle_t *uniforms = count <= 64u ? storage
+        : (bgfx_uniform_handle_t *)JCE_MALLOC(count * sizeof(*uniforms));
+    if (!uniforms) return result;
+
+    bgfx_get_shader_uniforms(shader, uniforms, count);
+    for (uint16_t i = 0; i < count; ++i) {
+        bgfx_uniform_info_t info;
+        bgfx_get_uniform_info(uniforms[i], &info);
+        if (info.type == BGFX_UNIFORM_TYPE_VEC4 && info.num > 0 &&
+            info.num <= JCE_CUSTOM_FRAME_PARAM_VECS &&
+            strcmp(info.name, "u_customFrameParams") == 0) {
+            result.uniform = uniforms[i];
+            result.count = info.num;
+            break;
+        }
+    }
+    if (uniforms != storage) JCE_FREE(uniforms);
+    return result;
+}
+
+static void shader_program_register_frame_params(bgfx_program_handle_t program,
+    bgfx_shader_handle_t vs, bgfx_shader_handle_t fs)
+{
+    if (s_frame_params && program.idx < s_frame_param_capacity &&
+        s_frame_params[program.idx].refs) {
+        ++s_frame_params[program.idx].refs;
+        return;
+    }
+
+    ShaderFrameParams params = shader_stage_frame_params(vs);
+    if (!params.count) params = shader_stage_frame_params(fs);
+    if (!params.count) return;
+    if (!s_frame_params) {
+        const bgfx_caps_t *caps = bgfx_get_caps();
+        if (!caps || program.idx >= caps->limits.maxPrograms) return;
+        s_frame_params = (ShaderFrameParams *)JCE_CALLOC(caps->limits.maxPrograms,
+            sizeof(*s_frame_params));
+        if (!s_frame_params) return;
+        s_frame_param_capacity = caps->limits.maxPrograms;
+    }
+    if (program.idx < s_frame_param_capacity) {
+        params.refs = 1;
+        s_frame_params[program.idx] = params;
+    }
+}
+
+bgfx_uniform_handle_t jce_shader_custom_frame_uniform(uint16_t program,
+    uint16_t *count)
+{
+    *count = 0;
+    program = jce_shader_deferred_resolve(program);
+    if (program >= s_frame_param_capacity || !s_frame_params[program].refs)
+        return (bgfx_uniform_handle_t){UINT16_MAX};
+    *count = s_frame_params[program].count;
+    return s_frame_params[program].uniform;
+}
+
+static void shader_program_release_frame_params(uint16_t program)
+{
+    if (program < s_frame_param_capacity && s_frame_params[program].refs)
+        --s_frame_params[program].refs;
+}
+
 /* bgfx may reject an interface mismatch before its destroyShaders handling.
  * Each successful create_shader owns a creator reference; program references
  * are independent. Release creators explicitly on both link outcomes. */
@@ -115,6 +255,8 @@ static bgfx_program_handle_t link_program_owned(bgfx_shader_handle_t vsh,
     unsigned released = 0;
     const bool stages_valid = vsh.idx != UINT16_MAX && fsh.idx != UINT16_MAX;
     if (stages_valid) program = bgfx_create_program(vsh, fsh, false);
+    if (BGFX_HANDLE_IS_VALID(program))
+        shader_program_register_frame_params(program, vsh, fsh);
     if (vsh.idx != UINT16_MAX) { bgfx_destroy_shader(vsh); ++released; }
     if (fsh.idx != UINT16_MAX) { bgfx_destroy_shader(fsh); ++released; }
     const bool succeeded = program.idx != UINT16_MAX;
@@ -143,6 +285,8 @@ typedef struct JceShaderAcquireEvidence {
     uint16_t handle;
     bool context_known;
 } JceShaderAcquireEvidence;
+static bgfx_shader_handle_t load_single_fs(const char *full_path,
+                                            JceShaderAcquireEvidence *evidence);
 
 static JceTraceScope shader_provenance_begin(const char *name)
 {
@@ -278,6 +422,25 @@ static void release_shader_evidenced(bgfx_shader_handle_t shader,
     jce_trace_scope_end(scope, JCE_TRACE_TASK_SUCCEEDED);
 }
 
+/* Bundle preview has an isolated, archive-only content source. Read only
+ * from that mount here so its shaders cannot fall through to the host cwd. */
+static JceFsPakReadResult read_mounted_shader(const char *path, JceDeferredSource *source)
+{
+    if (jce_fs_get_active_policy() != JCE_FS_ACTIVE_ISOLATED || !jce_fs_get_active())
+        return JCE_FS_PAK_READ_ABSENT;
+    uint64_t size = 0;
+    const JceFsPakReadResult result = jce_fs_read_pak_bounded(
+        jce_fs_get_active(), path, UINT32_MAX, &source->data, &size);
+    if (result != JCE_FS_PAK_READ_OK) return result;
+    source->host = true;
+    if (!size) {
+        deferred_source_free(source);
+        return JCE_FS_PAK_READ_FAILED;
+    }
+    source->size = (uint32_t)size;
+    return result;
+}
+
 static JceDeferredSource deferred_source_read(const JcePakArchive *pak,
     const char *dev, const char *stage, const char *base, bool strict_fs)
 {
@@ -305,6 +468,8 @@ static JceDeferredSource deferred_source_read(const JcePakArchive *pak,
     if (strict_fs) return src;
     const JcePakAsset *asset = pak ? jce_pak_find(pak, path) : NULL;
     if (!asset) {
+        const JceFsPakReadResult mounted = read_mounted_shader(path, &src);
+        if (mounted != JCE_FS_PAK_READ_ABSENT) return src;
         const JcePakArchive *fallback = embedded_pak();
         asset = fallback ? jce_pak_find(fallback, path) : NULL;
     }
@@ -366,12 +531,14 @@ uint16_t jce_shader_deferred_resolve(uint16_t idx)
     if (!p->used) return UINT16_MAX;
     if (!p->attempted) {
         p->attempted = true;
-        const bgfx_memory_t *vs_mem = bgfx_copy(p->vs.data, p->vs.size);
+        const bgfx_memory_t *vs_mem = take_shader_buffer(p->vs.data, p->vs.size, p->vs.host);
+        p->vs.data = NULL;
         bgfx_shader_handle_t vs = { UINT16_MAX };
         bgfx_shader_handle_t fs = { UINT16_MAX };
         if (vs_mem) vs = bgfx_create_shader(vs_mem);
         if (vs.idx != UINT16_MAX) {
-            const bgfx_memory_t *fs_mem = bgfx_copy(p->fs.data, p->fs.size);
+            const bgfx_memory_t *fs_mem = take_shader_buffer(p->fs.data, p->fs.size, p->fs.host);
+            p->fs.data = NULL;
             if (fs_mem) fs = bgfx_create_shader(fs_mem);
         }
         if (vs.idx != UINT16_MAX && fs.idx != UINT16_MAX)
@@ -396,6 +563,9 @@ void jce_shader_deferred_shutdown(void)
         if (state->programs[i].used)
             jce_shader_program_destroy((JceShaderHandle){ (uint16_t)(JCE_DEFERRED_FIRST + i) });
     }
+    JCE_FREE(s_frame_params);
+    s_frame_params = NULL;
+    s_frame_param_capacity = 0;
 }
 
 /* Load one shader (.bin) from the PAK, return a bgfx handle.
@@ -407,8 +577,36 @@ static bgfx_shader_handle_t load_single(const JcePakArchive *pak, const char *pa
     bgfx_shader_handle_t invalid;
     invalid.idx = UINT16_MAX;
 
+    /* Only explicit project shader stages may shadow PAK entries.
+     * Host-source fallback is absent in packaged/isolated modes and requires
+     * a root installed by the owner of the current Play session. */
+    if (jce_fs_get_active_policy() != JCE_FS_ACTIVE_ISOLATED &&
+        s_authoring_shader_assets[0] && path &&
+        (!strncmp(path, "shaders/vs_", 11) ||
+         !strncmp(path, "shaders/fs_", 11) ||
+         !strncmp(path, "shaders/cs_", 11)) &&
+        !strstr(path, "..") && strlen(path) > 4 &&
+        strcmp(path + strlen(path) - 4, ".bin") == 0) {
+        char full[2560];
+        int n = snprintf(full, sizeof full, "%s/%s", s_authoring_shader_assets, path);
+        if (n > 0 && n < (int)sizeof full && jce_fs_host_exists_file(full))
+            return load_single_fs(full, evidence);
+    }
     const JcePakAsset *asset = pak ? jce_pak_find(pak, path) : NULL;
     if (!asset) {
+        JceDeferredSource source = {0};
+        const JceFsPakReadResult mounted = read_mounted_shader(path, &source);
+        if (mounted == JCE_FS_PAK_READ_OK) {
+            const bgfx_memory_t *mem = take_shader_buffer(source.data, source.size, source.host);
+            const bgfx_shader_handle_t shader = mem ? create_shader_evidenced(mem, evidence) : invalid;
+            if (shader.idx == UINT16_MAX)
+                LOG_ERROR(LOG_TAG, "mounted shader creation failed: %s", path);
+            return shader;
+        }
+        if (mounted != JCE_FS_PAK_READ_ABSENT) {
+            LOG_ERROR(LOG_TAG, "mounted shader read failed: %s (status=%d)", path, (int)mounted);
+            return invalid;
+        }
         const JcePakArchive *fb = embedded_pak();
         if (fb && fb != pak) {
             asset = jce_pak_find(fb, path);
@@ -416,7 +614,7 @@ static bgfx_shader_handle_t load_single(const JcePakArchive *pak, const char *pa
         }
     }
     if (!asset) {
-        LOG_ERROR(LOG_TAG, "not found in PAK: %s", path);
+        log_shader_missing_bounded(path);
         return invalid;
     }
 
@@ -440,10 +638,7 @@ static bgfx_shader_handle_t load_single(const JcePakArchive *pak, const char *pa
         return invalid;
     }
 
-    /* bgfx_copy allocates internal memory and copies; we can free buf. */
-    const bgfx_memory_t *mem =
-        bgfx_copy(buf, (uint32_t)asset->original_size);
-    JCE_FREE(buf);
+    const bgfx_memory_t *mem = take_shader_buffer(buf, (uint32_t)n, false);
 
     if (!mem) {
         LOG_ERROR(LOG_TAG, "shader upload allocation failed: key=%s", path);
@@ -456,6 +651,41 @@ static bgfx_shader_handle_t load_single(const JcePakArchive *pak, const char *pa
     return shader;
 }
 
+
+static bgfx_shader_handle_t acquire_group_stage(const JcePakArchive *pak,
+    const char *stage, const char *base, const char *suffix)
+{
+    char path[256];
+    if (base && base[0] && suffix) {
+        const int n = snprintf(path, sizeof path, "shaders/%s_%s_%s.bin", stage, base, suffix);
+        if (n > 0 && (size_t)n < sizeof path) return load_single(pak, path, NULL);
+    }
+    return (bgfx_shader_handle_t){UINT16_MAX};
+}
+
+void jce_shaders_acquire_group(const JcePakArchive *pak,
+    JceShaderProgramRequest *requests, uint16_t count)
+{
+    if (!requests || !count) return;
+    const char *suffix = shader_suffix(bgfx_get_renderer_type());
+    /* Bound transient stage references. Uniform registration for every stage
+     * in a chunk precedes all program links in that chunk's resource queue. */
+    enum { chunk_limit = 8 };
+    while (count) {
+        const unsigned n = count < chunk_limit ? count : chunk_limit;
+        bgfx_shader_handle_t vs[chunk_limit], fs[chunk_limit];
+        for (unsigned i = 0; i < n; ++i) {
+            vs[i] = acquire_group_stage(pak, "vs", requests[i].vs_base, suffix);
+            fs[i] = BGFX_HANDLE_IS_VALID(vs[i])
+                ? acquire_group_stage(pak, "fs", requests[i].fs_base, suffix)
+                : (bgfx_shader_handle_t){UINT16_MAX};
+        }
+        for (unsigned i = 0; i < n; ++i)
+            requests[i].program.idx = link_program_owned(vs[i], fs[i]).idx;
+        requests += n;
+        count = (uint16_t)(count - n);
+    }
+}
 
 /* Internal: load a program with explicit VS and FS base names.
    Skinned programs share the fragment shader with their non-skinned
@@ -554,14 +784,17 @@ void jce_shader_program_destroy(JceShaderHandle prog)
         JceShaderDeferredState *state = jce_renderer_shader_deferred_state();
         JceDeferredProgram *slot = &state->programs[prog.idx - JCE_DEFERRED_FIRST];
         if (!slot->used) return;
-        if (slot->program != UINT16_MAX)
+        if (slot->program != UINT16_MAX) {
+            shader_program_release_frame_params(slot->program);
             bgfx_destroy_program((bgfx_program_handle_t){ slot->program });
+        }
         deferred_source_free(&slot->vs);
         deferred_source_free(&slot->fs);
         memset(slot, 0, sizeof *slot);
         return;
     }
     bgfx_program_handle_t p = { prog.idx };
+    shader_program_release_frame_params(prog.idx);
     bgfx_destroy_program(p);
 }
 
@@ -598,8 +831,7 @@ static bgfx_shader_handle_t load_single_fs(const char *full_path,
         return invalid;
     }
 
-    const bgfx_memory_t *mem = bgfx_copy(buf, (uint32_t)sz);
-    jce_fs_buffer_free(buf);
+    const bgfx_memory_t *mem = take_shader_buffer(buf, (uint32_t)sz, true);
     if (!mem) {
         LOG_ERROR(LOG_TAG, "shader upload allocation failed: key=%s", full_path);
         return invalid;

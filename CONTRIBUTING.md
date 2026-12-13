@@ -9,13 +9,43 @@ Read [AGENTS.md](AGENTS.md) for the maintained engineering contract and
 are in the repository; a clean clone builds, tests and gates itself. That was
 not true before 2026-09-17 and this file said so; it is true now.
 
-**CI is tiered, and the tiers mean different things.** The `lint` job runs on
-every push to every branch and needs no compiler — it is the one to satisfy
-before opening a PR, and you can run it locally in seconds. The build-and-test
-matrix is on `schedule` / `workflow_dispatch` because that suite had never run
-in CI until now: **expect its early runs to be red for reasons unrelated to
-your change**, and do not read a red matrix as a verdict on your PR yet.
-`.github/workflows/ci.yml` says which tier each job is in.
+CI accepts pushes to all branches. Opening or updating a pull request adds
+no second run for the same branch push. Source, ABI and line-ending checks
+run on branch pushes. Native SDK and Debug test matrices run for code changes
+or when the push comparison is unavailable. The default branch includes the
+installed-consumer smoke test in its Windows SDK build. A newer push cancels
+superseded runs on that branch. The scheduled run has a separate concurrency
+group so a push can complete independently.
+
+The default branch has one weekly wake-up at 04:17 UTC on Mondays. Its
+calendar gate uses the run's UTC creation week and an anchor of 2024-01-01.
+Every second week it enables the full matrix and architecture probes.
+The other week exits after the date check. At the next year boundary
+the eligible Mondays are 2026-12-14, 2026-12-28 and 2027-01-11.
+
+After each successful scheduled release SDK build, its runner measures the
+products present under `build/` and `dist/`. The run's Artifacts section
+keeps the JSON inventories and `overview.md` for 30 days under
+`sdk-sizes-<OS>-<arch>-attempt-<n>`. Measurements cover the products built
+on that runner. Collection and upload have separate time limits of four
+and two minutes.
+
+The standard workflow runs full lint, the audit tooling unit tests and the
+architecture audit in a separate advisory job every other week. The results
+appear in the job summary. Worktrees that enforce these three source gates
+keep them in the existing `lint (structural + style)` check on every admitted
+branch push and scheduled run. In that workflow, `source_gate_summary` checks
+each suite's outcome and requires all three to succeed. Each suite has its
+own time limit. Native SDK builds and unit tests can start independently as
+soon as change classification permits them.
+
+Cache restore, cache save and optional verified Lua source warming are
+time-limited. The SDK build, installed-consumer test, native unit tests and
+required source checks retain their exit codes.
+The experimental full x86 SDK builds can join the fortnightly run by setting
+the repository Actions variable `JCE_CI_FULL_WINDOWS_X86_SDK` or
+`JCE_CI_FULL_LINUX_X86_SDK` to `true`. Standard x86 object probes run
+independently of these opt-ins.
 
 ## Licensing of contributions
 
@@ -95,7 +125,7 @@ Three rules that this tree learned the expensive way:
 | Raw allocation / IO | `malloc`, `free`, `fopen`, `pthread_*` are rejected in first-party code — use the `jce_*` wrappers. "It's only for debugging" is not an exemption. |
 | Naming | `jce_<module>_<verb>()` · `JceXxx` types · `JCE_UPPER` macros |
 | File size | Soft cap ~2000 lines, hard cap 3000 — enforced by `check_file_size.py`. Over the cap, split at a real seam rather than raising the cap. |
-| Line endings | **LF**, everywhere except `.bat`/`.cmd`. Pinned by `.gitattributes`. Note that Python's `write_text()` emits CRLF on Windows unless you pass `newline="\n"`. |
+| Line endings | First-party text uses LF. Windows BAT/CMD follow their Git CRLF attributes. Run `python tools/normalize_lf.py --check` to list drift or `--fix` to normalize working files. The CMake targets are `lf-check` and `lf-fix`. |
 | Reuse first | Search before you write. This tree has had component defaults in four places and world streaming implemented twice; both cost more to merge than they would have to find. |
 
 ## Comments

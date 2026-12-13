@@ -70,11 +70,16 @@ static inline void jce_postfx_grade_acquire(JcePostFXGrade *owner,
     owner->params = bgfx_create_uniform("u_gradeParams", BGFX_UNIFORM_TYPE_VEC4, 1);
     owner->sampler = bgfx_create_uniform("s_texLUT", BGFX_UNIFORM_TYPE_SAMPLER, 1);
     if (BGFX_HANDLE_IS_VALID(owner->params) && BGFX_HANDLE_IS_VALID(owner->sampler)) {
-        const uint32_t texel = UINT32_MAX;
-        const bgfx_memory_t *mem = bgfx_copy(&texel, sizeof(texel));
+        /* bgfx classifies a depth-one texture as 2D on WebGPU. Use a
+         * small volume so the disabled grade still binds a 3D sampler. */
+        const uint32_t texels[8] = {
+            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+        };
+        const bgfx_memory_t *mem = bgfx_copy(texels, sizeof(texels));
         failure = JCE_POSTFX_GRADE_MEMORY_FAILED;
         if (mem) {
-            owner->placeholder = bgfx_create_texture_3d(1, 1, 1, false,
+            owner->placeholder = bgfx_create_texture_3d(2, 2, 2, false,
                 BGFX_TEXTURE_FORMAT_RGBA8, 0, mem, 0);
             failure = JCE_POSTFX_GRADE_TEXTURE_FAILED;
             if (BGFX_HANDLE_IS_VALID(owner->placeholder)) {

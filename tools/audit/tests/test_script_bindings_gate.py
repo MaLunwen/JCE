@@ -51,14 +51,18 @@ def load_module(name="scriptgen_core"):
 # Now it is one block.  When the surface grows on purpose, update it HERE, in
 # the same commit as the growth, and the diff shows a reviewer exactly how much
 # it grew by -- which is the thing the lock was always for.
-HOST_MEMBERS = 105           # function pointers on JceScriptHost
-EXPOSE = 101                  # members reached by the generated bindings
+# The audited host appends pointer_position, cursor_set, request_quit, stat_available,
+# stat_set, stat_get, stat_flush and viewport_size after raycast_all. Keep this
+# independently frozen count; deriving it from the parser would disable the lock.
+HOST_MEMBERS = 125           # function pointers on JceScriptHost
+EXPOSE = 117                 # common generated bindings
+JS_EXPOSE = 3                # additional JavaScript bindings
 HAND_WRITTEN = 8             # members with a hand-written body
 CONSTANTS = 1
-TABLE_KEYS = 110             # keys installed into the `jce` table
-REACHED_BY_GENERATED = 100    # distinct vtable+release members the generator names
+TABLE_KEYS = 126             # keys installed into the `jce` table
+REACHED_BY_GENERATED = 120    # distinct vtable+release members the generator names
 REGISTERED_TOTAL = EXPOSE + HAND_WRITTEN
-LAST_MEMBER = "raycast_all"          # append-only: the newest member is last
+LAST_MEMBER = "set_local_affine"       # append-only: the newest member is last
 LAST_MEMBER_INDEX = HOST_MEMBERS - 1
 
 # The members NO generated binding reaches -- each has a hand-written body
@@ -161,6 +165,7 @@ class TestManifestGate(unittest.TestCase):
         t = self.man["declared_totals"]
         self.assertEqual(t["host_members"], HOST_MEMBERS)
         self.assertEqual(t["expose"], EXPOSE)
+        self.assertEqual(t["js_expose"], JS_EXPOSE)
         self.assertEqual(t["hand_written"], HAND_WRITTEN)
         self.assertEqual(t["constants"], CONSTANTS)
         self.assertEqual(t["table_keys"], TABLE_KEYS)
@@ -174,9 +179,9 @@ class TestManifestGate(unittest.TestCase):
         self.assertEqual(len(claimed), HOST_MEMBERS)
         self.assertEqual(claimed, {x.name for x in self.members})
 
-    def test_seventy_one_members_are_reached_by_generated_bindings(self):
+    def test_expected_members_are_reached_by_generated_bindings(self):
         gen = set()
-        for e in self.man["expose"]:
+        for e in self.man["expose"] + self.man["js_expose"]:
             gen.add(e["vtable"])
             if "release" in e:
                 gen.add(e["release"])
@@ -377,8 +382,8 @@ class TestEmitters(unittest.TestCase):
 
     def test_strict_emits_a_type_check_only_for_the_named_parameter(self):
         """The `strict` modifier, which is the whole reason set_parent's Lua
-        contract differs from the other five boolean-taking bindings: it alone
-        rejects a non-boolean instead of accepting any truthy value.
+        contract rejects a non-boolean instead of accepting any truthy value.
+        The additive save_write create_new flag makes that policy explicit too.
 
         This test is named in script_exposure.json's set_parent doc, which
         used to cite the luaL_checktype's line in jce_script.c instead.  That
@@ -391,7 +396,7 @@ class TestEmitters(unittest.TestCase):
         luaL_checktype for every boolean would satisfy the first half alone
         and would change five bindings' behaviour."""
         strict_entries = [e for e in self.man["expose"] if e.get("strict")]
-        self.assertEqual([e["name"] for e in strict_entries], ["set_parent"])
+        self.assertEqual([e["name"] for e in strict_entries], ["set_parent", "save_write"])
 
         by_member = {m.name: m for m in self.members}
         for e in strict_entries:
@@ -403,7 +408,7 @@ class TestEmitters(unittest.TestCase):
                 body = body.split("\n}\n")[0]
                 self.assertIn(f"luaL_checktype(L, {idx}, LUA_TBOOLEAN);", body)
 
-        # And nowhere else: one strict parameter, one luaL_checktype.
+        # And nowhere else: one luaL_checktype per explicitly strict parameter.
         self.assertEqual(self.c.count("luaL_checktype("),
                          sum(len(e["strict"]) for e in strict_entries))
 
@@ -441,12 +446,12 @@ class TestEmitters(unittest.TestCase):
                 self.assertIn(f"jce.{e['name']}", banner)
 
     def test_release_member_keeps_its_null_check(self):
-        """The deleted hand-written l_jce_comp_get guarded on json_free ALONE,
-        separately from the comp_get_json guard, and the emitter must keep
-        doing that: a template that 'normalises' it to unconditional crashes
-        on a partial host that supplies comp_get_json and not json_free."""
-        self.assertIn("if (s->host.json_free) s->host.json_free(s->host.user, json);",
-                      self.c)
+        """A partial host cannot produce an allocation it cannot retire."""
+        for member in ("comp_get_json", "render_get_json"):
+            self.assertIn(f"s->have_host && s->host.{member} && s->host.json_free",
+                          self.c)
+        self.assertIn("jce_script_reserve_owned_operation(L);", self.c)
+        self.assertIn("jce_script_push_owned_text(L, json, strlen(json)", self.c)
 
     def test_find_by_name_and_find_by_prefix_emit_different_bodies(self):
         """Identical C signatures, different Lua contracts."""
@@ -524,7 +529,7 @@ class TestEmitters(unittest.TestCase):
         binding that read it from the stack would make jce.find_by_name("x")
         raise `bad argument #2` for every existing caller."""
         body = self.c.split("\nstatic int l_jce_find_by_name")[1].split("\n}")[0]
-        self.assertIn("luaL_checkstring(L, 1)", body)
+        self.assertIn("jce_script_check_cstring(L, 1)", body)
         self.assertNotIn("L, 2", body)
         self.assertIn("s->host.find_by_name(s->host.user, name, found, 2)", body)
 

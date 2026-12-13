@@ -1,4 +1,6 @@
 #include "cli/jce_tool_main.h"
+#include "cli/jce_pak_reuse.h"
+#include "resource/jce_archive_reuse_internal.h"
 #include "cli/jce_tool_io.h"
 /* jce_pak.c
  *
@@ -50,6 +52,15 @@
 #include <jce/os/core/jce_log.h>
 #include <stdarg.h>
 
+/* CLI-only, caller-serialized owner. Synchronous fatal helpers must release
+ * this retention before preserving their existing process-exit semantics. */
+static JceJsonParserLease *g_pak_parser_lease;
+static void pak_fail_exit(int status)
+{
+    jce_json_parser_release(&g_pak_parser_lease);
+    exit(status);
+}
+
 /* ================================================================== */
 /* Dynamic byte buffer                                                 */
 /* ================================================================== */
@@ -71,7 +82,7 @@ static void bb_reserve(ByteBuf *b, size_t need) {
     size_t nc = b->cap ? b->cap : 256;
     while (nc < need) nc *= 2;
     b->data = (uint8_t *)realloc(b->data, nc);
-    if (!b->data) { fprintf(stderr, "[jce_pak] out of memory\n"); exit(1); }
+    if (!b->data) { fprintf(stderr, "[jce_pak] out of memory\n"); pak_fail_exit(1); }
     b->cap = nc;
 }
 
@@ -120,7 +131,7 @@ static void sl_push(StrList *l, const char *s) {
     if (l->count == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 64;
         l->items = (char **)realloc(l->items, l->cap * sizeof(char *));
-        if (!l->items) { fprintf(stderr, "[jce_pak] out of memory\n"); exit(1); }
+        if (!l->items) { fprintf(stderr, "[jce_pak] out of memory\n"); pak_fail_exit(1); }
     }
     l->items[l->count++] = duplicate_string(s);
 }
@@ -160,18 +171,18 @@ static uint8_t *read_file_bin(const char *path, size_t *out_size) {
     JceToolFile *f = jce_tool_fopen(path, "rb");
     if (!f) {
         fprintf(stderr, "[jce_pak] ERROR: cannot open %s\n", path);
-        exit(1);
+        pak_fail_exit(1);
     }
     jce_tool_fseek(f, 0, SEEK_END);
     int64_t sz = jce_tool_ftell(f);
     jce_tool_fseek(f, 0, SEEK_SET);
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf) { jce_tool_fclose(f); fprintf(stderr, "[jce_pak] out of memory\n"); exit(1); }
+    if (!buf) { jce_tool_fclose(f); fprintf(stderr, "[jce_pak] out of memory\n"); pak_fail_exit(1); }
     if (jce_tool_fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
         jce_tool_fclose(f);
         free(buf);
         fprintf(stderr, "[jce_pak] ERROR: short read on %s\n", path);
-        exit(1);
+        pak_fail_exit(1);
     }
     jce_tool_fclose(f);
     *out_size = (size_t)sz;
@@ -189,9 +200,10 @@ static void write_file_atomic(const char *path, const void *data, size_t size)
     if (same) return;
     if (!jce_fs_host_write_all_atomic(path, data, size)) {
         fprintf(stderr, "[jce_pak] ERROR: cannot atomically write %s\n", path);
-        exit(1);
+        pak_fail_exit(1);
     }
 }
+#include "cli/jce_pak_editor_stock.inc.h"
 
 /* ================================================================== */
 /* Path helpers                                                        */
@@ -214,7 +226,7 @@ static char *make_relative(const char *full, const char *base) {
         while (*rel == '/' || *rel == '\\') rel++;
     }
     char *out = duplicate_string(rel);
-    if (!out) { fprintf(stderr, "[jce_pak] out of memory\n"); exit(1); }
+    if (!out) { fprintf(stderr, "[jce_pak] out of memory\n"); pak_fail_exit(1); }
     normalise_sep(out);
     return out;
 }
@@ -257,7 +269,7 @@ static bool enumerate_entry(const char *name, bool is_dir, void *user)
     if (name[0] == '.') return true;
     const size_t size = strlen(context->dir) + strlen(name) + 2;
     char *child = malloc(size);
-    if (!child) { fprintf(stderr, "[jce_pak] out of memory\n"); exit(1); }
+    if (!child) { fprintf(stderr, "[jce_pak] out of memory\n"); pak_fail_exit(1); }
     snprintf(child, size, "%s/%s", context->dir, name);
     if (is_dir) enumerate_files(child, context->files);
     else sl_push(context->files, child);
@@ -270,7 +282,7 @@ static void enumerate_files(const char *dir, StrList *out)
     EnumerateContext context = {dir, out};
     if (!jce_fs_host_list_dir(dir, enumerate_entry, &context)) {
         fprintf(stderr, "[jce_pak] ERROR: cannot enumerate %s\n", dir);
-        exit(1);
+        pak_fail_exit(1);
     }
 }
 
@@ -283,6 +295,8 @@ typedef struct {
     char *rel_path;
     char *source_label;
     int selected;
+    int generated_shader; /* explicitly authorised compiled Shader .bin */
+    int superseded_shader; /* explicitly permitted loose project root */
     uint64_t path_hash;
     uint64_t original_size;
     uint8_t *compressed;
@@ -315,7 +329,11 @@ static void selected_close(SelectedArchive *selected)
     jce_bundle_file_close(selected->bundle);
     jce_json_free_string(selected->manifest_json);
     jce_fs_buffer_free(selected->blob);
-    memset(selected, 0, sizeof(*selected));
+    /* The BOM needs only the input identity and imported count after import. */
+    selected->archive = NULL;
+    selected->bundle = NULL;
+    selected->manifest_json = NULL;
+    selected->blob = NULL;
 }
 
 static int selected_sidecar(SelectedArchive *selected)
@@ -456,11 +474,35 @@ static void asset_entries_free(AssetEntry *entries, size_t count)
     free(entries);
 }
 
+/* JCE_GENERATED_SHADER_OVERLAY_V1: generated Shader bytecode may replace a
+ * stale precompiled copy, but only when its RESOURCE DIRECTORY was explicitly
+ * declared authoritative. Ordinary resource / selected Bundle collisions
+ * still fail. Never allow arbitrary .bin, script, material or texture shadow. */
+static int jce_is_generated_shader_key(const char *path)
+{
+    static const char *const suffixes[] = {
+        "_dx11.bin", "_spv.bin", "_glsl.bin", "_essl.bin",
+        "_essl1.bin", "_mtl.bin", "_wgsl.bin"
+    };
+    if (!path || strncmp(path, "shaders/", 8) != 0) return 0;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path + 8;
+    if (strncmp(base, "vs_", 3) && strncmp(base, "fs_", 3) &&
+        strncmp(base, "cs_", 3)) return 0;
+    size_t n = strlen(base);
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        size_t len = strlen(suffixes[i]);
+        if (n > len + 3 && strcmp(base + n - len, suffixes[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Takes ownership of path and bytes even on failure. Equal addresses may merge
  * only after byte equality; selected project provenance wins an equal stock row.
  * Repeated logical addresses within the selected input itself are invalid. */
 static int asset_append(AssetEntry *entries, size_t *count, char *path,
-                         uint8_t *bytes, size_t size, const char *source, int selected)
+                         uint8_t *bytes, size_t size, const char *source, int selected, int authoritative, int superseded)
 {
     if (!path || !bytes) { free(path); free(bytes); return 0; }
     for (size_t i = 0; i < *count; ++i) {
@@ -469,10 +511,41 @@ static int asset_append(AssetEntry *entries, size_t *count, char *path,
         int identical = prior->original_size == size &&
                         (size == 0 || memcmp(prior->compressed, bytes, size) == 0);
         if (!identical) {
+            /* A generated Shader must be the later source and may only replace
+             * a loose authored binary, never a selected Bundle or another
+             * authoritative producer. Unspecified collisions remain fatal. */
+            if (authoritative && !selected && !prior->selected &&
+                !prior->generated_shader && prior->superseded_shader &&
+                jce_is_generated_shader_key(path)) {
+                char *label = (char *)malloc(strlen(source) + 1);
+                if (!label) { free(path); free(bytes); return 0; }
+                strcpy(label, source);
+                fprintf(stderr, "[jce_pak] generated shader replaced stale loose binary: %s (old=%s, new=%s)\n",
+                        path, prior->source_label, source);
+                free(prior->source_label);
+                free(prior->compressed);
+                prior->source_label = label;
+                prior->compressed = bytes;
+                prior->original_size = size;
+                prior->compressed_size = size;
+                prior->content_hash = jce_archive_content_hash(bytes, size);
+                prior->generated_shader = 1;
+                free(path);
+                return 1;
+            }
             fprintf(stderr, "[jce_pak] logical address conflict: %s (first=%s, next=%s, reason=%s)\n",
                     path, prior->source_label, source,
                     "different content");
             free(path); free(bytes); return 0;
+        }
+        if (authoritative && !prior->generated_shader && !prior->selected &&
+            jce_is_generated_shader_key(path)) {
+            char *label = (char *)malloc(strlen(source) + 1);
+            if (!label) { free(path); free(bytes); return 0; }
+            strcpy(label, source);
+            free(prior->source_label);
+            prior->source_label = label;
+            prior->generated_shader = 1;
         }
         if (selected && !prior->selected) {
             char *label = (char *)malloc(strlen(source) + 1);
@@ -490,6 +563,8 @@ static int asset_append(AssetEntry *entries, size_t *count, char *path,
     entry->rel_path = path;
     entry->source_label = label;
     entry->selected = selected;
+    entry->generated_shader = authoritative && jce_is_generated_shader_key(path);
+    entry->superseded_shader = superseded && jce_is_generated_shader_key(path);
     entry->compressed = bytes;
     entry->original_size = size;
     entry->compressed_size = size;
@@ -516,7 +591,8 @@ static uint16_t coff_machine_from_arch(const char *arch) {
     if (strcmp(arch, "arm") == 0 || strcmp(arch, "armv7") == 0)
         return COFF_MACHINE_ARMNT;
     fprintf(stderr, "[jce_pak] unknown --obj-arch: %s\n", arch);
-    exit(1);
+    pak_fail_exit(1);
+    return 0; /* Unreachable with the nonreturning process-exit provider. */
 }
 
 static int coff_pointer_size(uint16_t machine) {
@@ -844,7 +920,7 @@ static void load_key_file(const char *path, uint8_t out_key[32]) {
     if (nibbles != 64) {
         fprintf(stderr, "[jce_pak] invalid key file (expected 64 hex chars): %s\n",
                 path);
-        exit(1);
+        pak_fail_exit(1);
     }
 }
 
@@ -909,6 +985,29 @@ static int read_single_entry(JceArchive *ar, const char *logical, const char *ou
     free(bytes);
     if (!ok) fprintf(stderr, "[jce_pak] entry read, integrity or exclusive output failed\n");
     return ok ? 0 : 1;
+}
+
+static const char *project_identity_status_name(JceProjectIdentityStatus status)
+{
+    switch (status) {
+    case JCE_PROJECT_IDENTITY_VALID: return "valid";
+    case JCE_PROJECT_IDENTITY_ABSENT: return "absent";
+    case JCE_PROJECT_IDENTITY_CONFLICT: return "conflict";
+    default: return "invalid";
+    }
+}
+
+/* Join the input ledger to the archive's path-id order once, including
+ * stripped and authenticated archives, before verifying source bytes. */
+typedef struct {
+    uint64_t id;
+    const AssetEntry *source;
+} PakSourceBinding;
+
+static int compare_source_id(const void *left, const void *right) {
+    const PakSourceBinding *a = (const PakSourceBinding *)left;
+    const PakSourceBinding *b = (const PakSourceBinding *)right;
+    return (a->id > b->id) - (a->id < b->id);
 }
 
 static int cmd_inspect(const char *path, const char *json_out, int quiet,
@@ -1065,7 +1164,21 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
         free(dr);
     }
 
-    if (verify && n) {
+    int sources_ok = !sources || source_count == n;
+    PakSourceBinding *bindings = NULL;
+    if (sources && sources_ok && n) {
+        bindings = (PakSourceBinding *)calloc(n, sizeof(*bindings));
+        if (!bindings) sources_ok = 0;
+        else {
+            for (uint32_t i = 0; i < n; ++i) {
+                bindings[i].source = &sources[i];
+                bindings[i].id = jce_archive_path_id(ar, sources[i].rel_path);
+            }
+            qsort(bindings, n, sizeof(*bindings), compare_source_id);
+        }
+    }
+
+    if ((verify || sources) && n) {
         vstate = (int8_t *)malloc(n);
         if (!vstate) skipped_cnt = n;
         if (vstate) {
@@ -1093,6 +1206,13 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
                 size_t got = jce_archive_read(ar, e, buf, cap);
                 int    ok  = (got == e->original_size) &&
                           jce_archive_verify_entry(e, buf, got);
+                if (bindings) {
+                    const AssetEntry *source = bindings[i].source;
+                    if (!ok || !bindings[i].id || bindings[i].id != e->path_hash ||
+                        source->original_size != got ||
+                        (got && memcmp(buf, source->compressed, got) != 0))
+                        sources_ok = 0;
+                }
                 vstate[i] = (int8_t)(ok ? 1 : 0);
                 if (ok)
                     verified_cnt++;
@@ -1103,20 +1223,7 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
         }
     }
 
-    /* Bind the final archive to each actual input, including secure path IDs. */
-    int sources_ok = sources == NULL || source_count == n;
-    for (size_t i = 0; sources && i < source_count; ++i) {
-        const AssetEntry *source = &sources[i];
-        const JceArchiveEntry *entry = jce_archive_find(ar, source->rel_path);
-        void *bytes = malloc(source->original_size ? (size_t)source->original_size : 1);
-        size_t got = entry && bytes ? jce_archive_read(ar, entry, bytes,
-                                        (size_t)source->original_size) : 0;
-        if (!entry || !bytes || entry->original_size != source->original_size ||
-            got != source->original_size ||
-            !jce_archive_verify_entry(entry, bytes, got) ||
-            (got && memcmp(bytes, source->compressed, got) != 0)) sources_ok = 0;
-        free(bytes);
-    }
+    if (sources && verified_cnt != n) sources_ok = 0;
 
     if (!quiet) {
         printf("\nJPAK archive: %s\n", path);
@@ -1238,9 +1345,17 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
         bb_printf(&b, ",\n");
         bb_printf(&b, "  \"bundle\": ");
         if (typed.bundle) {
+            char project_id[JCE_PROJECT_IDENTITY_CAPACITY];
+            JceProjectIdentityStatus identity_status = jce_bundle_file_project_identity(
+                typed.bundle, project_id, sizeof project_id);
             bb_printf(&b, "{\"verified\": true, \"manifest\": %s, \"content_id\": \"%016llx\", "
-                          "\"sidecar\": {\"present\": %s, \"compatible\": %s, \"verified\": %s}}",
-                      typed.manifest_json, (unsigned long long)typed.content_id,
+                          "\"project_identity\": {\"status\": ",
+                      typed.manifest_json, (unsigned long long)typed.content_id);
+            json_str(&b, project_identity_status_name(identity_status));
+            bb_printf(&b, ", \"id\": ");
+            if (identity_status == JCE_PROJECT_IDENTITY_VALID) json_str(&b, project_id);
+            else bb_printf(&b, "null");
+            bb_printf(&b, "}, \"sidecar\": {\"present\": %s, \"compatible\": %s, \"verified\": %s}}",
                       typed.sidecar_present ? "true" : "false",
                       typed.sidecar_present ? "true" : "false", typed.sidecar_verified ? "true" : "false");
         } else bb_printf(&b, "null");
@@ -1352,14 +1467,7 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
             // Pack reports retain current input addresses only after the actual
             // source-to-entry bytes were verified. This does not put names back
             // into the PAK; inspect-only has no source ledger to recover them.
-            if (!p && sources && sources_ok) {
-                for (size_t s = 0; s < source_count; ++s) {
-                    if (jce_archive_find(ar, sources[s].rel_path) == e) {
-                        p = sources[s].rel_path;
-                        break;
-                    }
-                }
-            }
+            if (!p && bindings && sources_ok) p = bindings[i].source->rel_path;
             double      ratio = e->original_size
                                     ? (double)e->stored_size / (double)e->original_size : 0.0;
             bb_printf(&b, "%s\n    {\"index\": %u, \"path\": ", i ? "," : "", (unsigned)i);
@@ -1406,6 +1514,7 @@ static int cmd_inspect(const char *path, const char *json_out, int quiet,
     free(dtbl);
     free(dup_flag);
     free(vstate);
+    free(bindings);
     if (!header_ok) return 1;
     if (authenticated && key && auth_status != JCE_ARCHIVE_AUTH_VALID)
         return 1;
@@ -1423,6 +1532,10 @@ typedef struct {
     int selected_archive_count;
     char resource_dirs[16][1024];
     int  resource_dir_count;
+    char authoritative_shader_dirs[16][1024];
+    int authoritative_shader_dir_count;
+    char superseded_shader_dirs[16][1024];
+    int superseded_shader_dir_count;
     char exclude_segments[16][128];
     int exclude_segment_count;
     char exclude_suffixes[16][32];
@@ -1454,6 +1567,8 @@ typedef struct {
 static void usage(void) {
     fprintf(stderr,
             "Usage: jce_pak --resource-dir <dir> [--resource-dir <dir2> ...]\n"
+            "              [--authoritative-shader-dir <generated-resource-dir> ...]\n"
+            "              [--superseded-shader-dir <loose-resource-dir> ...]\n"
             "              [--selected-archive <graph.jbundle> ...] (max 16 typed closures)\n"
             "              [--exclude-segment <name> ...]\n"
             "              [--exclude-suffix  <suffix> ...] (max 16, 31 bytes each)\n"
@@ -1476,6 +1591,7 @@ static void usage(void) {
             "                                           The key still ships with the client.\n"
             "\n"
             "  Inspect mode (read an existing archive, emit a bill-of-materials):\n"
+            "    jce_pak --make-editor-stock|--verify-editor-stock <editor.pak> <stock.pak> <payload>\n"
             "    jce_pak --inspect <archive.pak> [--json <out.json>] [--quiet] [--verify]\n"
             "            [--key-file <key.hex>] [--platform <category>] [--bundle-target <exact-target>]\n"
             "    jce_pak --inspect <archive> --read-entry <canonical-path> --out <new-file>\n"
@@ -1555,9 +1671,27 @@ static Args parse_args(int argc, char *const argv[]) {
             }
             ++i;
         }
+        else if (strcmp(arg, "--authoritative-shader-dir") == 0 && val) {
+            if (!val[0] || strlen(val) >= sizeof(a.authoritative_shader_dirs[0]) ||
+                a.authoritative_shader_dir_count >= 16) {
+                fprintf(stderr, "[jce_pak] invalid authoritative shader directory\n");
+                exit(1);
+            }
+            strcpy(a.authoritative_shader_dirs[a.authoritative_shader_dir_count++], val);
+            ++i;
+        }
+        else if (strcmp(arg, "--superseded-shader-dir") == 0 && val) {
+            if (!val[0] || strlen(val) >= sizeof(a.superseded_shader_dirs[0]) ||
+                a.superseded_shader_dir_count >= 16) {
+                fprintf(stderr, "[jce_pak] invalid superseded shader directory\n");
+                exit(1);
+            }
+            strcpy(a.superseded_shader_dirs[a.superseded_shader_dir_count++], val);
+            ++i;
+        }
         else if (strcmp(arg, "--selected-archive") == 0 && val) {
             if (a.selected_archive_count >= 16 || !val[0] || strlen(val) >= sizeof(a.selected_archives[0])) {
-                fprintf(stderr, "[jce_pak] invalid selected archive or more than 16 inputs\n"); exit(1);
+                fprintf(stderr, "[jce_pak] invalid selected archive or more than 16 inputs\n"); pak_fail_exit(1);
             }
             strcpy(a.selected_archives[a.selected_archive_count++], val);
             ++i;
@@ -1572,12 +1706,12 @@ static Args parse_args(int argc, char *const argv[]) {
         } else if (strcmp(arg, "--exclude-suffix") == 0 && val) {
             if (a.exclude_suffix_count >= 16) {
                 fprintf(stderr, "[jce_pak] --exclude-suffix accepts at most 16 values\n");
-                exit(1);
+                pak_fail_exit(1);
             }
             if (strlen(val) >= sizeof(a.exclude_suffixes[0])) {
                 fprintf(stderr, "[jce_pak] --exclude-suffix value is %zu bytes; maximum %zu bytes\n",
                         strlen(val), sizeof(a.exclude_suffixes[0]) - 1);
-                exit(1);
+                pak_fail_exit(1);
             }
             if (a.exclude_suffix_count < 16) {
                 snprintf(a.exclude_suffixes[a.exclude_suffix_count], sizeof(a.exclude_suffixes[0]),
@@ -1613,7 +1747,7 @@ static Args parse_args(int argc, char *const argv[]) {
             if (strcmp(val, "windows") && strcmp(val, "linux") && strcmp(val, "macos") &&
                 strcmp(val, "android") && strcmp(val, "ios") && strcmp(val, "web") && strcmp(val, "auto")) {
                 fprintf(stderr, "[jce_pak] invalid exact --bundle-target\n");
-                exit(1);
+                pak_fail_exit(1);
             }
             snprintf(a.bundle_target, sizeof(a.bundle_target), "%s", val);
             ++i;
@@ -1633,7 +1767,7 @@ static Args parse_args(int argc, char *const argv[]) {
         } else if ((!strcmp(arg, "--read-entry") || !strcmp(arg, "--out")) && val) {
             char *dest = !strcmp(arg, "--read-entry") ? a.read_entry : a.read_out;
             if (dest[0] || !val[0] || strlen(val) >= sizeof(a.read_entry)) {
-                fprintf(stderr, "[jce_pak] duplicate, empty or overlong single-entry argument\n"); exit(1);
+                fprintf(stderr, "[jce_pak] duplicate, empty or overlong single-entry argument\n"); pak_fail_exit(1);
             }
             strcpy(dest, val); ++i;
         } else if (strcmp(arg, "--json") == 0 && val) {
@@ -1652,7 +1786,7 @@ static Args parse_args(int argc, char *const argv[]) {
         } else {
             fprintf(stderr, "[jce_pak] unknown argument: %s\n", arg);
             usage();
-            exit(1);
+            pak_fail_exit(1);
         }
     }
 
@@ -1661,7 +1795,7 @@ static Args parse_args(int argc, char *const argv[]) {
          a.verify || a.resource_dir_count || a.selected_archive_count || a.pak_file[0] ||
          a.header_file[0] || a.manifest_file[0] || a.obj_file[0] || a.c_file[0] || a.encrypt_key_file[0])) {
         fprintf(stderr, "[jce_pak] --read-entry and --out require inspect-only mode without BOM/verify/pack outputs\n");
-        exit(1);
+        pak_fail_exit(1);
     }
 
     /* Inspect mode needs only --inspect; packing inputs are not required. */
@@ -1669,7 +1803,7 @@ static Args parse_args(int argc, char *const argv[]) {
         ((a.resource_dir_count == 0 && !a.selected_archive_count) || !a.pak_file[0] ||
          !a.header_file[0]  || !a.manifest_file[0])) {
         usage();
-        exit(1);
+        pak_fail_exit(1);
     }
 
     /* Validate --platform value. */
@@ -1679,7 +1813,7 @@ static Args parse_args(int argc, char *const argv[]) {
         strcmp(a.platform, "console") != 0) {
         fprintf(stderr, "[jce_pak] unknown --platform: %s\n", a.platform);
         fprintf(stderr, "  Valid values: desktop, mobile, web, console\n");
-        exit(1);
+        pak_fail_exit(1);
     }
 
     /* Validate --level. */
@@ -1693,12 +1827,12 @@ static Args parse_args(int argc, char *const argv[]) {
                 : strcmp(a.platform, "web") == 0 ? !strcmp(a.bundle_target, "web") : 0;
         if (!compatible) {
             fprintf(stderr, "[jce_pak] --platform and exact --bundle-target disagree\n");
-            exit(1);
+            pak_fail_exit(1);
         }
     }
     if (a.zstd_level < 1 || a.zstd_level > 22) {
         fprintf(stderr, "[jce_pak] --level must be in [1, 22] (got %d)\n", a.zstd_level);
-        exit(1);
+        pak_fail_exit(1);
     }
 
     return a;
@@ -1708,7 +1842,9 @@ static Args parse_args(int argc, char *const argv[]) {
 /* main                                                                */
 /* ================================================================== */
 
-int jce_tool_main(int argc, char *argv[]) {
+static int pak_cli_run(int argc, char *argv[]) {
+    int stock_status = try_editor_stock_command(argc, argv);
+    if (stock_status >= 0) return stock_status;
     Args args = parse_args(argc, argv);
 
     /* Optional decryption key for inspect/verify (and post-pack BOM). */
@@ -1753,6 +1889,41 @@ int jce_tool_main(int argc, char *argv[]) {
             args.resource_dirs[rd][--rlen] = '\0';
     }
 
+    /* Explicit generated roots must be ordinary resource roots, not hidden
+     * paths that can override the archive independently of the caller's
+     * RESOURCE_DIRS provenance. Unrecognised roots fail before any output. */
+    for (int g = 0; g < args.authoritative_shader_dir_count; ++g) {
+        char *gen = args.authoritative_shader_dirs[g];
+        normalise_sep(gen);
+        size_t n = strlen(gen);
+        while (n > 0 && gen[n - 1] == '/') gen[--n] = '\0';
+        int found = 0;
+        for (int rd = 0; rd < args.resource_dir_count; rd++)
+            if (strcmp(gen, args.resource_dirs[rd]) == 0) found = 1;
+        if (!found) {
+            fprintf(stderr, "[jce_pak] authoritative shader directory is not a resource directory: %s\n", gen);
+            return 1;
+        }
+    }
+
+    if (args.authoritative_shader_dir_count && !args.superseded_shader_dir_count) {
+        fprintf(stderr, "[jce_pak] generated Shader override requires explicit superseded roots\n");
+        return 1;
+    }
+    for (int g = 0; g < args.superseded_shader_dir_count; ++g) {
+        char *loose = args.superseded_shader_dirs[g];
+        normalise_sep(loose);
+        size_t n = strlen(loose);
+        while (n > 0 && loose[n - 1] == '/') loose[--n] = '\0';
+        int found = 0;
+        for (int rd = 0; rd < args.resource_dir_count; rd++)
+            if (strcmp(loose, args.resource_dirs[rd]) == 0) found = 1;
+        if (!found) {
+            fprintf(stderr, "[jce_pak] superseded shader directory is not a resource directory: %s\n", loose);
+            return 1;
+        }
+    }
+
     /* -- 1. Enumerate files from all resource dirs ------------- */
     StrList files;
     sl_init(&files);
@@ -1790,6 +1961,7 @@ int jce_tool_main(int argc, char *argv[]) {
     AssetEntry *entries = (AssetEntry *)calloc(entries_cap, sizeof(*entries));
     JceCookInput *inputs = NULL;
     void *pak_blob = NULL;
+    JcePakReuse reuse = {0};
     int result = 1;
     size_t skipped_hidden = 0, skipped_excluded = 0;
     if (!entries) goto failed_inputs;
@@ -1801,8 +1973,20 @@ int jce_tool_main(int argc, char *argv[]) {
         free(rel);
         size_t raw_size = 0;
         uint8_t *raw = read_file_bin(files.items[fi], &raw_size);
+        int authoritative = 0;
+        for (int g = 0; g < args.authoritative_shader_dir_count; ++g) {
+            if (strcmp(file_bases.items[fi], args.authoritative_shader_dirs[g]) == 0) {
+                authoritative = 1; break;
+            }
+        }
+        int superseded = 0;
+        for (int g = 0; g < args.superseded_shader_dir_count; ++g) {
+            if (strcmp(file_bases.items[fi], args.superseded_shader_dirs[g]) == 0) {
+                superseded = 1; break;
+            }
+        }
         if (!asset_append(entries, &num_entries, canonical, raw, raw_size,
-                          files.items[fi], 0)) goto failed_inputs;
+                          files.items[fi], 0, authoritative, superseded)) goto failed_inputs;
     }
     for (int s = 0; s < args.selected_archive_count; ++s) {
       for (uint32_t i = 0; i < jce_archive_count(selected[s].archive); ++i) {
@@ -1822,9 +2006,10 @@ int jce_tool_main(int argc, char *argv[]) {
             fprintf(stderr, "[jce_pak] selected payload read/verify failed: %s::%s\n", selected[s].path, path);
             free(canonical); free(bytes); goto failed_inputs;
         }
-        if (!asset_append(entries, &num_entries, canonical, bytes, size, selected[s].path, 1)) goto failed_inputs;
+        if (!asset_append(entries, &num_entries, canonical, bytes, size, selected[s].path, 1, 0, 0)) goto failed_inputs;
         ++selected[s].imported;
       }
+      selected_close(&selected[s]);
     }
     inputs = (JceCookInput *)calloc(num_entries ? num_entries : 1, sizeof(*inputs));
     if (!inputs) goto failed_inputs;
@@ -1861,10 +2046,15 @@ int jce_tool_main(int argc, char *argv[]) {
 
     size_t   pak_size   = 0;
     uint16_t dict_count = 0;
-    if (!jce_archive_cook(inputs, num_entries, &cfg, &pak_blob, &pak_size, &dict_count)) {
+    size_t reused = 0;
+    if (!cfg.encrypt && args.json_file[0])
+        jce_pak_reuse_open(&reuse, argv[0], args.pak_file, cfg.zstd_level);
+    if (!jce_archive_cook_reusing_internal(inputs, num_entries, &cfg, &pak_blob, &pak_size,
+                                           &dict_count, reuse.previous, &reused)) {
         fprintf(stderr, "[jce_pak] archive cook failed\n");
         goto failed_inputs;
     }
+    jce_pak_reuse_unmap(&reuse); /* Release the input before replacing a Windows PAK. */
     free(inputs); inputs = NULL;
 
     const uint64_t pak_total = (uint64_t)pak_size;
@@ -1970,13 +2160,32 @@ int jce_tool_main(int argc, char *argv[]) {
                skipped_hidden, skipped_excluded);
     }
 
+    if (reuse.receipt) {
+        jce_pak_reuse_publish(&reuse, pak_blob, pak_size);
+        printf("[jce_pak] reused %zu of %zu entry payloads\n", reused, num_entries);
+    }
     result = bom_status;
 failed_inputs:
+    jce_pak_reuse_unmap(&reuse);
+    free(reuse.receipt);
     sl_free(&files);
     sl_free(&file_bases);
     free(inputs);
     jce_free(pak_blob);
     asset_entries_free(entries, num_entries);
     for (int i = 0; i < args.selected_archive_count; ++i) selected_close(&selected[i]);
+    return result;
+}
+
+int jce_tool_main(int argc, char **argv)
+{
+    if (g_pak_parser_lease) return 1; /* A CLI entry cannot be nested. */
+    g_pak_parser_lease = jce_json_parser_acquire();
+    if (!g_pak_parser_lease) {
+        fprintf(stderr, "[jce_pak] JSON parser lease: %s\n", jce_json_last_error());
+        return 1;
+    }
+    int result = pak_cli_run(argc, argv);
+    jce_json_parser_release(&g_pak_parser_lease);
     return result;
 }

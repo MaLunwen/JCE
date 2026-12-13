@@ -27,11 +27,14 @@
 #include "dialogs/jce_editor_dialogs.h"
 #include "dialogs/jce_dialog_asset_picker.h"
 #include "core/jce_editor.h"
+#include "core/jce_editor_external_files.h"
+#include "core/jce_editor_external_files_ui.h"
 #include "core/jce_editor_hotkey_diag.h"
 #include "core/jce_editor_scene_file_watch.h"
 #include "jce_editor_colors.h"
 #include "jce_editor_layout_scene_commands.h"
 #include "jce_editor_welcome_policy.h"
+#include "core/jce_editor_document_launch.h"
 #include "core/jce_editor_defaults.h"
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_project.h"
@@ -150,6 +153,9 @@ static bool s_run_pending_after_save = false;  /* Save chosen → run once saved
 static void run_gated_action(PendingGatedAction act, const char *path)
 {
     switch (act) {
+    case PGA_EXTERNAL_FILES:
+        jce_editor_external_confirm();
+        break;
     case PGA_NEW_SCENE:
         (void)jce_editor_layout_run_new_scene_command();
         break;
@@ -216,9 +222,9 @@ static bool s_focus_game_view = false;
  * panel covers everything, with no visible chrome explaining why, is a
  * worse first frame than re-pressing F10.
  *
- * The maximised view is a SEPARATE window id (###game_view_maximized) that
- * hosts the same content, and the docked ###game_view is skipped for that
- * frame. Re-posing the docked window itself would detach it from its dock
+ * The maximised view is a SEPARATE window id (###viewport_maximized) that
+ * hosts the same content, while the docked ###game_view remains submitted
+ * with no content for that frame. Re-posing the docked window itself would detach it from its dock
  * node and ImGui would write the detachment into imgui.ini -- the user's
  * layout would not survive the round trip. */
 /* ONE slot, not one bool per viewport. Two independent flags would let both
@@ -279,6 +285,19 @@ bool should_block_editor_interaction(void)
         || s_show_build || should_draw_dialog_dimmer();
 }
 
+bool jce_editor_external_ui_busy()
+{
+    return s_pending_action != PGA_NONE || s_quit_confirmed ||
+           should_block_editor_interaction() || ImGui::GetTopMostPopupModal();
+}
+void jce_editor_external_gate()
+{
+    request_gated_action(PGA_EXTERNAL_FILES);
+}
+void jce_editor_external_show_content()
+{
+    s_show_welcome = false;
+}
 static bool has_known_startup_project(void)
 {
     JceEditorConfig cfg;
@@ -304,7 +323,7 @@ static void resolve_startup_welcome_once(void)
     bool has_project = project && project->project_root
                     && project->project_root[0] != '\0';
     const char *scene_path = jce_state_get_current_scene_path();
-    bool has_current_content = has_project || (scene_path && scene_path[0] != '\0')
+    bool has_current_content = jce_editor_document_launch_requested() || has_project || (scene_path && scene_path[0] != '\0')
                             || jce_state_is_scene_loading();
     s_show_welcome = jce_editor_welcome_should_open_on_startup(
         jce_editor_prefs_startup_behavior(),
@@ -1757,7 +1776,9 @@ static void draw_panel_windows(JceEditorPanel frame_maximized)
         (s_dbg_focus_game || *jce_editor_panel_visible_ptr(JCE_PANEL_GAME_VIEW))) {
         snprintf(lbl, sizeof(lbl), "%s###game_view", jce_editor_i18n("Game"));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        if (s_focus_game_view) {
+        /* The covered dock remains submitted for layout persistence, but
+         * only the live Game owner may consume a deferred Play focus request. */
+        if (s_focus_game_view && frame_maximized != JCE_PANEL_GAME_VIEW) {
             ImGui::SetNextWindowFocus();
             s_focus_game_view = false;
         }
@@ -2375,6 +2396,7 @@ static void draw_status_bar(void)
 void jce_editor_layout_draw(void)
 {
     resolve_startup_welcome_once();
+    jce_editor_external_tick();
 
     /* Play Mode tint: push orange title-bar/border colors so every panel
        (DockSpace, child windows, dialogs) clearly signals we're playing. */
@@ -2604,6 +2626,10 @@ void jce_editor_layout_draw(void)
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            if (frame_maximized == JCE_PANEL_GAME_VIEW && s_focus_game_view) {
+                ImGui::SetNextWindowFocus();
+                s_focus_game_view = false;
+            }
             if (ImGui::Begin("###viewport_maximized", nullptr, mflags)) {
                 if (frame_maximized == JCE_PANEL_SCENE_VIEW)
                     jce_editor_panel_scene_view_content(true);
@@ -2692,6 +2718,8 @@ void jce_editor_layout_draw(void)
                 run_gated_action(s_pending_action, s_pending_path);
             } else if (defer_after_save) {
                 s_run_pending_after_save = true;
+            } else if (s_pending_action == PGA_EXTERNAL_FILES) {
+                jce_editor_external_cancel();
             }
         }
 
@@ -2721,6 +2749,8 @@ void jce_editor_layout_draw(void)
         if (s_run_pending_after_save) {
             if (saved)
                 run_gated_action(s_pending_action, s_pending_path);
+            else if (s_pending_action == PGA_EXTERNAL_FILES)
+                jce_editor_external_cancel();
             s_run_pending_after_save = false;
             s_pending_action = PGA_NONE;
             s_pending_path[0] = '\0';

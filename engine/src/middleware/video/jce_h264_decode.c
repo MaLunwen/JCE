@@ -29,6 +29,7 @@
 
 #include "jce_yuv_convert.h"
 #include "jce_h264_planes.h"
+#include "jce_h264_resync.h"
 #include "os/core/jce_memory.h"
 
 #include <string.h>
@@ -63,15 +64,16 @@ static uint32_t avcc_to_annexb(const uint8_t *src, uint32_t src_bytes,
     if (!src || !dst || nal_length_size < 1 || nal_length_size > 4)
         return 0;
 
-    while (pos + nal_length_size <= src_bytes) {
+    while (src_bytes - pos >= nal_length_size) {
         uint32_t nal_len = read_be(src + pos, nal_length_size);
         pos += nal_length_size;
 
-        if (nal_len == 0 || pos + nal_len > src_bytes)
-            break;
-
-        if (out + 4 + nal_len > dst_cap)
-            return 0; /* overflow */
+        /* Never feed a partially parsed / truncated AU into OpenH264. */
+        if (nal_len == 0u || nal_len > src_bytes - pos)
+            return 0;
+        if (out > dst_cap || dst_cap - out < 4u ||
+            nal_len > dst_cap - out - 4u)
+            return 0;
 
         memcpy(dst + out, k_start_code, 4);
         out += 4;
@@ -79,7 +81,7 @@ static uint32_t avcc_to_annexb(const uint8_t *src, uint32_t src_bytes,
         out += nal_len;
         pos += nal_len;
     }
-    return out;
+    return pos == src_bytes ? out : 0u;
 }
 
 /* ── Decoder struct ───────────────────────────────────────────────── */
@@ -103,10 +105,16 @@ struct JceH264Decoder {
     uint32_t  param_sets_len;
 
     uint32_t  decode_calls;   /* diagnostic counter */
+    bool      codec_usable;   /* reset failure must stop decode */
+    bool      awaiting_idr;   /* lost parameters/references: skip inter frames */
+    uint32_t  resync_dropped; /* AU count, saturating */
+    uint32_t  resync_attempts;
+    bool      awaiting_recovery_picture;  /* IDR submit != decoded picture */
+    uint32_t  recovery_empty_packets;
 
-    /* Pending frame from two-step DecodeFrame2 DPB drain.
-     * When both feed and drain steps produce output, the second
-     * frame is buffered here for the caller to collect. */
+    /* Legacy pending storage retained for the existing wrapper API.
+     * NoDelay emits frames directly; delayed EOF output comes from
+     * FlushFrame, not an eager per-access-unit NULL drain. */
     uint8_t  *pending_rgba;
     uint32_t  pending_cap;
     uint32_t  pending_w;
@@ -185,6 +193,43 @@ static uint8_t *parse_avcc_params(const uint8_t *avcc, uint32_t avcc_bytes,
     return buf;
 }
 
+/* Reset after seek or lost parameter sets. A damaged predicted picture cannot
+ * be resumed without its reference chain; the caller first locates an IDR AU.
+ * The same SPS/PPS are re-injected from avcC (in-band sets remain supported). */
+static bool h264_reset_and_seed(JceH264Decoder *dec)
+{
+    if (!dec || !dec->svc) return false;
+    dec->codec_usable = false;
+    dec->draining = false;
+    dec->has_pending = false;
+    dec->planes.valid = dec->pending_planes.valid = false;
+    (*dec->svc)->Uninitialize(dec->svc);
+
+    SDecodingParam param;
+    memset(&param, 0, sizeof(param));
+    param.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
+    param.eEcActiveIdc = ERROR_CON_FRAME_COPY;
+    if ((*dec->svc)->Initialize(dec->svc, &param) != 0) return false;
+
+    {
+        int log_level = WELS_LOG_QUIET;
+        (*dec->svc)->SetOption(dec->svc, DECODER_OPTION_TRACE_LEVEL, &log_level);
+    }
+    if (dec->param_sets && dec->param_sets_len) {
+        SBufferInfo info;
+        uint8_t *yuv[3] = {0};
+        DECODING_STATE ds;
+        memset(&info, 0, sizeof(info));
+        ds = (*dec->svc)->DecodeFrameNoDelay(dec->svc, dec->param_sets,
+                                             (int)dec->param_sets_len,
+                                             yuv, &info);
+        if (ds & (dsInvalidArgument | dsInitialOptExpected | dsOutOfMemory))
+            return false;
+    }
+    dec->codec_usable = true;
+    return true;
+}
+
 /* ── Public API ───────────────────────────────────────────────────── */
 
 JceH264Decoder *jce_h264_decoder_open(const void *avcc,
@@ -212,6 +257,7 @@ JceH264Decoder *jce_h264_decoder_open(const void *avcc,
         JCE_FREE(dec);
         return NULL;
     }
+    dec->codec_usable = true;
 
     /* Suppress verbose B-frame warnings from OpenH264's internal logging.
      * B-Slice reference-loss warnings are expected for streams with B-frames
@@ -259,16 +305,40 @@ bool jce_h264_decode_frame(JceH264Decoder *dec,
     uint8_t *yuv[3] = {0};
     DECODING_STATE ds;
 
-    if (!dec || !dec->svc || !avcc_sample || sample_bytes == 0 ||
+    if (!dec || !dec->svc || !dec->codec_usable || !avcc_sample || sample_bytes == 0 ||
         (nal_length_size != 1 && nal_length_size != 2 && nal_length_size != 4))
         return false;
 
     dec->planes.valid = false;
     dec->decode_calls++;
+    const bool is_idr = jce_h264_avcc_sample_contains_idr(
+        avcc_sample, sample_bytes, nal_length_size);
+    bool seeded_this_packet = false;
+
+    /* Once SPS/PPS state is lost, inter pictures have no complete reference
+     * chain. Wait for an actual IDR and restart the decoder at that boundary.
+     * Non-IDR AUs are skipped without retrying/logging every video frame. */
+    if (dec->awaiting_idr) {
+        if (!is_idr) {
+            if (dec->resync_dropped != UINT32_MAX) ++dec->resync_dropped;
+            return false;
+        }
+        ++dec->resync_attempts;
+        if (!h264_reset_and_seed(dec)) {
+            LOG_WARN(LOG_TAG, "H.264 recovery failed: decoder reinitialization; decode stopped");
+            return false;
+        }
+        seeded_this_packet = true;
+    }
 
     /* Ensure Annex B buffer is large enough.
      * Worst case: each NAL adds 4 start-code bytes. */
-    annexb_need = sample_bytes + (sample_bytes / nal_length_size + 1) * 4;
+    {
+        uint64_t need64 = (uint64_t)sample_bytes +
+            (((uint64_t)sample_bytes / nal_length_size + 1u) * 4u);
+        if (need64 > UINT32_MAX) return false;
+        annexb_need = (uint32_t)need64;
+    }
     if (annexb_need > dec->annexb_cap) {
         JCE_FREE(dec->annexb_buf);
         dec->annexb_cap = annexb_need;
@@ -296,22 +366,22 @@ bool jce_h264_decode_frame(JceH264Decoder *dec,
                  annexb_len > 6 ? p[6] : 0, annexb_len > 7 ? p[7] : 0);
     }
 
-    /* Two-step DecodeFrame2 for correct B-frame DPB management.
-     *
-     * DecodeFrameNoDelay internally calls DecodeFrame2(data) followed by
-     * DecodeFrame2(NULL,0), but SKIPS the drain step when the feed step
-     * already produces output.  For B-frame streams this causes frames
-     * to accumulate in the DPB, leading to reference corruption.
-     *
-     * Fix: always execute both steps and buffer the extra frame. */
+    /* Decode one complete MP4 access unit through OpenH264's supported
+     * NoDelay entrypoint (which handles B-frame completion/reordering).
+     * Do not add a separate unconditional NULL-input DecodeFrame2 after
+     * this call. FlushFrame is used only for the actual end of stream.
+     * See the OpenH264 API usage example and FFmpeg's OpenH264 adapter. */
 
-    /* Step 1: Feed bitstream into decoder pipeline. */
+    /* Submit complete AU. An IDR with missing parameter sets may be
+     * retried once after reset, never in an unbounded loop. */
+h264_feed_packet:
+    memset(yuv, 0, sizeof(yuv));
     memset(&buf_info, 0, sizeof(buf_info));
     buf_info.uiInBsTimeStamp = dec->input_timestamp;
-    ds = (*dec->svc)->DecodeFrame2(dec->svc,
-                                    dec->annexb_buf,
-                                    (int)annexb_len,
-                                    yuv, &buf_info);
+    ds = (*dec->svc)->DecodeFrameNoDelay(dec->svc,
+                                          dec->annexb_buf,
+                                          (int)annexb_len,
+                                          yuv, &buf_info);
 
     if (dec->decode_calls <= 5) {
         LOG_INFO(LOG_TAG, "decode[%u]: feed ds=0x%X bufStatus=%d",
@@ -319,12 +389,44 @@ bool jce_h264_decode_frame(JceH264Decoder *dec,
     }
 
     if (ds & dsNoParamSets) {
-        LOG_WARN(LOG_TAG, "DecodeFrame2: no SPS/PPS (ds=0x%X call=%u)",
-                 (unsigned)ds, dec->decode_calls);
+        /* If the failing AU itself is random-access, first try that same
+         * IDR with a fresh codec + the avcC SPS/PPS. Only one retry. */
+        if (is_idr && !seeded_this_packet) {
+            ++dec->resync_attempts;
+            if (!h264_reset_and_seed(dec)) {
+                LOG_WARN(LOG_TAG, "H.264 recovery failed: decoder reinitialization; decode stopped");
+                return false;
+            }
+            seeded_this_packet = true;
+            goto h264_feed_packet;
+        }
+        if (!dec->awaiting_idr) {
+            dec->awaiting_idr = true;
+            dec->resync_dropped = 1u;
+            LOG_WARN(LOG_TAG,
+                "H.264 lost parameter-set state (ds=0x%X call=%u); waiting for IDR resync",
+                (unsigned)ds, dec->decode_calls);
+        } else if (is_idr &&
+                   (dec->resync_attempts <= 3u || (dec->resync_attempts % 32u) == 0u)) {
+            LOG_WARN(LOG_TAG,
+                "H.264 IDR resync still pending (attempt=%u skipped=%u ds=0x%X)",
+                dec->resync_attempts, dec->resync_dropped, (unsigned)ds);
+        }
         return false;
     }
+    if (seeded_this_packet) {
+        /* A valid return only means the IDR access unit was accepted;
+         * it does NOT establish that a displayed picture was produced. */
+        LOG_INFO(LOG_TAG,
+                 "H.264 IDR submitted after re-seed (attempt=%u skipped=%u call=%u; awaiting picture)",
+                 dec->resync_attempts, dec->resync_dropped, dec->decode_calls);
+        dec->awaiting_idr = false;
+        dec->awaiting_recovery_picture = true;
+        dec->recovery_empty_packets = 0u;
+        dec->resync_dropped = 0u;
+    }
 
-    /* Capture feed-step frame immediately (drain may invalidate YUV ptrs). */
+    /* The decoder owns each decoded picture until the next call. */
     bool have_frame = false;
     if (buf_info.iBufferStatus == 1 && yuv[0] && yuv[1] && yuv[2]) {
         uint32_t fw = (uint32_t)buf_info.UsrData.sSystemBuffer.iWidth;
@@ -354,82 +456,30 @@ bool jce_h264_decode_frame(JceH264Decoder *dec,
         }
     }
 
-    /* Step 2: Always drain DPB to prevent frame accumulation. */
-    {
-        SBufferInfo drain_info;
-        uint8_t *drain_yuv[3] = {0};
-        memset(&drain_info, 0, sizeof(drain_info));
-        (*dec->svc)->DecodeFrame2(dec->svc, NULL, 0, drain_yuv, &drain_info);
+    /* Do not drain between access units. Pending output is held by OpenH264
+     * and emitted by NoDelay on following AUs or FlushFrame at actual EOF. */
 
-        if (drain_info.iBufferStatus == 1
-            && drain_yuv[0] && drain_yuv[1] && drain_yuv[2]) {
-            uint32_t dw = (uint32_t)drain_info.UsrData.sSystemBuffer.iWidth;
-            uint32_t dh = (uint32_t)drain_info.UsrData.sSystemBuffer.iHeight;
-            if (dw > 0 && dh > 0) {
-                if (have_frame) {
-                    /* Both steps produced output — buffer drain as pending. */
-                    if (dec->yuv_output) {
-                        if (!jce_h264_planes_copy(&dec->pending_planes, drain_yuv,
-                            drain_info.UsrData.sSystemBuffer.iStride[0],
-                            drain_info.UsrData.sSystemBuffer.iStride[1], dw, dh)) return false;
-                        dec->pending_timestamp = drain_info.uiOutYuvTimeStamp;
-                        dec->pending_w = dw; dec->pending_h = dh;
-                        dec->has_pending = true;
-                    } else {
-                        uint32_t pn = dw * dh * 4;
-                        if (pn > dec->pending_cap) {
-                            JCE_FREE(dec->pending_rgba);
-                            dec->pending_cap = pn;
-                            dec->pending_rgba = (uint8_t *)JCE_MALLOC(pn);
-                        }
-                        if (dec->pending_rgba) {
-                            jce_yuv420_to_rgba(
-                                drain_yuv[0], drain_info.UsrData.sSystemBuffer.iStride[0],
-                                drain_yuv[1], drain_info.UsrData.sSystemBuffer.iStride[1],
-                                drain_yuv[2], drain_info.UsrData.sSystemBuffer.iStride[1],
-                                dec->pending_rgba, dw, dh);
-                            dec->pending_timestamp = drain_info.uiOutYuvTimeStamp;
-                            dec->pending_w = dw;
-                            dec->pending_h = dh;
-                            dec->has_pending = true;
-                        }
-                    }
-                } else {
-                    /* Only drain produced output — use as primary result. */
-                    if (dec->yuv_output) {
-                        if (!jce_h264_planes_copy(&dec->planes, drain_yuv,
-                            drain_info.UsrData.sSystemBuffer.iStride[0],
-                            drain_info.UsrData.sSystemBuffer.iStride[1], dw, dh)) return false;
-                    } else {
-                        uint32_t need = dw * dh * 4;
-                        if (need > dec->rgba_cap) {
-                            JCE_FREE(dec->rgba_buf);
-                            dec->rgba_cap = need;
-                            dec->rgba_buf = (uint8_t *)JCE_MALLOC(need);
-                            if (!dec->rgba_buf) { dec->rgba_cap = 0; return false; }
-                        }
-                        jce_yuv420_to_rgba(
-                            drain_yuv[0], drain_info.UsrData.sSystemBuffer.iStride[0],
-                            drain_yuv[1], drain_info.UsrData.sSystemBuffer.iStride[1],
-                            drain_yuv[2], drain_info.UsrData.sSystemBuffer.iStride[1],
-                            dec->rgba_buf, dw, dh);
-                    }
-                    dec->output_timestamp = drain_info.uiOutYuvTimeStamp;
-                    dec->last_w = dw;
-                    dec->last_h = dh;
-                    have_frame = true;
-                }
+    if (!have_frame) {
+        if (dec->awaiting_recovery_picture) {
+            if (dec->recovery_empty_packets < UINT32_MAX)
+                ++dec->recovery_empty_packets;
+            if (dec->recovery_empty_packets == 90u) {
+                LOG_WARN(LOG_TAG,
+                    "H.264 IDR re-seed still has no decoded picture after 90 AUs;"
+                    " codec/bitstream compatibility unresolved");
             }
         }
-
-        if (dec->decode_calls <= 5) {
-            LOG_INFO(LOG_TAG, "decode[%u]: drain bufStatus=%d pending=%d",
-                     dec->decode_calls, drain_info.iBufferStatus,
-                     (int)dec->has_pending);
-        }
+        return false;
     }
 
-    if (!have_frame) return false;
+    if (dec->awaiting_recovery_picture) {
+        LOG_INFO(LOG_TAG,
+                 "H.264 recovered decoded picture (call=%u, %ux%u, after=%u AUs)",
+                 dec->decode_calls, dec->last_w, dec->last_h,
+                 dec->recovery_empty_packets);
+        dec->awaiting_recovery_picture = false;
+        dec->recovery_empty_packets = 0u;
+    }
 
     if (out_rgba)   *out_rgba   = dec->yuv_output ? NULL : dec->rgba_buf;
     if (out_width)  *out_width  = dec->last_w;
@@ -533,35 +583,12 @@ void jce_h264_decoder_flush(JceH264Decoder *dec)
 {
     if (!dec || !dec->svc) return;
 
-    dec->has_pending = false;
-    dec->planes.valid = dec->pending_planes.valid = false;
-    dec->draining = false;
-
-    /* Uninit and re-init to flush all internal state. */
-    (*dec->svc)->Uninitialize(dec->svc);
-
-    SDecodingParam param;
-    memset(&param, 0, sizeof(param));
-    param.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
-    param.eEcActiveIdc = ERROR_CON_FRAME_COPY;
-    (*dec->svc)->Initialize(dec->svc, &param);
-
-    /* Suppress verbose B-frame warnings after re-init. */
-    {
-        int log_level = WELS_LOG_QUIET;
-        (*dec->svc)->SetOption(dec->svc, DECODER_OPTION_TRACE_LEVEL, &log_level);
-    }
-
-    /* Re-feed SPS/PPS (synchronous via DecodeFrameNoDelay). */
-    if (dec->param_sets && dec->param_sets_len > 0) {
-        SBufferInfo info;
-        uint8_t *yuv[3] = {0};
-        memset(&info, 0, sizeof(info));
-        (*dec->svc)->DecodeFrameNoDelay(dec->svc,
-                                        dec->param_sets,
-                                        (int)dec->param_sets_len,
-                                        yuv, &info);
-    }
+    dec->awaiting_idr = false;
+    dec->awaiting_recovery_picture = false;
+    dec->recovery_empty_packets = 0u;
+    dec->resync_dropped = 0u;
+    if (!h264_reset_and_seed(dec))
+        LOG_WARN(LOG_TAG, "H.264 flush failed: decoder reinitialization; decode stopped");
 }
 
 void jce_h264_decoder_close(JceH264Decoder *dec)

@@ -1,12 +1,51 @@
 # tests/editor — Editor regression ownership
 
-The existing `test_jce_editor_kpi_game_capture` owner also covers natural
-capture policy, one-run Stop/re-Play behavior, preserved accepted identity,
-terminal/failure receipts and legacy deterministic sizing/restart. Its public
-log sink must be flushed before release. Controlled clock/log ports and actual
-controller/schedule compilation are separate from a native file writer or GPU
-capture. The Game panel's current-frame admission is checked separately with
-its actual caller block; a supplied completed-frame boolean is not pixel proof.
+Game replay controls compile the actual current replay precommit owner, late
+normal/paused masks, Input Manager KEY lookup and shared scancode translation.
+The real JIRC reader, Runtime and Lua expose raw keyboard, mapped numeric walk,
+pointer displacement and action borrowing through public Scene transforms.
+Only document ownership and CharacterController existence use typed ports in
+that fixture; it does not execute native character physics or Rml rendering.
+The complete real overlay/ImGui keyboard fixture separately covers a document
+hotkey sharing attack on its first mailbox frame and held/neutral release.
+Old free-pointer mask, missing modal fence, old numeric admission, missing owned
+binding lookup, environment-like origin admission and duplicate numeric edges
+must compile then fail ordinary assertions. Pure owner controls retain analog
+clamp, two prepares before one step and numeric edge retirement. Raw script key
+queries keep host-snapshot semantics. Native movement/pixels remain separate.
+
+
+The existing complete Game document owner now requires explicit host-root
+binding for loose-source dependencies; its former legacy PAK route is an
+ordinary missing-host-source control. Independent real-read ports report short
+RML or bindings prefixes; both must refuse once until a content/reset edge.
+Root swaps and release retire the previous document identity. These counted UI
+ports do not certify Rml image decoding or pixels; real-Rml Noop consumption and
+native source-project/Bundle acceptance remain separate evidence.
+
+`test_jce_dist_content_graph.cpp` compiles the actual Dist graph and prepared
+configuration adapter with public Bundle/Archive/host IO. Project Settings RP
+must supply the exact graph bytes despite a stale prepared RP; conflicting
+Settings/source-canonical files must retain the public packer's refusal and
+publish no Bundle. Prepared-only RP is not an authored fallback, while source
+canonical-only compatibility remains. Other prepared configuration roots,
+descriptor dependencies and chosen-file disappearance retain their controls.
+Existing complete-owner missing-confidential/prepared-roots/runtime-settings
+variants must compile and fail ordinary assertions. These native CPU checks do
+not certify a rebuilt Editor, SDK distribution, rendered RP effects or a game.
+
+The existing `test_jce_editor_kpi_game_capture` owner covers natural capture
+policy and first-Play-only global scheduling for natural, default, empty and
+numeric sizes. Default/numeric restart was a former policy, intentionally
+retired because it reused evidence paths; deterministic extent/render/focus
+before closure remains. Controls cover Stop before admission, retained pending
+identity through re-Play, actual terminal failure, duplicate/unadmitted terminal
+refusal and explicit unresolved shutdown without fabricated success. The
+shared public schedule retains its existing restart semantics. Its public log
+sink must be flushed before release. Actual controller/schedule compilation and
+clock/log observations remain separate from a native file writer or GPU capture.
+The Game panel's current-frame admission is checked separately with its actual
+caller block; a supplied completed-frame boolean is not pixel proof.
 
 
 `asset_directory_controls.cmake` compiles the actual private scan/cache owner,
@@ -476,7 +515,7 @@ helpers, real canonical ring and real ImGui policy, plus strictly extracted
 actual Scene/Game early-admission prefixes. Counted public probe/bake ports
 preserve original guard precedence and one Scene-owned poll, with no Game poll.
 Controls cover caller restoration, nested/early-return closure, independent
-phase collection, disabled tracing, invalid/focus/clip/capture decisions,
+phase collection, disabled tracing, unfocused visible admission, invalid/clip/capture decisions,
 unavailable/extent/bake/probe/Play-owner refusal and separate admission/reason
 samples. Later target/resource reason encoding is helper-level coverage, not
 execution of the complete render body. Play scope-placement checks and CPU
@@ -515,7 +554,7 @@ a newly identified Editor artifact are required after these source edits.
 The existing `test_jce_editor_viewport_work` retains its real ImGui clip/focus
 and actual pre-NewFrame synchronization groups. Six added groups cover strict
 Capture/Natural/Invalid decoding, missing/empty FrameLog, capture-default and
-unknown selectors, natural focus/clip admission, active Game/DrawLog precedence
+unknown selectors, natural visibility independent of input focus, active Game/DrawLog precedence
 and unchanged Replay/backbuffer-shot qualification. Test environments restore
 their original process values; no CSV, native window or GPU is created.
 
@@ -633,7 +672,8 @@ do not prove capture file completion, rendered pixels or per-frame GPU work.
 
 `test_jce_editor_cadence` consumes the complete authoring cadence header, actual
 main/Play host receiver, complete Pause receiver and actual initial policy-begin
-expression, with the real canonical config and lifecycle registry. Counted FPS
+expression, with the real canonical config and lifecycle registry. Missing idle and
+background preferences preserve active/preview pacing. Counted FPS
 ports cover project/preview 10 FPS, active 15 with idle 30, background above a
 running or paused cap, independent zero bounds, initial loss/system pause,
 live preview changes during Pause and exact running/Stop restoration. Temporary
@@ -641,7 +681,7 @@ requests remain raw inputs to recomposition; stable ticks do not rearm pacing.
 
 The old-limits, old-temporary-caps, old-initial-caps and old-pause-caps contracts
 restore only their former production wires and must compile then fail unchanged
-ordinary assertions. Existing old-apply, old-shared-background and missing-preview
+ordinary assertions. Existing old-apply, wrong-background and missing-preview
 controls retain their scope. Compiler/setup errors and crashes are not ordinary
 negative evidence. These CPU controls do not establish native focus, delivered
 presentation cadence, GPU work or physical power reduction. The separate
@@ -973,7 +1013,7 @@ unchanged limitation is outside this routing repair.
 
 The existing viewport-work fixture also clears/restores the independent DrawLog
 selector. Actual-header groups cover missing/empty logger, legacy/invalid
-selector fallback, natural real-ImGui focus/clip/layout refusal, independent
+selector fallback, real-ImGui clipping, invalid layout and visible unfocused frames, independent
 FrameLog/DrawLog precedence and Game capture dominance. Adding these assertions
 before the production wire must yield an ordinary RED; unchanged test bytes
 then qualify GREEN. No native window, CSV, draw stats or GPU query is created.
@@ -1024,3 +1064,77 @@ player center, missing/nonfinite-player camera fallback, actual view inversion
 and unchanged true character handle forwarding. These are CPU policy/endpoint
 controls, not editor-session file persistence, native widget input or pixels.
 The existing target owns these cases; do not create a second settings owner.
+
+Game View native input diagnosis is opt-in via JCE_EDITOR_GAME_UI_DIAG=1.
+The private shared owner caps raw/platform, publication and prepare observations
+at 64 rows per process and samples only two ImGui frames after Esc/M/J or host
+focus edges. It observes public ImGui focus, raw key edges and existing overlay
+mailboxes without forwarding input, changing focus or enabling a full trace.
+CPU budget/refusal and dock/max layout controls do not certify OS delivery;
+actual docked/maximized Editor controls remain a separate native requirement.
+
+The Game UI keyboard fixture also consumes the actual deferred-focus blocks
+from the dock and maximized overlay. It submits the retained empty dock, queues
+Play during later max content, applies one-shot panel focus, then tests the
+next layout and modal Escape. Restoring the former dock request consumer must
+fail ordinary focus/mailbox assertions. A consumed request cannot reclaim an
+Inspector focus on following frames; max NoNavFocus itself remains unchanged.
+
+The same complete document-input owner admits replay keyboard input only for
+a visible Game View, a live borrowed Play Runtime and the current input's public
+replay-origin observation. Its typed origin port covers absent/foreign/retired
+snapshots and owner/visibility refusal; real ImGui still proves physical
+Inspector and host-focus isolation. The old_replay_gate, missing_replay_owner
+and missing_replay_origin variants must compile then fail ordinary assertions.
+These controls use the complete real overlay with typed ECS/UI/input endpoints;
+they do not execute the JIRC reader or certify native Editor menu pixels. The
+existing actual-input replay fixture separately owns JIRC/EOF origin semantics.
+
+Game View optional document UI resolves isolated Bundle ui/hud.rml and
+ui/hud.bindings through the active FS's public archive-only bounded reader.
+It never consults process-global PhysFS directories or host project roots for
+isolated documents. Loose projects retain their explicit host asset root.
+The one-attempt cache keys include scene epoch, mode/root and numeric FS identity.
+Isolated creation binds that content FS with PAK_ONLY policy and keeps the engine
+shader PAK. Complete actual load/reset/mount/close-preview/scene-clear owners run
+beside real Archive/PAK/VFS; unrelated UI/ECS operations are counted ports.
+Destroy ports read the borrowed archive while live and require destruction before
+active-FS clear, unmount, file close, FS free and scene replacement. Controls cover
+never-Play Edit, null-to-null detach, idempotent close, failed Stop admission and
+unrelated runtime/camera preservation. Missing-retire mutants are contained before
+real FS free to avoid test UAF. Ordinary omitted/late mount or scene retirement,
+wrong content source, missing null detach and the retained isolation/cache/reset
+mutants must compile and fail unchanged assertions. Complete-header C99/C++20
+controls separately check one parser and logical URL ui/hud.rml. These CPU ports
+do not certify native RmlUi relative resolution, image/font upload, pixels or GPU
+lifetime, and static Edit HUD values are not leak certification.
+
+scene_path_repair_controls.cmake extracts complete actual post-load repair,
+mesh/material resolver and Scenes-parent bodies, compiles the full fuzzy index
+and real path helpers, and uses real owned host files. Same-basename art10/rock14
+fixtures preserve the exact selected relative asset instead of the shorter alias.
+Absolute, missing unique fallback, true misses and material repair stay covered;
+old_basename must compile then fail ordinary assertions. ECS/material backfill
+and the recursive-walk entry are typed ports (the latter delegates to the real
+index fast path); no full Editor, isolated Bundle, renderer or GPU claim.
+
+The external-files control compiles the full dispatcher, actual ImGui drop
+hit test and host-copy code. Temporary files, a foreground covering window
+and POSIX link/FIFO cases exercise the actual IO and targeting decisions.
+Counted document/viewer/gate ports do not certify native OS drag handling,
+the Save dialog or rendered application pixels.
+
+The shared Scene asset fixture compiles the actual drop operation with counted
+ray, component and history ports. Its history mutation must fail on the actual
+begin/end count assertions. The preview-only router mutation must fail on the
+project-owned canvas placement assertion. The Release post-build drop probe
+compiles the same fixtures with SDL, mimalloc, ImGui and its own case runner.
+It checks each process exit, each case outcome and the editor mutant diagnostics.
+The standalone probe disables trace capture through a typed fixture port and
+performs real filesystem reads, exclusive writes and cleanup in owned directories.
+
+The desktop `test_jce_midi_roll_viewer` target under `midi_roll/` links the
+editor audio viewer and piano-roll drawing code against ImGui. Typed audio and
+score ports supply playback state and MIDI intervals. The target checks key
+colors, cursor movement, seek and zoom, and the empty, dense and unavailable
+score states. The engine audio tests exercise the real decoder and interval index.

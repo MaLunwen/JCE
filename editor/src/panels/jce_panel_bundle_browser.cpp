@@ -399,13 +399,6 @@ void draw_browse_tab()
 #define JCE_BUNDLE_DEFAULT_OUT_SUBDIR       "bundles"
 #define JCE_BUNDLE_DEFAULT_PREV_SUBDIR      "bundles/.prev"
 
-static const char *BL(const char *suffix, const char *en_fallback)
-{
-    char key[160];
-    snprintf(key, sizeof(key), "dialog.bundles.%s", suffix);
-    return jce_editor_i18n_or(key, en_fallback);
-}
-
 struct BundleSummary {
     std::string id;
     std::string kind;
@@ -644,14 +637,14 @@ void bundle_pack_complete(JceAsyncTask *task, void * /*user*/)
 
     drain_log_queue();
     if (state == JCE_ASYNC_STATE_SUCCEEDED) {
-        gb.last_status = BL("status.succeeded", "build succeeded");
+        gb.last_status = jce_editor_i18n_or("dialog.bundles.status.succeeded", "build succeeded");
         load_summary_from_catalog();
     } else if (state == JCE_ASYNC_STATE_CANCELLED) {
-        gb.last_status = BL("status.cancelled", "build cancelled");
+        gb.last_status = jce_editor_i18n_or("dialog.bundles.status.cancelled", "build cancelled");
     } else {
         char tmp[64];
         snprintf(tmp, sizeof(tmp),
-                 BL("status.failed_fmt", "build failed (rc=%d)"),
+                 jce_editor_i18n_or("dialog.bundles.status.failed_fmt", "build failed (rc=%d)"),
                  gb.last_exit);
         gb.last_status = tmp;
     }
@@ -685,7 +678,7 @@ void start_build()
             }
         }
         if (!have) {
-            gb.last_status = BL("status.no_key",
+            gb.last_status = jce_editor_i18n_or("dialog.bundles.status.no_key",
                                 "no encryption key (open a project first)");
             jce_editor_console_log_level(JCE_CONSOLE_ERROR,
                 "[bundle] encryption requested but no key is available");
@@ -750,15 +743,15 @@ void start_build()
     gb.task = jce_async_submit(jce_async_default_executor(), &desc);
     if (!gb.task) {
         gb.last_exit = -1;
-        gb.last_status = BL("status.failed_fmt", "build failed (rc=%d)");
+        gb.last_status = jce_editor_i18n_or("dialog.bundles.status.failed_fmt", "build failed (rc=%d)");
         jce_editor_console_log_level(JCE_CONSOLE_ERROR,
             "[bundle] background queue rejected the build");
         return;
     }
 
-    gb.last_status = BL("status.running", "running...");
+    gb.last_status = jce_editor_i18n_or("dialog.bundles.status.running", "running...");
     jce_editor_console_log("[bundle] %s",
-        BL("status.started", "build started (in-process)"));
+        jce_editor_i18n_or("dialog.bundles.status.started", "build started (in-process)"));
 }
 
 void load_summary_from_catalog()
@@ -802,25 +795,25 @@ void load_summary_from_catalog()
  * the project and single-scene "Pack options" sections. */
 void draw_cook_options()
 {
-    ImGui::Checkbox(BL("field.cook_assets", "Cook assets (BC/ASTC + GLB)"),
+    ImGui::Checkbox(jce_editor_i18n_or("dialog.bundles.field.cook_assets", "Cook assets (BC/ASTC + GLB)"),
                     &gb.cook_assets);
     if (gb.cook_assets) {
         const char *plats =
             "Windows (BC)\0Linux (BC)\0macOS (BC)\0Android (ASTC)\0"
             "iOS (ASTC)\0Web (ASTC)\0";
-        ImGui::Combo(BL("field.target_platform", "Target platform"),
+        ImGui::Combo(jce_editor_i18n_or("dialog.bundles.field.target_platform", "Target platform"),
                      &gb.target_platform, plats);
         if (gb.target_platform < 0) gb.target_platform = 0;
-        ImGui::TextDisabled("%s", BL("hint.cook_assets",
+        ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.bundles.hint.cook_assets",
             "Textures -> GPU block format (.jceasset), models -> GLB+meshopt,\n"
             "audio -> PCM. Reads <asset>.import.json presets."));
     } else {
-        ImGui::TextDisabled("%s", BL("hint.portable_assets",
+        ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.bundles.hint.portable_assets",
             "Portable bundle (Auto). Target-specific cooking is optional."));
     }
 
     /* ── Secure archive (keyed index + ChaCha20 + HMAC) ─────────────── */
-    if (ImGui::Checkbox(BL("field.encrypt", "Encrypt bundles"),
+    if (ImGui::Checkbox(jce_editor_i18n_or("dialog.bundles.field.encrypt", "Encrypt bundles"),
                         &gb.encrypt)) {
         /* First enable: generate the project key on the spot so the user
          * sees the status flip to "key ready" immediately. */
@@ -836,7 +829,7 @@ void draw_cook_options()
         }
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", BL("tooltip.encrypt",
+        ImGui::SetTooltip("%s", jce_editor_i18n_or("dialog.bundles.tooltip.encrypt",
             "Deters casual extraction; the key ships inside the game binary."));
     if (gb.encrypt) {
         const char *proj = jce_editor_assets_get_project();
@@ -849,12 +842,12 @@ void draw_cook_options()
             char fphex[16];
             snprintf(fphex, sizeof(fphex), "%08x", (unsigned)(fp >> 32));
             ImGui::TextDisabled("%s %s",
-                                BL("status.key_ready", "key:"), fphex);
+                                jce_editor_i18n_or("dialog.bundles.status.key_ready", "key:"), fphex);
         } else {
             ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "%s",
-                BL("status.key_missing", "no key"));
+                jce_editor_i18n_or("dialog.bundles.status.key_missing", "no key"));
             ImGui::SameLine();
-            if (ImGui::SmallButton(BL("btn.generate_key", "Generate")) &&
+            if (ImGui::SmallButton(jce_editor_i18n_or("dialog.bundles.btn.generate_key", "Generate")) &&
                 !root.empty()) {
                 std::string err;
                 if (!jce_pak_key_generate(root, false, &err))
@@ -878,18 +871,18 @@ void draw_build_tab()
 
     drain_log_queue();
 
-    ImGui::TextUnformatted(BL("desc",
+    ImGui::TextUnformatted(jce_editor_i18n_or("dialog.bundles.desc",
         "Pack scene-level asset bundles for incremental shipping.\n"
         "Assets used by 2+ scenes auto-move to a shared bundle."));
     ImGui::Separator();
 
-    ImGui::TextUnformatted(BL("mode.label", "Pack mode:"));
+    ImGui::TextUnformatted(jce_editor_i18n_or("dialog.bundles.mode.label", "Pack mode:"));
     ImGui::SameLine();
-    ImGui::RadioButton(BL("mode.project",  "Project"),         &gb.mode, 0);
+    ImGui::RadioButton(jce_editor_i18n_or("dialog.bundles.mode.project",  "Project"),         &gb.mode, 0);
     ImGui::SameLine();
-    ImGui::RadioButton(BL("mode.selected", "Selected scenes"), &gb.mode, 1);
+    ImGui::RadioButton(jce_editor_i18n_or("dialog.bundles.mode.selected", "Selected scenes"), &gb.mode, 1);
     ImGui::SameLine();
-    ImGui::RadioButton(BL("mode.single",   "Single scene"),    &gb.mode, 2);
+    ImGui::RadioButton(jce_editor_i18n_or("dialog.bundles.mode.single",   "Single scene"),    &gb.mode, 2);
     const bool is_project  = (gb.mode == 0);
     const bool is_selected = (gb.mode == 1);
     const bool is_single   = (gb.mode == 2);
@@ -897,36 +890,36 @@ void draw_build_tab()
 
     ImGui::Separator();
 
-    if (ImGui::CollapsingHeader(BL("section.source", "Source"),
+    if (ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.source", "Source"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
         if (is_project) {
-            jce_draw_path_input(BL("field.project_root", "Project root"),
+            jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.project_root", "Project root"),
                                 gb.project_root, sizeof(gb.project_root),
                                 JcePathKind::FolderAbs);
             ImGui::SameLine();
-            if (ImGui::Button(BL("btn.use_current", "Use current"))) {
+            if (ImGui::Button(jce_editor_i18n_or("dialog.bundles.btn.use_current", "Use current"))) {
                 if (s_current_project_root[0]) {
                     snprintf(gb.project_root, sizeof(gb.project_root),
                              "%s", s_current_project_root);
                     apply_default_layout_paths();
                 }
             }
-            jce_draw_path_input(BL("field.scenes_dir_opt",
+            jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.scenes_dir_opt",
                                     "Scenes dir (optional)"),
                                 gb.scenes_dir, sizeof(gb.scenes_dir),
                                 JcePathKind::FolderAbs);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", BL("tooltip.scenes_dir",
+                ImGui::SetTooltip("%s", jce_editor_i18n_or("dialog.bundles.tooltip.scenes_dir",
                     "Leave empty to scan <project>/ recursively."));
         }
         if (needs_list) {
             JcePathInputOpts so;
             so.filter = "Scene (*.scene *.scene.json);;All Files (*.*)";
-            jce_draw_path_input(BL("field.add_scene", "Add scene file"),
+            jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.add_scene", "Add scene file"),
                                 gb.scene_file_input, sizeof(gb.scene_file_input),
                                 JcePathKind::FileAbs, &so);
             ImGui::SameLine();
-            if (ImGui::Button(BL("btn.add", "+ Add")) &&
+            if (ImGui::Button(jce_editor_i18n_or("dialog.bundles.btn.add", "+ Add")) &&
                 gb.scene_file_input[0]) {
                 if (is_single) gb.scene_files.clear();
                 gb.scene_files.emplace_back(gb.scene_file_input);
@@ -940,7 +933,7 @@ void draw_build_tab()
                     ImGui::PushID(static_cast<int>(i));
                     ImGui::TextUnformatted(gb.scene_files[i].c_str());
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(BL("btn.remove", "X")))
+                    if (ImGui::SmallButton(jce_editor_i18n_or("dialog.bundles.btn.remove", "X")))
                         del_idx = static_cast<int>(i);
                     ImGui::PopID();
                 }
@@ -949,63 +942,63 @@ void draw_build_tab()
                 ImGui::EndListBox();
             }
         }
-        ImGui::Checkbox(BL("field.auto_asset_root",
+        ImGui::Checkbox(jce_editor_i18n_or("dialog.bundles.field.auto_asset_root",
                                    "Auto-detect asset root"),
                         &gb.auto_resource_root);
         if (!gb.auto_resource_root) {
-            jce_draw_path_input(BL("field.asset_root", "Asset root"),
+            jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.asset_root", "Asset root"),
                                 gb.resource_root, sizeof(gb.resource_root),
                                 JcePathKind::FolderAbs);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", BL("tooltip.asset_root",
+                ImGui::SetTooltip("%s", jce_editor_i18n_or("dialog.bundles.tooltip.asset_root",
                     "Asset paths in scenes are resolved relative to this."));
         }
     }
 
-    if (ImGui::CollapsingHeader(BL("section.output", "Output"),
+    if (ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.output", "Output"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-        jce_draw_path_input(BL("field.output_dir", "Output dir"),
+        jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.output_dir", "Output dir"),
                             gb.out_dir, sizeof(gb.out_dir),
                             JcePathKind::FolderAbs);
         if (is_single) {
-            ImGui::InputText(BL("field.bundle_id_opt",
+            ImGui::InputText(jce_editor_i18n_or("dialog.bundles.field.bundle_id_opt",
                                 "Bundle id (optional)"),
                              gb.single_bundle_id, sizeof(gb.single_bundle_id));
-            ImGui::TextDisabled("%s", BL("hint.single_mode",
+            ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.bundles.hint.single_mode",
                 "Single-scene mode: one self-contained .jbundle,\n"
                 "no catalog, no shared split."));
         } else {
-            ImGui::InputText(BL("field.prev_catalog",
+            ImGui::InputText(jce_editor_i18n_or("dialog.bundles.field.prev_catalog",
                                 "Previous catalog (incremental)"),
                              gb.prev_catalog, sizeof(gb.prev_catalog));
         }
     }
 
     if (!is_single &&
-        ImGui::CollapsingHeader(BL("section.options", "Pack options"))) {
-        ImGui::InputInt (BL("field.shared_threshold", "Shared threshold"),
+        ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.options", "Pack options"))) {
+        ImGui::InputInt (jce_editor_i18n_or("dialog.bundles.field.shared_threshold", "Shared threshold"),
                          &gb.shared_threshold);
         if (gb.shared_threshold < 2) gb.shared_threshold = 2;
-        ImGui::InputText(BL("field.shared_id", "Shared bundle id"),
+        ImGui::InputText(jce_editor_i18n_or("dialog.bundles.field.shared_id", "Shared bundle id"),
                          gb.shared_id, sizeof(gb.shared_id));
-        ImGui::SliderInt(BL("field.zstd_level", "Zstd level"),
+        ImGui::SliderInt(jce_editor_i18n_or("dialog.bundles.field.zstd_level", "Zstd level"),
                          &gb.zstd_level, 1, 22);
         draw_cook_options();
     } else if (is_single &&
-               ImGui::CollapsingHeader(BL("section.options",
+               ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.options",
                                                   "Pack options"))) {
-        ImGui::SliderInt(BL("field.zstd_level", "Zstd level"),
+        ImGui::SliderInt(jce_editor_i18n_or("dialog.bundles.field.zstd_level", "Zstd level"),
                          &gb.zstd_level, 1, 22);
         draw_cook_options();
     }
 
     if (is_project) {
-        if (ImGui::Button(BL("btn.init_folders",
+        if (ImGui::Button(jce_editor_i18n_or("dialog.bundles.btn.init_folders",
                                      "Initialize Default Folders"))) {
             bool ok = initialise_default_layout_dirs();
             jce_editor_console_log("[bundle] %s",
-                ok ? BL("msg.folders_ready", "default folders ready")
-                   : BL("msg.folders_failed",
+                ok ? jce_editor_i18n_or("dialog.bundles.msg.folders_ready", "default folders ready")
+                   : jce_editor_i18n_or("dialog.bundles.msg.folders_failed",
                                 "failed to create some folders"));
         }
     }
@@ -1015,15 +1008,15 @@ void draw_build_tab()
     bool running = gb.task != nullptr;
     if (running) ImGui::BeginDisabled();
     const char *build_label = is_single
-        ? BL("btn.pack_scene", "Pack Scene")
-        : (is_selected ? BL("btn.pack_selected", "Pack Selected")
-                       : BL("btn.build",         "Build Bundles"));
+        ? jce_editor_i18n_or("dialog.bundles.btn.pack_scene", "Pack Scene")
+        : (is_selected ? jce_editor_i18n_or("dialog.bundles.btn.pack_selected", "Pack Selected")
+                       : jce_editor_i18n_or("dialog.bundles.btn.build",         "Build Bundles"));
     if (ImGui::Button(build_label)) start_build();
     if (running) ImGui::EndDisabled();
 
     if (!is_single) {
         ImGui::SameLine();
-        if (ImGui::Button(BL("btn.reload_summary", "Reload Summary")))
+        if (ImGui::Button(jce_editor_i18n_or("dialog.bundles.btn.reload_summary", "Reload Summary")))
             load_summary_from_catalog();
     }
 
@@ -1035,20 +1028,20 @@ void draw_build_tab()
     ImGui::Separator();
 
     if (!is_single &&
-        ImGui::CollapsingHeader(BL("section.catalog", "Catalog summary"),
+        ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.catalog", "Catalog summary"),
                                  ImGuiTreeNodeFlags_DefaultOpen)) {
         if (gb.summary.empty()) {
-            ImGui::TextDisabled("%s", BL("msg.no_catalog",
+            ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.bundles.msg.no_catalog",
                                                   "(no catalog loaded)"));
         } else if (ImGui::BeginTable("##bundles", 4,
                                        ImGuiTableFlags_Borders |
                                        ImGuiTableFlags_RowBg |
                                        ImGuiTableFlags_ScrollY,
                                        ImVec2(0, 220))) {
-            ImGui::TableSetupColumn(BL("col.bundle",  "Bundle"));
-            ImGui::TableSetupColumn(BL("col.kind",    "Kind"));
-            ImGui::TableSetupColumn(BL("col.size_kb", "Size (KB)"));
-            ImGui::TableSetupColumn(BL("col.deps",    "Deps"));
+            ImGui::TableSetupColumn(jce_editor_i18n_or("dialog.bundles.col.bundle",  "Bundle"));
+            ImGui::TableSetupColumn(jce_editor_i18n_or("dialog.bundles.col.kind",    "Kind"));
+            ImGui::TableSetupColumn(jce_editor_i18n_or("dialog.bundles.col.size_kb", "Size (KB)"));
+            ImGui::TableSetupColumn(jce_editor_i18n_or("dialog.bundles.col.deps",    "Deps"));
             ImGui::TableHeadersRow();
             for (const auto &b : gb.summary) {
                 ImGui::TableNextRow();
@@ -1063,19 +1056,19 @@ void draw_build_tab()
         }
     }
 
-    if (ImGui::CollapsingHeader(BL("section.deps_preview",
+    if (ImGui::CollapsingHeader(jce_editor_i18n_or("dialog.bundles.section.deps_preview",
                                    "Scene dependency preview"))) {
         if (gb.scenes_dir[0] == '\0') {
-            ImGui::TextDisabled("%s", BL("msg.no_scenes_dir",
+            ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.bundles.msg.no_scenes_dir",
                                         "(set scenes dir first)"));
         } else {
             static char preview_scene[256] = "";
             JcePathInputOpts po;
             po.filter = "Scene (*.scene *.scene.json);;All Files (*.*)";
-            jce_draw_path_input(BL("field.scene_file", "Scene file"),
+            jce_draw_path_input(jce_editor_i18n_or("dialog.bundles.field.scene_file", "Scene file"),
                                 preview_scene, sizeof(preview_scene),
                                 JcePathKind::FileAbs, &po);
-            if (ImGui::Button(BL("btn.scan_deps", "Scan deps")) &&
+            if (ImGui::Button(jce_editor_i18n_or("dialog.bundles.btn.scan_deps", "Scan deps")) &&
                 preview_scene[0]) {
                 char full[1024];
                 snprintf(full, sizeof(full), "%s/%s", gb.scenes_dir,
@@ -1104,13 +1097,6 @@ void draw_build_tab()
  * ════════════════════════════════════════════════════════════════ */
 
 namespace open_ns {
-static const char *BL(const char *suffix, const char *en_fallback)
-{
-    char key[160];
-    snprintf(key, sizeof(key), "dialog.openBundle.%s", suffix);
-    return jce_editor_i18n_or(key, en_fallback);
-}
-
 struct OpenBundleState {
     char        path_input[1024] = {0};
     char        path[1024] = {0};
@@ -1299,11 +1285,11 @@ void open_detect_mode()
         if (jce_fs_host_exists_file(candidate)) {
             snprintf(g_ob.path, sizeof(g_ob.path), "%s", candidate);
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.auto_catalog",
+                     jce_editor_i18n_or("dialog.openBundle.msg.auto_catalog",
                         "directory detected — auto-selected bundle_catalog.json"));
         } else {
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.is_dir",
+                     jce_editor_i18n_or("dialog.openBundle.msg.is_dir",
                         "path is a directory — pick a .jbundle file or bundle_catalog.json"));
         }
     }
@@ -1314,12 +1300,12 @@ void open_detect_mode()
             snprintf(g_ob.path, sizeof(g_ob.path), "%s",
                      bundle_path);
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.sidecar_bundle",
+                     jce_editor_i18n_or("dialog.openBundle.msg.sidecar_bundle",
                         "sidecar manifest detected - opening sibling .jbundle"));
         } else {
             g_ob.is_catalog = false;
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.sidecar_missing_bundle",
+                     jce_editor_i18n_or("dialog.openBundle.msg.sidecar_missing_bundle",
                         "sidecar manifest selected, but sibling .jbundle is missing"));
             return;
         }
@@ -1352,7 +1338,7 @@ void open_refresh_catalog_preview()
         jce_bundle_catalog_close(cat);
     } else {
         snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                 BL("err.catalog_open", "Failed to open catalog"));
+                 jce_editor_i18n_or("dialog.openBundle.err.catalog_open", "Failed to open catalog"));
     }
     jce_fs_destroy(fs);
 }
@@ -1363,12 +1349,12 @@ void open_selected_path()
     bool attempted = false;
     if (g_ob.path[0] == '\0') {
         snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                 BL("msg.empty", "path is empty"));
+                 jce_editor_i18n_or("dialog.openBundle.msg.empty", "path is empty"));
     } else if (jce_fs_host_exists_dir(g_ob.path)) {
         open_detect_mode();
     } else if (!jce_fs_host_exists_file(g_ob.path)) {
         snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                 BL("msg.not_found", "file does not exist"));
+                 jce_editor_i18n_or("dialog.openBundle.msg.not_found", "file does not exist"));
     } else if (g_ob.is_catalog) {
         const char *bid = (g_ob.cached_path == g_ob.path &&
                            g_ob.selected_idx >= 0 &&
@@ -1384,17 +1370,17 @@ void open_selected_path()
     if (attempted) {
         if (ok) {
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.opened", "scene loaded"));
+                     jce_editor_i18n_or("dialog.openBundle.msg.opened", "scene loaded"));
         } else {
             snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                     BL("msg.failed", "load failed (see Console)"));
+                     jce_editor_i18n_or("dialog.openBundle.msg.failed", "load failed (see Console)"));
         }
     }
 }
 
 void draw_open_tab()
 {
-    ImGui::TextWrapped("%s", BL("desc",
+    ImGui::TextWrapped("%s", jce_editor_i18n_or("dialog.openBundle.desc",
         "Open a packaged .jbundle (single-scene) or bundle_catalog.json\n"
         "to preview the scene as it would load at runtime.\n"
         "Open uses the current editor platform. The compatibility check target applies only to inspection.\n"
@@ -1411,7 +1397,7 @@ void draw_open_tab()
         browse_pending = false;
         browse_ready = browse_cancel = false;
     }
-    ImGui::TextUnformatted(BL("field.path", "Bundle / catalog path"));
+    ImGui::TextUnformatted(jce_editor_i18n_or("dialog.openBundle.field.path", "Bundle / catalog path"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     const bool picker_busy = browse_pending || picked;
     ImGui::BeginDisabled(picker_busy);
@@ -1435,14 +1421,14 @@ void draw_open_tab()
     }
 
     ImGui::BeginDisabled(picker_busy);
-    const bool browse_clicked = ImGui::Button(BL("btn.browse", "Browse..."));
+    const bool browse_clicked = ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.browse", "Browse..."));
     ImGui::EndDisabled();
     ImGui::SameLine();
 
     const bool can_open = g_ob.path[0] &&
         (!g_ob.is_catalog || g_ob.selected_idx >= 0 || g_ob.cached_path != g_ob.path);
     ImGui::BeginDisabled(!can_open || picker_busy);
-    const bool clicked = ImGui::Button(BL("btn.open", "Open"));
+    const bool clicked = ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.open", "Open"));
     ImGui::EndDisabled();
 
     const bool open_requested = (can_open && clicked) || submitted;
@@ -1451,7 +1437,7 @@ void draw_open_tab()
         browse_pending = true;
         browsed_path[0] = '\0';
         char directory[1024];
-        open_file_dialog_async(BL("title", "Open Bundle"),
+        open_file_dialog_async(jce_editor_i18n_or("dialog.openBundle.title", "Open Bundle"),
                                bundle_browse_directory(g_ob.path, directory, sizeof(directory)),
                                jce_editor_i18n_or("fileDialog.filter.bundle",
                                     "Bundle / Catalog (*.jbundle *.json);;"
@@ -1465,24 +1451,24 @@ void draw_open_tab()
     }
 
     if (browse_pending) {
-        ImGui::TextDisabled("%s", BL("msg.browse_pending", "Waiting for the file dialog..."));
+        ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.openBundle.msg.browse_pending", "Waiting for the file dialog..."));
     } else if (cancelled) {
         snprintf(g_ob.status_msg, sizeof(g_ob.status_msg), "%s",
-                 BL("msg.browse_no_file", "No file selected. Paste the absolute path and choose Open."));
+                 jce_editor_i18n_or("dialog.openBundle.msg.browse_no_file", "No file selected. Paste the absolute path and choose Open."));
     }
     if (g_ob.status_msg[0])
         ImGui::TextWrapped("%s", g_ob.status_msg);
 
-    ImGui::TextDisabled("%s: %s", BL("label.detected", "Detected"),
-        g_ob.is_catalog ? BL("label.catalog", "bundle catalog (.json)")
-                        : BL("label.single",  "single-file (.jbundle)"));
+    ImGui::TextDisabled("%s: %s", jce_editor_i18n_or("dialog.openBundle.label.detected", "Detected"),
+        g_ob.is_catalog ? jce_editor_i18n_or("dialog.openBundle.label.catalog", "bundle catalog (.json)")
+                        : jce_editor_i18n_or("dialog.openBundle.label.single",  "single-file (.jbundle)"));
 
     if (g_ob.is_catalog) {
         if (g_ob.cached_path != g_ob.path) {
-            if (ImGui::Button(BL("btn.scan_catalog", "Scan catalog")))
+            if (ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.scan_catalog", "Scan catalog")))
                 open_refresh_catalog_preview();
         } else if (!g_ob.bundle_ids.empty()) {
-            ImGui::TextUnformatted(BL("label.scene_bundles",
+            ImGui::TextUnformatted(jce_editor_i18n_or("dialog.openBundle.label.scene_bundles",
                 "Scene bundles in catalog:"));
             if (ImGui::BeginListBox("##bundles_open", ImVec2(-FLT_MIN, 180))) {
                 for (int i = 0; i < (int)g_ob.bundle_ids.size(); ++i) {
@@ -1496,7 +1482,7 @@ void draw_open_tab()
                 ImGui::EndListBox();
             }
         } else if (!g_ob.cached_path.empty()) {
-            ImGui::TextDisabled("%s", BL("msg.no_scene_bundles",
+            ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.openBundle.msg.no_scene_bundles",
                 "(no scene bundles found in this catalog)"));
         }
     }
@@ -1504,39 +1490,39 @@ void draw_open_tab()
     if (!g_ob.is_catalog) {
         ImGui::Separator();
         const char *const targets[] = {"Windows", "Linux", "macOS", "Android", "iOS", "Web",
-            BL("label.inspect_portable", "Portable (Auto)")};
-        if (ImGui::Combo(BL("field.inspect_target", "Compatibility check target"),
+            jce_editor_i18n_or("dialog.openBundle.label.inspect_portable", "Portable (Auto)")};
+        if (ImGui::Combo(jce_editor_i18n_or("dialog.openBundle.field.inspect_target", "Compatibility check target"),
                 &g_ob.inspection_target, targets, 7)) {
             ++g_ob.inspection_generation;
             g_ob.inspection_ready = g_ob.inspection_failed = false;
         }
         const bool unavailable = g_ob.inspection_task || !g_ob.path[0];
         if (unavailable) ImGui::BeginDisabled();
-        if (ImGui::Button(BL("btn.inspect_file", "Inspect package"))) start_inspection(false);
+        if (ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.inspect_file", "Inspect package"))) start_inspection(false);
         ImGui::SameLine();
-        if (ImGui::Button(BL("btn.inspect_snapshot", "Inspect snapshot"))) start_inspection(true);
+        if (ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.inspect_snapshot", "Inspect snapshot"))) start_inspection(true);
         if (unavailable) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", BL("hint.inspect_snapshot",
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", jce_editor_i18n_or("dialog.openBundle.hint.inspect_snapshot",
             "Capture up to 64 MiB once, then inspect the saved content. Package inspection also checks disk sidecars."));
         if (g_ob.snapshot) {
             ImGui::SameLine();
-            if (ImGui::Button(BL("btn.clear_snapshot", "Clear snapshot"))) {
+            if (ImGui::Button(jce_editor_i18n_or("dialog.openBundle.btn.clear_snapshot", "Clear snapshot"))) {
                 ++g_ob.inspection_generation;
                 g_ob.snapshot.reset(); g_ob.snapshot_path.clear(); g_ob.snapshot_size = 0;
                 g_ob.inspection_ready = false;
             }
         }
-        if (g_ob.inspection_task) ImGui::TextDisabled("%s", BL("msg.inspect_running", "Inspecting..."));
-        else if (g_ob.inspection_failed) ImGui::TextWrapped("%s", BL("msg.inspect_failed",
+        if (g_ob.inspection_task) ImGui::TextDisabled("%s", jce_editor_i18n_or("dialog.openBundle.msg.inspect_running", "Inspecting..."));
+        else if (g_ob.inspection_failed) ImGui::TextWrapped("%s", jce_editor_i18n_or("dialog.openBundle.msg.inspect_failed",
             "Inspection refused: check target, content, file access and snapshot size (see Console)."));
         else if (g_ob.inspection_ready) {
-            ImGui::Text("%s: %s", BL("label.inspect_source", "Inspection"),
-                g_ob.inspection.snapshot ? BL("label.inspect_snapshot", "Saved content snapshot")
-                                         : BL("label.inspect_file", "Package and available sidecar"));
-            ImGui::Text("%s: %s", BL("label.inspect_id", "Bundle"), g_ob.inspection.id.c_str());
-            ImGui::Text("%s: %s", BL("label.inspect_kind", "Kind"), g_ob.inspection.kind.c_str());
-            ImGui::Text("%s: %s", BL("label.inspect_scene", "Scene"), g_ob.inspection.scene.c_str());
-            ImGui::Text("%s: %u", BL("label.inspect_entries", "Entries"), g_ob.inspection.entries);
+            ImGui::Text("%s: %s", jce_editor_i18n_or("dialog.openBundle.label.inspect_source", "Inspection"),
+                g_ob.inspection.snapshot ? jce_editor_i18n_or("dialog.openBundle.label.inspect_snapshot", "Saved content snapshot")
+                                         : jce_editor_i18n_or("dialog.openBundle.label.inspect_file", "Package and available sidecar"));
+            ImGui::Text("%s: %s", jce_editor_i18n_or("dialog.openBundle.label.inspect_id", "Bundle"), g_ob.inspection.id.c_str());
+            ImGui::Text("%s: %s", jce_editor_i18n_or("dialog.openBundle.label.inspect_kind", "Kind"), g_ob.inspection.kind.c_str());
+            ImGui::Text("%s: %s", jce_editor_i18n_or("dialog.openBundle.label.inspect_scene", "Scene"), g_ob.inspection.scene.c_str());
+            ImGui::Text("%s: %u", jce_editor_i18n_or("dialog.openBundle.label.inspect_entries", "Entries"), g_ob.inspection.entries);
         }
     }
 

@@ -52,7 +52,11 @@ and nested emits take independent snapshots. Shutdown cancels active emits and
 invalidates old listener ownership. Old handles cannot remove new listeners.
 Emission allocates no storage, including LOW_MEMORY delivery. Registration
 allocation failure preserves the existing listener set and permits retry.
-Focus/pause getters reflect the latest emitted event, including nested events.
+Focus/pause getters reflect the latest emitted event, including nested events. Visible windows remain drawable after
+input focus changes. Hidden or minimized windows suspend draw work until the
+host has a positive drawable again. On Web, SDL's document visibility events
+update that gate, and the scheduled frame loop owns the first resumed draw.
+The first resumed interval discards elapsed background simulation time.
 
 ## Application callbacks
 
@@ -323,3 +327,22 @@ Legacy graph/tap release remains synchronous and may block behind user callback
 code. Callback-context release refuses before mutation, so it is not a completed
 destruction; callers must preserve their owners until valid serialized owner release.
 Foreign caller graphs are disarmed but never implicitly freed by Engine cleanup.
+
+
+## Optional application retirement barrier
+
+The sized JceAppDesc appends prepare_exit. A descriptor prefix ending inside that
+callback leaves it NULL; legacy sized descriptors keep ordinary exit behavior.
+After default asynchronous work and audio callbacks retire, owned Engine cleanup
+calls this teardown-only barrier before app.exit. False retains the DRAINING
+owner and all remaining services, with no exit callback or terminal ACK. The
+host explicitly retries destruction; SDL's final callback is not automatically
+repeated. True is latched once for that owner, then ordinary exit proceeds.
+Failed startup that entered app.init follows the same retirement ownership.
+
+A host may use this stage to destroy Runtime (allowing on_destroy to enqueue a
+final save), then drain its independently owned bounded store executor and
+release its writer lease last. The callback must bound its waits, never reopen
+business/default-service admission, and retain its own owners on timeout.
+Nested Engine destroy is refused. An abandoned retained owner or process exit
+cannot substitute for completed store IO/cleanup, even if a shutdown was asked.

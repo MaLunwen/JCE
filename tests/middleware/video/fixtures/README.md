@@ -1,5 +1,11 @@
 # Synthetic MP4 regression fixtures
 
+`h264_resync_long.mp4` exercises repeated decoder resets across multiple
+groups of pictures in `test_jce_h264_resync.c`. Its H.264 track contains
+240 frames at 30 fps, 96 × 160 pixels, with an eight-second duration.
+
+## Short B-frame fixtures
+
 Original test patterns and silent video, generated for JCE under the repository
 license. No user media or third-party source code is included. Both files have
 90 display pictures at 30 fps, B-frame reordering, and normalized JCE

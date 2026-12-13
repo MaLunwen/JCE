@@ -29,6 +29,25 @@ JCE_EXTERN_C_BEGIN
 /* Opaque alias: layout is cJSON.  Do NOT introspect from public code. */
 typedef struct cJSON JceJson;
 
+/* Optional uniquely owned retention of the process-wide parser mutex. */
+typedef struct JceJsonParserLease JceJsonParserLease;
+
+/* Acquire one host retention, not the parse lock. Returns NULL on allocation,
+ * mutex creation or reference admission failure, retaining nothing; the
+ * calling thread's jce_json_last_error() describes refusal. Multiple hosts
+ * share the same mutex. Existing parse functions require no lease/init and
+ * safely use temporary epochs when no host retains one. Allocator hooks and
+ * locale must stay frozen while JSON functions run; document ownership and
+ * concurrent mutation of the same tree are not protected by this lease. */
+JCE_API JceJsonParserLease *JCE_CALL jce_json_parser_acquire(void);
+
+/* Release this unique retention and clear *owner. NULL/empty owner is a no-op.
+ * This is not a global idle/cancellation barrier: active parser/waiter borrows
+ * and other hosts keep the mutex alive until they all retire. Access to one
+ * owner slot must be caller-serialized; do not copy ownership. No parsed tree
+ * or caller buffer is released, and current thread diagnostics are preserved. */
+JCE_API void JCE_CALL jce_json_parser_release(JceJsonParserLease **owner);
+
 /* ── Lifecycle ─────────────────────────────────────────────────────── */
 
 /* Parse text (NUL-terminated) or buffer of `len` bytes.  Returns NULL on

@@ -603,3 +603,19 @@ TEST_CASE("Canvas virtual peek rejects current hidden changed geometry and owner
     jce_editor_game_input_bridge_clear_virtual(&bridge);
     CHECK_FALSE(jce_editor_game_input_bridge_peek_virtual(&bridge, &viewport, &sample));
 }
+
+TEST_CASE("host focus loss retires UI keyboard focus until a new dock observation")
+{
+    JceEditorGameInputBridge bridge{};
+    bridge.viewport.visible = true;
+    bridge.viewport.focused = true;
+    bridge.viewport.keyboard_focused = true;
+    JceEvent event{}; event.type = JCE_EVENT_WINDOW_FOCUS_LOST;
+    jce_editor_game_input_bridge_handle_event(&bridge, &event);
+    CHECK_FALSE(bridge.viewport.focused);
+    CHECK_FALSE(bridge.viewport.keyboard_focused);
+    event.type = JCE_EVENT_WINDOW_FOCUS_GAINED;
+    jce_editor_game_input_bridge_handle_event(&bridge, &event);
+    CHECK(bridge.viewport.focused); // Native pointer policy keeps its existing immediate admission.
+    CHECK_FALSE(bridge.viewport.keyboard_focused); // Host focus cannot choose an editor dock.
+}

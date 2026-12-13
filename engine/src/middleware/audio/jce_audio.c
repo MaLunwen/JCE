@@ -31,6 +31,7 @@
 #include "middleware/audio/jce_audio_decode.h"
 
 #include <miniaudio.h>
+#include <math.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1168,9 +1169,10 @@ JceSound jce_audio_load_streaming(JceAudio *audio, const JcePakArchive *pak,
      * fails when someone plays it turns a load error into a silent voice far
      * from its cause, and this costs one decoder init rather than a decode. */
     ma_decoder probe;
+    ma_decoder_config config = jce_audio_decoder_config(ma_format_unknown);
     const ma_result probe_res =
-        from_file ? ma_decoder_init_file(path, NULL, &probe)
-                  : ma_decoder_init_memory(enc, size, NULL, &probe);
+        from_file ? ma_decoder_init_file(path, &config, &probe)
+                  : ma_decoder_init_memory(enc, size, &config, &probe);
     if (probe_res != MA_SUCCESS) {
         LOG_ERROR("jce_audio", "stream: cannot decode '%s'", path);
         if (owned)    JCE_FREE(enc);
@@ -1462,10 +1464,11 @@ JceVoice jce_audio_play_priority(JceAudio *audio, JceSound snd,
          * per voice so two voices on one clip keep independent cursors -- the
          * same reason each non-streaming voice gets its own ma_audio_buffer.
          * The encoded blob itself is shared and read-only. */
+        ma_decoder_config config = jce_audio_decoder_config(ma_format_unknown);
         const ma_result dres =
-            s->from_file ? ma_decoder_init_file(s->path, NULL, &v->dec)
+            s->from_file ? ma_decoder_init_file(s->path, &config, &v->dec)
                          : ma_decoder_init_memory(s->enc_data, s->enc_size,
-                                                  NULL, &v->dec);
+                                                  &config, &v->dec);
         if (dres != MA_SUCCESS) {
             LOG_ERROR("jce_audio", "stream decoder init failed for '%s'",
                       s->path);
@@ -1498,6 +1501,8 @@ JceVoice jce_audio_play_priority(JceAudio *audio, JceSound snd,
         return JCE_VOICE_INVALID;
     }
 
+    /* JCE voices start flat. Keep the spatializer available for explicit 3D. */
+    ma_sound_set_spatialization_enabled(&v->sound, MA_FALSE);
     ma_sound_set_volume(&v->sound, volume);
     ma_sound_set_pitch(&v->sound, pitch);
     ma_sound_set_looping(&v->sound, loop ? MA_TRUE : MA_FALSE);
@@ -1649,6 +1654,7 @@ JceVoice jce_audio_play_stream(JceAudio *audio,
         return JCE_VOICE_INVALID;
     }
 
+    ma_sound_set_spatialization_enabled(&v->sound, MA_FALSE);
     ma_sound_set_volume(&v->sound, volume);
     ma_sound_set_pitch(&v->sound, pitch);
     ma_sound_set_looping(&v->sound, MA_FALSE);
@@ -1759,6 +1765,16 @@ void jce_audio_set_pitch(JceAudio *audio, JceVoice voice, float pitch)
     if (idx < 0 || idx >= JCE_MAX_VOICES || !audio->voices[idx].inited) return;
 
     ma_sound_set_pitch(&audio->voices[idx].sound, pitch);
+}
+
+void jce_audio_set_pan(JceAudio *audio, JceVoice voice, float pan)
+{
+    const int idx = resolve_voice(audio, voice);
+    if (idx < 0) return;
+
+    ma_sound *sound = &audio->voices[idx].sound;
+    ma_sound_set_pan_mode(sound, ma_pan_mode_pan);
+    ma_sound_set_pan(sound, isfinite(pan) ? fmaxf(-1.0f, fminf(1.0f, pan)) : 0.0f);
 }
 
 void jce_audio_set_looping(JceAudio *audio, JceVoice voice, bool loop)
@@ -2511,6 +2527,10 @@ void jce_audio_set_pitch(JceAudio *audio, JceVoice voice,
                          float pitch)
 {
     (void)audio; (void)voice; (void)pitch;
+}
+void jce_audio_set_pan(JceAudio *audio, JceVoice voice, float pan)
+{
+    (void)audio; (void)voice; (void)pan;
 }
 void jce_audio_set_looping(JceAudio *audio, JceVoice voice,
                            bool loop)

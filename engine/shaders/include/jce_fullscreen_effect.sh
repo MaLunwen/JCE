@@ -43,4 +43,19 @@ vec2 jce_fullscreen_render_target_uv(vec2 screen_uv)
 #endif
 }
 
+/* Nearest tap for render targets with the full input viewport extent.
+ * Convert the origin before rounding, and clamp taps outside the image.
+ * Use the same texel for paired color and depth reads. */
+vec2 jce_fullscreen_input_texel(vec2 screen_uv)
+{
+    vec2 uv = jce_fullscreen_render_target_uv(screen_uv);
+    vec2 size = u_jceViewport.xy;
+    return clamp(floor(uv * size), vec2_splat(0.0), size - 1.0);
+}
+
+vec2 jce_fullscreen_input_point_uv(vec2 screen_uv)
+{
+    return (jce_fullscreen_input_texel(screen_uv) + 0.5) * u_jceViewport.zw;
+}
+
 #endif /* JCE_FULLSCREEN_EFFECT_SH */

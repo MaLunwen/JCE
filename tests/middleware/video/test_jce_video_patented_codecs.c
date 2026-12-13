@@ -24,6 +24,7 @@
  * file for an explicit container/codec regression.
  */
 
+#include "jce_video_timestamp.h"
 #include "unity.h"
 
 #include <jce/middleware/video/jce_video.h>
@@ -706,6 +707,20 @@ static void test_display_preparation_restores_buffer_on_success_and_failure(void
     JCE_AFREE(allocator, pixels);
 }
 
+static void test_picture_readiness_uses_vfr_boundary(void)
+{
+    const double pts = .033333;
+    const double interval = 1.0 / 24.0;
+    const double deadline = .081270;
+    const double next_pts = .100000;
+
+    TEST_ASSERT_TRUE(jce_video_timestamp_covers(pts, deadline, interval, true, next_pts, false));
+    TEST_ASSERT_FALSE(jce_video_timestamp_covers(pts, deadline, interval, false, 0.0, false));
+    TEST_ASSERT_FALSE(jce_video_timestamp_covers(pts, next_pts, interval, true, next_pts, false));
+    TEST_ASSERT_TRUE(jce_video_timestamp_covers(pts, deadline, interval, false, 0.0, true));
+    TEST_ASSERT_TRUE(jce_video_timestamp_covers(pts, pts + interval, interval, false, 0.0, false));
+}
+
 int main(void)
 {
     const char *probe = getenv("JCE_TEST_VIDEO_PROBE");
@@ -924,6 +939,7 @@ int main(void)
     }
 
     UNITY_BEGIN();
+    RUN_TEST(test_picture_readiness_uses_vfr_boundary);
     RUN_TEST(test_display_preparation_restores_buffer_on_success_and_failure);
     RUN_TEST(test_private_perf_disabled_never_reads_clock);
     RUN_TEST(test_hevc_perf_stage_counts_and_disabled_state);

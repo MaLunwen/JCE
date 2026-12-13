@@ -11,6 +11,8 @@ Layer rules:
     reach into `examples/caged_kingdom/`.  Middleware is application-agnostic.
   * `engine/src/os/`        must NOT include `renderer/`,
     `middleware/`, or `application/`.  OS layer is the lowest tier.
+  * Shared `engine/src/media/` may use OS/core and approved private dependencies.
+    Resource, renderer, middleware, runtime and application may consume it.
   * Vendored `third_party/**` is skipped entirely.
 
 ALLOW_FILES is for sanctioned exceptions documented in the source
@@ -108,8 +110,11 @@ RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("engine/src/middleware/",
      re.compile(r"#include\s*[<\"](?:jce/)?application/([^\">]+)[>\"]"),
      "middleware must not include application"),
+    ("engine/src/media/",
+     re.compile(r"#include\s*[<\"](?:jce/)?(?:renderer|resource|middleware|runtime|application)/([^\">]+)[>\"]"),
+     "shared media must not include higher engine tiers"),
     ("engine/src/os/",
-     re.compile(r"#include\s*[<\"](?:jce/)?(renderer|middleware|application|resource)/([^\">]+)[>\"]"),
+     re.compile(r"#include\s*[<\"](?:jce/)?(renderer|middleware|application|resource|media)/([^\">]+)[>\"]"),
      "os layer must not include higher tiers"),
     # ADDED 2026-08-31.  engine/src has SEVEN directories and this gate scanned
     # THREE of them; §3 calls the rule 铁律 and "评审强制检查", and a reader of

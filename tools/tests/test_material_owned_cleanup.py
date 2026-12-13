@@ -31,7 +31,7 @@ def function(text, signature):
     return text[start:end]
 
 
-def execute(test, code, expected_runtime_failure=None):
+def execute(test, code, expected_runtime_failure=None, *, expected_runtime_exit=None):
     spec = importlib.util.spec_from_file_location("material_cleanup_driver", ROOT / "tools/build/jce.py")
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
@@ -63,7 +63,13 @@ def execute(test, code, expected_runtime_failure=None):
         else:
             # The compiler must succeed above. Only the actual runtime assertion
             # with this witness is accepted; a compile error cannot prove it.
-            test.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            if expected_runtime_exit is None:
+                test.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            else:
+                test.assertTrue(type(expected_runtime_exit) is int and
+                                1 <= expected_runtime_exit <= 125)
+                test.assertEqual(result.returncode, expected_runtime_exit,
+                                 result.stdout + result.stderr)
             test.assertIn(expected_runtime_failure, result.stdout + result.stderr)
 
 
@@ -131,9 +137,9 @@ int main(void){
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include "renderer/jce_pbr_depth_internal.h"
 typedef struct {uint16_t idx;} bgfx_uniform_handle_t;
 typedef bgfx_uniform_handle_t bgfx_texture_handle_t;
-typedef bgfx_uniform_handle_t JceShaderHandle;
 typedef struct {int unused;} bgfx_memory_t;
 #define BGFX_HANDLE_IS_VALID(h) ((h).idx != UINT16_MAX)
 #define BGFX_UNIFORM_TYPE_VEC4 0
@@ -155,6 +161,8 @@ static bgfx_texture_handle_t bgfx_create_texture_2d(int w,int h,bool m,int layer
 static void bgfx_destroy_uniform(bgfx_uniform_handle_t h){assert(live[h.idx]);live[h.idx]=false;uniform_deletes++;}
 static void bgfx_destroy_texture(bgfx_texture_handle_t h){assert(live[h.idx]);live[h.idx]=false;texture_deletes++;}
 static void jce_renderer_destroy_program(JceShaderHandle h){assert(h.idx==700);programs++;}
+/* This binder fixture never requests a MASK program; do not fabricate one. */
+static void jce_shader_program_destroy(JceShaderHandle h){(void)h;assert(!"unrequested MASK program owner");}
 ''' + declarations + '\n' + cache + ensure + shutdown + r'''
 int main(void){
     const unsigned uniforms_per_device=15; /* includes u_toonAtlas */
@@ -287,11 +295,10 @@ static void pbr_custom_program_trace_publish(JceTraceScope scope,bool attempted,
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "renderer/jce_pbr_depth_internal.h"
 ''' + trace_contract + r'''
 typedef struct {uint16_t idx;} bgfx_uniform_handle_t;
 typedef bgfx_uniform_handle_t bgfx_texture_handle_t;
-typedef bgfx_uniform_handle_t JceShaderHandle;
-typedef struct JceFileSystem JceFileSystem;
 #define BGFX_HANDLE_IS_VALID(h) ((h).idx!=UINT16_MAX)
 #define JCE_FREE free
 #define LOG_DEBUG(...) ((void)0)
@@ -312,8 +319,10 @@ static JceShaderHandle jce_renderer_create_program_from_blobs(const void *vs,siz
 static void jce_renderer_destroy_program(JceShaderHandle h){
     assert(h.idx<192&&live[h.idx]);live[h.idx]=false;destroys++;
 }
+static void jce_shader_program_destroy(JceShaderHandle h){(void)h;assert(!"custom cache has no MASK program owner");}
 static void bgfx_destroy_uniform(bgfx_uniform_handle_t h){(void)h;assert(!"uninitialized binder has no uniform owner");}
 static void bgfx_destroy_texture(bgfx_texture_handle_t h){(void)h;assert(!"uninitialized binder has no texture owner");}
+#define REQUIRE_RESET(value) do{if(!(value)){fprintf(stderr,"PBR cache warning epoch reset missing %d: %s\n",__LINE__,#value);return 4;}}while(0)
 ''' + declarations + '\n' + cache + load + shutdown + r'''
 int main(void){
     char path[64];uint16_t first=UINT16_MAX;
@@ -331,7 +340,7 @@ int main(void){
     assert(load_custom_program(NULL,"materials/0.mat.json","vs.bin","fs.bin")==first);
     assert(links==64&&reads==128&&warnings==1);
     jce_pbr_material_shutdown();assert(destroys==64&&s_prog_cache.count==0);
-    assert(!s_prog_cache.full_warned && "PBR cache warning epoch reset missing");
+    REQUIRE_RESET(!s_prog_cache.full_warned);
     jce_pbr_material_shutdown();assert(destroys==64);
     /* Fresh cache lifetime: refill and emit exactly one further budget warning
      * before retiring every new program once. */
@@ -345,7 +354,7 @@ int main(void){
     assert(load_custom_program(NULL,"materials/new-overflow2.mat.json","vs.bin","fs.bin")==UINT16_MAX);
     assert(links==128&&reads==256&&warnings==2);
     jce_pbr_material_shutdown();assert(destroys==128&&s_prog_cache.count==0);
-    assert(!s_prog_cache.full_warned && "PBR cache warning epoch reset missing");
+    REQUIRE_RESET(!s_prog_cache.full_warned);
     fail_link=true;
     assert(load_custom_program(NULL,"materials/fail.mat.json","vs.bin","fs.bin")==UINT16_MAX);
     assert(links==129&&reads==258&&s_prog_cache.count==1);
@@ -354,7 +363,8 @@ int main(void){
     jce_pbr_material_shutdown();assert(destroys==128);
     for(unsigned i=0;i<192;i++)assert(!live[i]);return 0;
 }
-''', expected_runtime_failure=witness if remove_warning_reset else None)
+''', expected_runtime_failure=witness if remove_warning_reset else None,
+            expected_runtime_exit=4 if remove_warning_reset else None)
 
     def test_scene_uploaded_pending_failed_and_borrowed_textures(self):
         text = source("engine/src/middleware/scene/jce_scene_renderer.c")

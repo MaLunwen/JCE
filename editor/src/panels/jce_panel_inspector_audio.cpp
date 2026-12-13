@@ -5,6 +5,7 @@
  */
 
 #include "jce_panel_inspector_common.h"
+#include "jce_audio_reverb_preset_labels.h"
 
 void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
 {
@@ -33,12 +34,12 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
      * The item list is NUL-separated, the shape ImGui::Combo wants -- the
      * attenuation Model combo below is written the same way. */
     {
-        const char *kinds = "Decompress On Load\0Streaming\0\0";
+        static constexpr const char *kinds[] = { "audioSource.load.decompress", "audioSource.load.stream" };
         INSP_UNDO_DIRECT(as->load_type,
             ImGui::Combo(jce_editor_i18n_id("audioSource.loadType", "Load Type"),
-                         &as->load_type, kinds));
+                         &as->load_type, jce_editor_i18n_combo(kinds, IM_ARRAYSIZE(kinds))));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", jce_editor_i18n_id(
+            ImGui::SetTooltip("%s", jce_editor_i18n_text(
                 "audioSource.loadTypeTip",
                 "Streaming decodes while it plays instead of expanding the whole "
                 "clip up front. A loose project reads it off disk; a packaged "
@@ -54,7 +55,7 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
         ImGui::DragInt(jce_editor_i18n_id("audioSource.priority", "Priority"),
                        &as->priority, 1.0f, -128, 127));
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", jce_editor_i18n_id(
+        ImGui::SetTooltip("%s", jce_editor_i18n_text(
             "audioSource.priorityTip",
             "Higher survives when the voice pool is full. 0 is normal. "
             "(Unreal's direction; Unity's Priority is inverted.)"));
@@ -88,10 +89,10 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (!live)
-            ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+            ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                 "audioSource.auditionNeedsPlay", "enter Play to audition"));
         else if (sounding)
-            ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+            ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                 "audioSource.auditionPlaying", "playing"));
     }
 
@@ -117,16 +118,19 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
         accept_asset_drop(as->rolloff_curve, sizeof as->rolloff_curve);
         const bool custom_rolloff = (as->rolloff_curve[0] != '\0');
         if (custom_rolloff)
-            ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+            ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                 "audioSource.rolloffCurveNote",
                 "the curve decides volume over distance; the model below is "
                 "off while it is set"));
 
         ImGui::BeginDisabled(custom_rolloff);
-        const char *models = "Default (Inverse)\0None\0Inverse\0Linear\0Exponential\0\0";
+        static constexpr const char *models[] = {
+            "audioSource.model.defaultInverse", "audioSource.model.none", "audioSource.model.inverse",
+            "audioSource.model.linear", "audioSource.model.exponential"
+        };
         INSP_UNDO_DIRECT(as->attenuation_model,
             ImGui::Combo(jce_editor_i18n_id("audioSource.attenModel", "Model"),
-                         &as->attenuation_model, models));
+                         &as->attenuation_model, jce_editor_i18n_combo(models, IM_ARRAYSIZE(models))));
         ImGui::DragFloat(jce_editor_i18n_id("audioSource.minDistance", "Min Distance"),
                              &as->min_distance, 0.1f, 0.0f, 10000.0f, "%.1f");
         insp_track_edit();
@@ -146,7 +150,7 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
         ImGui::EndDisabled();
         if (!max_dist_live) {
             ImGui::SameLine();
-            ImGui::TextDisabled("(%s)", jce_editor_i18n_id(
+            ImGui::TextDisabled("(%s)", jce_editor_i18n_text(
                 "audioSource.maxDistIgnored", "ignored by this model"));
         }
         ImGui::DragFloat(jce_editor_i18n_id("audioSource.rolloff", "Rolloff Factor"),
@@ -156,7 +160,7 @@ void draw_comp_audio_source(JceAudioSourceComponent *as, JceEntity e)
         ImGui::InputText(jce_editor_i18n_id("audioSource.mixerBus", "Mixer Bus"),
                              as->mixer_bus, sizeof as->mixer_bus);
         insp_track_edit();
-        ImGui::TextDisabled("(%s)", jce_editor_i18n_id("audioSource.attenNote",
+        ImGui::TextDisabled("(%s)", jce_editor_i18n_text("audioSource.attenNote",
             "0 / blank = engine defaults (Inverse, 1..25m, rolloff 1, auto bus)"));
     }
 }
@@ -233,15 +237,9 @@ void draw_comp_audio_listener(JceAudioListenerComponent *l)
 void draw_comp_audio_reverb_zone(JceAudioReverbZoneComponent *r)
 {
     if (!r) return;
-    static const char *presets[] = {
-        "Off", "Generic", "Padded Cell", "Room", "Bathroom", "Living Room",
-        "Stone Room", "Auditorium", "Concert Hall", "Cave", "Arena", "Hangar",
-        "Hallway", "Stone Corridor", "Alley", "Forest", "City", "Mountains",
-        "Quarry", "Plain", "Parking Lot", "Sewer Pipe", "Underwater",
-        "(reserved 23)", "(reserved 24)", "(reserved 25)", "User"
-    };
-    int p = r->preset; if (p < 0 || p > 26) p = 0;
-    if (ImGui::Combo(jce_editor_i18n_id("inspector.rz.preset", "rz"), &p, presets, IM_ARRAYSIZE(presets)))
+    int p = r->preset;
+    if (p < 0 || p >= kReverbPresetCount) p = 0;
+    if (ImGui::Combo(jce_editor_i18n_id("inspector.rz.preset", "rz"), &p, jce_reverb_preset_items()))
         insp_undo_set(&r->preset, p);
     ImGui::DragFloat(jce_editor_i18n_id("inspector.rz.minDistance", "rz"), &r->min_distance, 0.1f, 0.0f, 100000.0f, "%.2f"); insp_track_edit();
     ImGui::DragFloat(jce_editor_i18n_id("inspector.rz.maxDistance", "rz"), &r->max_distance, 0.1f, 0.0f, 100000.0f, "%.2f"); insp_track_edit();

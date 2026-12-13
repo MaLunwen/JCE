@@ -107,9 +107,8 @@ def _validate_reserved_definitions(conanfile, definitions, label, *, strict_dyna
 # jce_renderer_caps.h -- and it REFUSES every GPU below the new floor.  Pick a
 # higher tier to narrow what you ship to, never to go faster.
 #
-# stable is OpenGL 3.1 rather than 3.3 because 3.1 is the true minimum of this
-# configuration: bgfx writes `#version 140`, which is GLSL 1.40, which is
-# GL 3.1.
+# The published versions are JCE admission tiers. Windows can build a lower
+# WGL provider baseline without changing the consumer's shader selection.
 _GRAPHICS_TIERS = {
     "stable": {"value": 0, "opengl": 31, "opengles": 30},
     "modern": {"value": 1, "opengl": 43, "opengles": 31},
@@ -128,6 +127,20 @@ def _graphics_tier_name(conanfile):
             % (_GRAPHICS_TIER_CONF, value)
         )
     return tier
+
+
+def _provider_gl_version(conanfile, settings, xp, tier):
+    if str(settings.os) != "Windows" or xp is not None:
+        return tier["opengl"]
+    # WGL needs a single provider for both the core ladder and compatibility.
+    # Keep the JCE admission/stock tier separate. The pinned upstream CMake
+    # clears a normal variable with set(... CACHE STRING), so force the actual
+    # 2.1 baseline previously selected by its empty cache default.
+    _validate_reserved_definitions(conanfile, {
+        "BGFX_CONFIG_RENDERER_OPENGL": None,
+        "BGFX_CONFIG_RENDERER_OPENGL_MIN_VERSION": 21,
+    }, "Windows GL provider", strict_dynamic=False)
+    return {"value": "21", "cache": True, "type": "STRING", "force": True}
 
 
 def _gl_blit_emulation_enabled(conanfile):
@@ -442,6 +455,7 @@ def post_package_id(conanfile):
     if xp is not None:
         conanfile.info.conf.define(_XP_BACKEND_CONF, _XP_BACKEND)
     tier = _graphics_tier_name(conanfile)
+    _provider_gl_version(conanfile, conanfile.info.settings, xp, _GRAPHICS_TIERS[tier])
     profiler = _cpu_profiler_enabled(conanfile)
     conanfile.info.conf.define(_GRAPHICS_TIER_CONF, tier)
     conanfile.info.conf.define(_CPU_PROFILER_CONF, "on" if profiler else "off")
@@ -466,6 +480,8 @@ def post_package_id(conanfile):
             ("on" if bx_debug[1] else "off") if bx_debug[1] >= 0 else "unknown:" + repr(bx_debug[3]))
         conanfile.info.conf.define(_BX_DEBUG_COMPILED_CONF, str(bx_debug[2]))
         conanfile.info.conf.define(_BX_DEBUG_CONFIG_CONF, _BX_DEBUG_CONFIG)
+    if str(conanfile.info.settings.os) == "Windows":
+        conanfile.info.conf.define("user.jce:bgfx_windows_gpu_hint", "driver-default-v1")
     conanfile.info.conf.define("user.jce:source_policy", "pristine-v1")
 
 
@@ -488,7 +504,7 @@ def pre_generate(conanfile):
         # Keep the XP package graphics-only. Media still uses JCE's decoders.
         variables["BGFX_CONFIG_VIDEO"] = {"value": False, "cache": True, "type": "BOOL", "force": True}
     variables.update({
-        "BGFX_OPENGL_VERSION": tier["opengl"],
+        "BGFX_OPENGL_VERSION": _provider_gl_version(conanfile, conanfile.settings, xp, tier),
         "BGFX_OPENGLES_VERSION": tier["opengles"],
         "BGFX_CONFIG_MULTITHREADED": 0 if str(conanfile.settings.os) == "Emscripten" else 1,
     })
@@ -517,6 +533,12 @@ def pre_generate(conanfile):
         defines.append(profiler_definition)
     if blit and "BGFX_GL_CONFIG_BLIT_EMULATION=1" not in defines:
         defines.append("BGFX_GL_CONFIG_BLIT_EMULATION=1")
+    if str(conanfile.settings.os) == "Windows":
+        # Avoid an executable-wide dGPU override before the runtime can choose
+        # an adapter. D3D and Vulkan still receive their explicit device keys.
+        neutral_gpu_hint = "BGFX_CONFIG_PREFER_DISCRETE_GPU=0"
+        if neutral_gpu_hint not in defines:
+            defines.append(neutral_gpu_hint)
     conanfile.conf.define(define_key, defines)
     if xp is not None:
         for name, value in xp.items():

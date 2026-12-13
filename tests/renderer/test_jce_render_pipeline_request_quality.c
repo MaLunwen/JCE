@@ -4,6 +4,7 @@
 #include "unity.h"
 #include <jce/renderer/jce_render_pipeline.h>
 #include <jce/renderer/jce_renderer_caps.h>
+#include "renderer/jce_render_pipeline_internal.h"
 #include <string.h>
 
 static JceRendererBackend fixture_backend;
@@ -221,6 +222,7 @@ static void test_boolean_force_on_outranks_explicit_low(void)
 }
 static void test_supported_numeric_force_is_reapplied_at_deferred_commit(void)
 {
+    TEST_ASSERT_EQUAL_UINT8(0, jce_render_pipeline_forced_shadow_knobs());
     TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.75f, active_desc().render_scale);
     jce_render_pipeline_set_knob("render_scale", 0.5f);
     jce_render_pipeline_end_frame();
@@ -228,6 +230,28 @@ static void test_supported_numeric_force_is_reapplied_at_deferred_commit(void)
         "Supported numeric force must still outrank deferred user settings");
     jce_render_pipeline_notify_tier_changed();
     TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.75f, active_desc().render_scale);
+}
+
+static void test_forced_shadow_settings_are_explicit_on_first_apply(void)
+{
+    const uint8_t flags = JCE_RP_FORCED_SHADOW_RESOLUTION | JCE_RP_FORCED_SHADOW_CASCADES |
+        JCE_RP_FORCED_SHADOW_FILTER;
+    JceRenderPipelineDesc active = active_desc();
+    TEST_ASSERT_EQUAL_UINT8(flags, jce_render_pipeline_forced_shadow_knobs());
+    TEST_ASSERT_EQUAL_UINT16(4096, active.shadow_resolution);
+    TEST_ASSERT_EQUAL_UINT8(3, active.csm_cascade_count);
+    TEST_ASSERT_EQUAL_UINT8(0, active.shadow_filter_quality);
+
+    jce_render_pipeline_set_knob("shadow_filter_quality", 2);
+    jce_render_pipeline_end_frame();
+    TEST_ASSERT_EQUAL_UINT8(flags, jce_render_pipeline_forced_shadow_knobs());
+    TEST_ASSERT_EQUAL_UINT8(0, active_desc().shadow_filter_quality);
+}
+
+static void test_invalid_shadow_forces_do_not_replace_defaults(void)
+{
+    TEST_ASSERT_EQUAL_UINT8(0, jce_render_pipeline_forced_shadow_knobs());
+    TEST_ASSERT_EQUAL_UINT16(512, active_desc().shadow_resolution);
 }
 
 int main(int argc, char **argv)
@@ -242,6 +266,10 @@ int main(int argc, char **argv)
         RUN_TEST(test_boolean_force_on_outranks_explicit_low);
     else if (argc > 1 && strcmp(argv[1], "force-numeric") == 0)
         RUN_TEST(test_supported_numeric_force_is_reapplied_at_deferred_commit);
+    else if (argc > 1 && strcmp(argv[1], "force-shadow") == 0)
+        RUN_TEST(test_forced_shadow_settings_are_explicit_on_first_apply);
+    else if (argc > 1 && strcmp(argv[1], "force-shadow-invalid") == 0)
+        RUN_TEST(test_invalid_shadow_forces_do_not_replace_defaults);
     else {
         RUN_TEST(test_gles_mid_material_intent_survives_low_bloom_budget);
         RUN_TEST(test_explicit_low_material_intent_stays_neutral);

@@ -1,0 +1,27 @@
+name: Source line endings
+
+"on":
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: line-endings-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-lf:
+    name: Windows checkout and index
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test line-ending detection and repair
+        run: python -m unittest discover -s tools/tests -p test_normalize_lf.py -v
+      - name: Check repository and staged text
+        run: python tools/normalize_lf.py --check --check-index

@@ -145,8 +145,8 @@ typedef struct JceBundlePackOptions {
     /* Target platform for cook auto-format selection (texture BC vs ASTC).
      * Values mirror JceCookPlatform in jce_asset_cooker.h:
      *   0=Windows 1=Linux 2=macOS 3=Android 4=iOS 5=Web 6=Auto(RGBA8).
-     * Default (0) selects Windows/desktop BC. Only meaningful when
-     * cook_assets is true. */
+     * Default (0) selects Windows/desktop BC. Cooking also selects the target's
+     * shader profiles. Portable uncooked bundles and Auto retain their union. */
     int         target_platform;
 
     /* ── Bundle protection (spec §9.2) ─────────────────────────────────

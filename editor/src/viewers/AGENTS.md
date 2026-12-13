@@ -55,6 +55,13 @@ Scrub destroys the old stream voice to discard device resampler cache; create
 its replacement only after readiness. Rewind uses the same release path.
 The opt-in JCE_DBG_FILE_PREVIEW_SEEKS probe drives these real scrub functions.
 
+## Image orientation
+
+The image tab owns a transient clockwise quarter-turn count. The shared
+zoomable canvas rotates texture coordinates and uses the oriented dimensions
+for Fit, 1:1 and panning. Small-image cursor preview uses its original RGBA
+pixels and hotspot. Closing/reopening an image starts at the decoded orientation.
+
 ## Small-image cursor preview
 
 The image toolbar offers an opt-in cursor preview using public
@@ -77,11 +84,10 @@ instance; default product playback remains unchanged. The witness proves endpoin
 gain, not OS-wide mute or acoustic output.
 
 Video preview pairs reference-decoder backpressure with its actual PCM voice:
-One source-frame interval of picture lag pauses voice/transport without a
-re-seek; queued output is pumped, settling the video deadline only to PCM
-already consumed after pause, and readiness within that same frame
-interval resumes the same PCM cursor. Invalid FPS uses the existing30FPS
-fallback. The threshold does not add the validator numerical tolerance.
+The engine's presentation readiness gates voice and transport without a
+re-seek. The viewer pumps queued output up to PCM already consumed after
+pause, and resumes the same cursor once the engine reports readiness.
+Each settle step is capped at one nominal frame interval (30 FPS fallback).
 Opt-in traces report cumulative stall time; this preserves synchronization
 under insufficient decode throughput rather than claiming wall-clock speed.
 
@@ -128,15 +134,19 @@ before release, not post-release retained-clock observations.
 Ordinary active playback presents the existing due queue output before its
 starvation check. An already active buffer episode still runs its full settling/
 PCM/quiescence reconciliation before normal advancement. Existing seek/scrub/
-inactive/paused guards precede this transport step. Budgets, PTS lookahead and
-sync admission remain unchanged; a real queue underrun still fails post-advance
-admission. The shared private ordering helper is used by production and native
+inactive/paused guards precede this transport step. A real queue underrun
+still fails post-advance admission. The shared private ordering helper is used
+by production and native
 negative controls; actual device seek/EOF tests remain separate acceptance.
 
 Video admission first presents output due for an already-consumed PCM cursor,
-using `fv_video_consumed_settle_delta` capped at one picture interval. It rereads
-actual picture/video/PCM before the unchanged strict guard; it never predicts
-future audio. Missing output still pauses/quiesces and existing buffering, seek,
+using `fv_video_consumed_settle_delta` capped at one picture interval. The viewer
+then rechecks engine readiness against the current video and PCM cursors.
+Missing output still pauses/quiesces and existing buffering, seek,
 inactive and paused paths retain their guards. Zero-duration buffering counts
 must be reported separately from elapsed stall time; a successful clock check
 is not an independent acoustic or displayed-image synchronization oracle.
+
+## MIDI piano roll
+
+The File Viewer uses the Audio File MIDI interval query and the consumed PCM cursor to draw falling notes. The keyboard shows held keys, including distinct colors for drums. Audio transport owns pause, seek and looping. Keep the renderer within the editor.

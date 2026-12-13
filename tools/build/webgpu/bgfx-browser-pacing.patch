@@ -1,0 +1,172 @@
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -1,5 +1,6 @@
+ #include <emscripten/emscripten.h>
+ #include "jce_web_adapter_power.h"
++#include "jce_webgpu_pacing.h"
+ #include <stdlib.h>
+ #include <stdio.h>
+ /*
+@@ -1305,6 +1306,7 @@
+ 				BX_TRACE("");
+ 
+ 				{
++					m_browserPacing.automatic = _init.resolution.maxFrameLatency == 0;
+ 					m_maxFrameLatency = _init.resolution.maxFrameLatency == 0
+ 						? BGFX_CONFIG_MAX_FRAME_LATENCY
+ 						: _init.resolution.maxFrameLatency
+@@ -3272,6 +3274,7 @@
+ 		WGPULimits m_limits;
+ 
+ 		uint32_t         m_maxFrameLatency;
++		JceWebGpuPacing   m_browserPacing;
+ 		CommandQueueWGPU m_cmd;
+ 
+ 		Resolution m_resolution;
+@@ -4937,6 +4940,8 @@
+ 			--queue.m_compilingSubmissions;
+ 		}
+ 		--queue.m_counter;
++		if (s_renderWGPU->m_browserPacing.automatic && 0 == queue.m_counter)
++			s_renderWGPU->m_browserPacing.completed(emscripten_get_now());
+ 		jce_notify_webgpu_queue(queue.m_counter, queue.m_compilingSubmissions);
+ 	}
+ 
+@@ -4964,6 +4969,8 @@
+ 			m_creatingPipelines = false;
+ 			m_compilingSubmissions += cold ? 1u : 0u;
+ 			++m_counter;
++			if (s_renderWGPU->m_browserPacing.automatic)
++				s_renderWGPU->m_browserPacing.submitted(emscripten_get_now(), m_counter, cold);
+ 			WGPU_CHECK(wgpuQueueOnSubmittedWorkDone(
+ 				  m_queue
+ 				, {
+@@ -5602,8 +5609,35 @@
+ 		WGPU_CHECK(wgpuInstanceProcessEvents(s_renderWGPU->m_instance) );
+ #if BX_PLATFORM_EMSCRIPTEN
+         // Keep one-shot target writes when queue pressure requires yielding.
+-        if (m_cmd.m_counter >= m_maxFrameLatency)
+-            m_cmd.wait(m_maxFrameLatency - 1);
++        const bool cold = m_cmd.m_creatingPipelines || m_cmd.m_compilingSubmissions != 0;
++        if (m_browserPacing.slow >= 4)
++            m_browserPacing.admit(emscripten_get_now(), m_cmd.m_counter, cold);
++        const uint32_t limit = m_browserPacing.limit(m_maxFrameLatency, m_cmd.m_counter);
++        // Avoid yielding with a live canvas view. Offscreen passes can be
++        // encoded first only with a spare ring slot and an unchanged surface.
++        const Resolution& requested = _render->m_resolution;
++        const bool stableSurface = m_numWindows == 1 && m_backBuffer.isSwapChain()
++            && !_render->m_capture && (_render->m_debug & ~BGFX_DEBUG_PROFILER) == 0
++            && (requested.reset & (BGFX_RESET_SUSPEND | BGFX_RESET_INTERNAL_FORCE | BGFX_RESET_CAPTURE)) == 0
++            && (requested.reset & ~(BGFX_RESET_MAXANISOTROPY | BGFX_RESET_DEPTH_CLAMP)) == m_resolution.reset
++            && requested.width == m_resolution.width && requested.height == m_resolution.height
++            && requested.formatColor == m_resolution.formatColor
++            && requested.formatDepthStencil == m_resolution.formatDepthStencil
++            && m_backBuffer.m_swapChain.m_nwh == g_platformData.nwh;
++        JceWebGpuPacing::CanvasGate canvasGate{
++            m_browserPacing.canEncodeOffscreen(m_maxFrameLatency, m_cmd.m_counter, cold, stableSurface)
++        };
++        auto throttle = [this, limit, cold]() {
++            double blockedMs = 0;
++            if (m_cmd.m_counter >= limit)
++            {
++                const double started = emscripten_get_now();
++                m_cmd.wait(limit - 1);
++                blockedMs = emscripten_get_now() - started;
++            }
++            m_browserPacing.observe(blockedMs, cold || m_cmd.m_creatingPipelines);
++        };
++        if (!canvasGate.deferred) throttle();
+ #endif
+ 
+ 		if (updateResolution(_render->m_resolution) )
+@@ -5645,12 +5679,15 @@
+ 
+ #if BX_PLATFORM_EMSCRIPTEN
+         // Browser queue submissions are ordered and compositor progress requires yielding the frame.
+-        if (m_numWindows)
+-        {
+-            m_backBuffer.m_swapChain.present();
+-            m_backBuffer.m_width = m_backBuffer.m_swapChain.m_surfaceConfig.width;
+-            m_backBuffer.m_height = m_backBuffer.m_swapChain.m_surfaceConfig.height;
+-        }
++        auto acquireCanvas = [this]() {
++            if (m_numWindows)
++            {
++                m_backBuffer.m_swapChain.present();
++                m_backBuffer.m_width = m_backBuffer.m_swapChain.m_surfaceConfig.width;
++                m_backBuffer.m_height = m_backBuffer.m_swapChain.m_surfaceConfig.height;
++            }
++        };
++        if (!canvasGate.deferred) acquireCanvas();
+ #else
+         m_cmd.wait();
+ #endif
+@@ -5723,9 +5760,35 @@
+ 			viewState.m_rect = _render->m_view[0].m_rect;
+ 
+ 			int32_t numItems = _render->m_numRenderItems;
++#if BX_PLATFORM_EMSCRIPTEN
++            using Order = JceWebGpuPacing::CanvasOrder;
++            const Order order = Order::plan(canvasGate.deferred && !_render->m_numBlitItems
++                && !_render->m_uniformCacheFrame.m_numItems, numItems, [&](unsigned n) {
++                SortKey probe;
++                if (probe.decode(_render->m_sortKeys[n], _render->m_viewRemap))
++                    return Order::Barrier;
++                const auto& v = _render->m_view[probe.m_view];
++                if (isValid(v.m_fbh)) return Order::Texture;
++                const RenderDraw& d = _render->m_renderItem[_render->m_sortValues[n]].draw;
++                // Encoder::touch discards the streams. A zero program index
++                // alone can also identify a real draw and is not sufficient.
++                if (d.m_streamMask || probe.m_program.idx || d.m_uniformBegin != d.m_uniformEnd
++                ||  isValid(d.m_occlusionQuery)
++                ||  (v.m_clear.m_flags & ~(BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH|BGFX_CLEAR_STENCIL))
++                ||  (v.m_clear.m_flags && (v.m_rect.m_x || v.m_rect.m_y
++                     || v.m_rect.m_width != requested.width || v.m_rect.m_height != requested.height)))
++                    return Order::Canvas;
++                return Order::Touch;
++            });
++#endif
+ 			for (int32_t item = 0; item < numItems;)
+ 			{
+-				const uint64_t encodedKey = _render->m_sortKeys[item];
++#if BX_PLATFORM_EMSCRIPTEN
++                const unsigned sourceItem = order.source(item);
++#else
++                const unsigned sourceItem = item;
++#endif
++                const uint64_t encodedKey = _render->m_sortKeys[sourceItem];
+ 				const bool isCompute = key.decode(encodedKey, _render->m_viewRemap);
+ 				statsKeyType[isCompute]++;
+ 
+@@ -5734,7 +5797,7 @@
+ 					|| item == numItems
+ 					;
+ 
+-				const uint32_t    itemIdx    = _render->m_sortValues[item];
++				const uint32_t    itemIdx    = _render->m_sortValues[sourceItem];
+ 				const RenderItem& renderItem = _render->m_renderItem[itemIdx];
+ 				const RenderBind& renderBind = _render->m_renderItemBind[itemIdx];
+ 				++item;
+@@ -5792,6 +5855,11 @@
+ 						profiler.end();
+ 					}
+ 
++#if BX_PLATFORM_EMSCRIPTEN
++                    // Both pass encoders have ended. No swapchain view has
++                    // been referenced by this frame until the gate finishes.
++                    if (!isValid(fbh)) canvasGate.finish(throttle, acquireCanvas);
++#endif
+ 					submitUniformCache(ucs, view);
+ 					submitBlit(bs, view);
+ 
+@@ -6546,6 +6614,10 @@
+ 
+ 		BGFX_WGPU_PROFILER_END();
+ 
++#if BX_PLATFORM_EMSCRIPTEN
++        // A frame with only texture targets must still honor back pressure.
++        canvasGate.finish(throttle, acquireCanvas);
++#endif
+ 		int64_t timeEnd = bx::getHPCounter();
+ 		int64_t frameTime = timeEnd - timeBegin;
+ 

@@ -38,7 +38,7 @@ if(CMAKE_GENERATOR MATCHES "Visual Studio|Xcode")
 	set(CMAKE_SUPPRESS_REGENERATION TRUE)
 endif()
 
-project(JCE VERSION 0.14.10 LANGUAGES C)
+project(JCE VERSION 0.15.0 LANGUAGES C)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/JCEDeliveryProfile.cmake")
 
 # CXX is needed for C++ dependencies (bgfx, assimp, imgui) and the editor.
@@ -287,6 +287,7 @@ find_package(SDL3         REQUIRED)
 find_package(bgfx         REQUIRED)
 find_package(flecs        REQUIRED)
 find_package(miniaudio    REQUIRED)
+find_package(choc CONFIG REQUIRED)
 find_package(imgui        REQUIRED)
 find_package(Freetype     REQUIRED)
 find_package(harfbuzz     REQUIRED)
@@ -509,7 +510,7 @@ if(EMSCRIPTEN)
 	set(JCE_RENDERDOC_ENABLED OFF)
 endif()
 
-# Dist builds must never ship patent-encumbered codecs (AAC/H.264/H.265).
+# Distribution policy covers AAC, AVC, HEVC video and HEVC-coded HEIF stills.
 # Mirror the Tracy pattern with an intermediate variable: the user-facing
 # JCE_ENABLE_PATENTED_CODECS option (declared in engine/CMakeLists.txt,
 # default ON) records preference and is never mutated. JCE_PATENTED_CODECS_ENABLED
@@ -521,25 +522,15 @@ if(DEFINED JCE_ENABLE_PATENTED_CODECS AND NOT JCE_ENABLE_PATENTED_CODECS)
 endif()
 if(JCE_BUILD_VARIANT STREQUAL "dist")
 	if(JCE_PATENTED_CODECS_ENABLED)
-		message(STATUS "JCE_BUILD_VARIANT=dist forces JCE_ENABLE_PATENTED_CODECS OFF (royalty-free redistribution).")
+		message(STATUS "Dist excludes AAC, AVC, HEVC video and HEVC-coded HEIF still-image decoders.")
 	endif()
 	set(JCE_PATENTED_CODECS_ENABLED OFF)
 endif()
-# Assert the derivation actually held.
-#
-# "dist ships royalty-free, release carries the codecs" is a LICENSING
-# decision, and until now it was only an ordering property of the if()s
-# above: reorder them or add a branch that re-derives the variable, and a
-# dist build starts shipping AAC/H.264/H.265 with nothing
-# saying so.  That failure is invisible in every build log and every test —
-# the first person to notice would be a lawyer.
-#
-# FATAL_ERROR rather than a warning on purpose: a royalty-bearing artifact
-# that got built anyway is not something a warning can un-ship.
+# Assert the derivation actually held. The caller retains its cached preference.
 if(JCE_BUILD_VARIANT STREQUAL "dist" AND JCE_PATENTED_CODECS_ENABLED)
 	message(FATAL_ERROR
 		"dist variant derived JCE_PATENTED_CODECS_ENABLED=ON. The dist build "
-		"must be royalty-free; something above stopped forcing it OFF.")
+		"requires these decoders to be disabled.")
 endif()
 
 if(JCE_BUILD_JNI)
@@ -597,8 +588,13 @@ set(JCE_SHADER_OUTPUT_DIR "${JCE_ENGINE_ASSET_BUILD_DIR}/shaders" CACHE INTERNAL
 #
 # Override at configure time with -DJCE_SHADER_PROFILES="dx11;spv".
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/JCESDKHelpers.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/JCEWebGPU.cmake")
 if(NOT JCE_SHADER_PROFILES)
 	jce_shader_profiles(JCE_SHADER_PROFILES)
+endif()
+if(JCE_WEBGPU_BROWSER)
+	list(APPEND JCE_SHADER_PROFILES essl wgsl)
+	list(REMOVE_DUPLICATES JCE_SHADER_PROFILES)
 endif()
 message(STATUS "JCE shader profiles: ${JCE_SHADER_PROFILES}")
 
@@ -780,10 +776,13 @@ if(CMAKE_CROSSCOMPILING)
 		IMPORTED_LOCATION_MINSIZEREL "${JCE_PAK_EXECUTABLE}")
 else()
 	add_executable(jce_pak
+		"${JCE_ENGINE_SRC_DIR}/resource/jce_archive_delta.c"
 		"${JCE_TOOLS_DIR}/jce_pak.c"
+		"${JCE_TOOLS_DIR}/cli/jce_pak_reuse.c"
         # Selected archives use the actual public Bundle contract loader.
         # This bounded host closure has no renderer boot or model/audio cooker.
         "${JCE_ENGINE_SRC_DIR}/resource/jce_bundle_loader.c"
+        "${JCE_ENGINE_SRC_DIR}/resource/jce_project_identity.c"
         "${JCE_ENGINE_SRC_DIR}/resource/jce_pak_loader.c"
         "${JCE_ENGINE_SRC_DIR}/resource/jce_image_decode.c"
         "${JCE_ENGINE_SRC_DIR}/renderer/jce_image.c"
@@ -914,6 +913,9 @@ if(NOT CMAKE_CROSSCOMPILING)
 	add_executable(jce_bundle_pack "${JCE_TOOLS_DIR}/jce_bundle_pack.c")
 	jce_host_asset_sources(jce_bundle_pack)
 	target_sources(jce_bundle_pack PRIVATE
+        # Cache identity checks use the same bounded public Bundle reader.
+        "${JCE_ENGINE_SRC_DIR}/resource/jce_bundle_loader.c"
+        "${JCE_ENGINE_SRC_DIR}/resource/jce_project_identity.c"
 		"${JCE_ENGINE_SRC_DIR}/resource/jce_bundle_pack.c"
 		"${JCE_ENGINE_SRC_DIR}/resource/jce_bundle_pack_cook.c"
 		"${JCE_ENGINE_SRC_DIR}/resource/jce_bundle_contract_internal.c"
@@ -982,14 +984,12 @@ endif()
 
 option(JCE_ENABLE_ASSET_COOKING "Pre-cook assets at build time (raw->.jceasset)" ON)
 
-# Caged Kingdom is the first-party SAMPLE GAME.  Default OFF: apps build
-# against the packaged SDK as real consumers (scripts/jce.py app) — the same
-# path external users take, and the only way the SDK contract is dogfooded.
-# Flip ON only for in-tree dev iteration on the sample itself.
+# Applications normally build against the installed SDK. In-tree development
+# requires an explicit project. Catalog launchers do not own engine assets.
 option(JCE_BUILD_INTREE_SAMPLE
 	"Build the in-tree sample named by JCE_GAME_PROJECT_DIR (dev only)" OFF)
 # Meadow Valley is the stylized-world dogfood project.  Default OFF; enabled
-# independently of caged_kingdom so CI can gate each project separately.
+# independently of the optional in-tree project.
 option(JCE_BUILD_INTREE_MEADOW  "Build the in-tree Meadow Valley project (dev only)" OFF)
 # Science Lab is a fully engine-isolated SDK consumer: it builds ONLY via
 # standalone find_package(JCE) (see science_lab/CMakeLists.txt). It has no
@@ -1007,45 +1007,38 @@ endif()
 # Engine-owned runtime assets are generated into this build-local root.  At
 # present these are the compiled shaders; applications/editor resources retain
 # their normal source roots below.
-# The GAME_* slot: which in-tree project supplies the game-side assets.
-#
-# The engine is general; whatever sits in this slot is not.  These inputs used
-# to spell one project's directory, icon and CMake target straight into the
-# engine's build, so the engine's packaging defaults belonged to that project.
-# They are variables now, so any in-tree project with the same layout can take
-# the slot without editing engine build code.  add_subdirectory() for the
-# sample is already gated on JCE_BUILD_INTREE_SAMPLE below -- this is the asset
-# half of the same separation.  (owner decision, 2026-08-27)
-set(JCE_GAME_PROJECT_DIR "examples/caged_kingdom" CACHE STRING
+# An explicit in-tree project supplies the GAME_* asset and PAK inputs.
+set(JCE_GAME_PROJECT_DIR "" CACHE STRING
 	"In-tree project directory supplying the GAME_* asset/PAK inputs")
-set(JCE_GAME_TARGET "CagedKingdom" CACHE STRING
+set(JCE_GAME_TARGET "Game" CACHE STRING
 	"CMake target name of the project named by JCE_GAME_PROJECT_DIR")
-set(JCE_GAME_ICON "resources/CK_icon.png" CACHE STRING
+set(JCE_GAME_ICON "resources/icon.png" CACHE STRING
 	"Window/app icon file, relative to JCE_GAME_PROJECT_DIR")
 
+set(_jce_has_game OFF)
 set(JCE_GAME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/${JCE_GAME_PROJECT_DIR}")
+if(JCE_GAME_PROJECT_DIR AND IS_DIRECTORY "${JCE_GAME_ROOT}")
+	set(_jce_has_game ON)
+endif()
 
 set(ENGINE_RESOURCE_DIR "${JCE_ENGINE_ASSET_BUILD_DIR}")
 set(GAME_RESOURCE_DIR   "${JCE_GAME_ROOT}/resources/assets")
 set(EDITOR_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/editor/resources/assets")
 set(GAME_ICON_FILE      "${JCE_GAME_ROOT}/${JCE_GAME_ICON}")
-# The in-PAK name is the icon's own basename, not a fixed string: the GAME
-# looks it up by name (examples/caged_kingdom/src/game/ck_app.c:334 asks the PAK for
-# "CK_icon.png"), so it is a contract between a project and its own PAK.
-# Hardcoding it here would silently rename any other project's icon.
+# The game reads its icon from the PAK by its original basename.
 get_filename_component(JCE_GAME_ICON_NAME "${JCE_GAME_ICON}" NAME)
 set(GAME_ICON_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/_raw_game_icon")
 set(ENGINE_UI_DIR       "${CMAKE_CURRENT_SOURCE_DIR}/engine/ui")
 set(GAME_UI_DIR         "${JCE_GAME_ROOT}/ui")
 
-_jce_prepare_runtime_boot_manifest(${JCE_GAME_TARGET}
-	"${JCE_GAME_ROOT}/jce_project.json"
-	GAME_RUNTIME_METADATA_DIR GAME_RUNTIME_BOOT_FILE)
-set(GAME_RUNTIME_INPUT_FILE "")
-if(GAME_RUNTIME_METADATA_DIR AND
-   EXISTS "${GAME_RUNTIME_METADATA_DIR}/settings/input_actions.json")
-	set(GAME_RUNTIME_INPUT_FILE
-		"${GAME_RUNTIME_METADATA_DIR}/settings/input_actions.json")
+if(_jce_has_game)
+	_jce_prepare_runtime_boot_manifest(${JCE_GAME_TARGET}
+		"${JCE_GAME_ROOT}/jce_project.json"
+		GAME_RUNTIME_METADATA_DIR GAME_RUNTIME_BOOT_FILE)
+endif()
+set(_game_boot_inputs)
+if(GAME_RUNTIME_METADATA_DIR)
+    file(GLOB_RECURSE _game_boot_inputs CONFIGURE_DEPENDS "${GAME_RUNTIME_METADATA_DIR}/*")
 endif()
 
 # THIRD_PARTY_LICENSES.md is sourced from the repo root and copied
@@ -1053,16 +1046,37 @@ endif()
 # source tree (no engine/resources/THIRD_PARTY_LICENSES.md).
 set(TPL_SRC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_LICENSES.md")
 
+set(_stock_shader_inputs
+    ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES}
+    ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES}
+    ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES}
+    ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES}
+    ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES})
+jce_record_stock_outputs("${_jce_stock_directory}" ${_stock_shader_inputs})
+
 file(GLOB_RECURSE ENGINE_ASSET_FILES CONFIGURE_DEPENDS "${ENGINE_RESOURCE_DIR}/*")
-file(GLOB_RECURSE GAME_ASSET_FILES   CONFIGURE_DEPENDS "${GAME_RESOURCE_DIR}/*")
+if(_jce_has_game)
+	file(GLOB_RECURSE GAME_ASSET_FILES   CONFIGURE_DEPENDS "${GAME_RESOURCE_DIR}/*")
+endif()
 file(GLOB_RECURSE EDITOR_ASSET_FILES CONFIGURE_DEPENDS "${EDITOR_RESOURCE_DIR}/*")
 file(GLOB_RECURSE ENGINE_UI_FILES    CONFIGURE_DEPENDS "${ENGINE_UI_DIR}/*")
-file(GLOB_RECURSE GAME_UI_FILES      CONFIGURE_DEPENDS "${GAME_UI_DIR}/*")
+if(_jce_has_game)
+	file(GLOB_RECURSE GAME_UI_FILES      CONFIGURE_DEPENDS "${GAME_UI_DIR}/*")
+endif()
 
 # Safety: source-only raw_assets must never participate in cook/pack pipelines.
 list(FILTER ENGINE_ASSET_FILES EXCLUDE REGEX "(/|\\\\)raw_assets(/|\\\\)")
 list(FILTER GAME_ASSET_FILES   EXCLUDE REGEX "(/|\\\\)raw_assets(/|\\\\)")
 list(FILTER EDITOR_ASSET_FILES EXCLUDE REGEX "(/|\\\\)raw_assets(/|\\\\)")
+
+set(_editor_asset_inputs ${ENGINE_ASSET_FILES} ${EDITOR_ASSET_FILES} ${ENGINE_UI_FILES} ${_stock_shader_inputs})
+set(_game_asset_inputs ${ENGINE_ASSET_FILES} ${GAME_ASSET_FILES} ${ENGINE_UI_FILES} ${GAME_UI_FILES} ${_stock_shader_inputs})
+set(_editor_asset_list "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/jce_editor_asset_inputs.sha256")
+set(_game_asset_list "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/jce_game_asset_inputs.sha256")
+_jce_asset_membership("${_editor_asset_list}" ${_editor_asset_inputs})
+if(_jce_has_game)
+	_jce_asset_membership("${_game_asset_list}" "${GAME_ICON_FILE}" ${_game_asset_inputs} ${_game_boot_inputs})
+endif()
 
 # ── Cook step: convert raw assets → .jceasset containers ──
 # When enabled, jce_cook pre-decodes textures (PNG→RGBA8) and audio
@@ -1100,7 +1114,7 @@ if(JCE_ENABLE_ASSET_COOKING AND NOT CMAKE_CROSSCOMPILING AND TARGET jce_cook)
 		# previous output to still exist (tools/jce_cook.c
 		# --pack-atlas lives in its own TU: jce_cook.c is over 1,200
 		# lines and the file-size ratchet is a standing instruction.
-		tools/jce_cook_atlas.c:294-296 ANDs the
+		# tools/jce_cook_atlas.c:294-296 ANDs the
 		# content-hash hit with jce_fs_host_exists_file(out_path)), so the
 		# catalog never once hit: every build re-decoded and re-block-compressed
 		# every texture.  The orphan problem the wipe was standing in for is
@@ -1109,6 +1123,10 @@ if(JCE_ENABLE_ASSET_COOKING AND NOT CMAKE_CROSSCOMPILING AND TARGET jce_cook)
 		# or moved AND deletes their now-orphan outputs, before the catalog is
 		# saved.  The two files copied in below are rewritten unconditionally.
 		COMMAND    "${CMAKE_COMMAND}" -E make_directory "${GAME_COOKED_DIR}"
+		COMMAND    "${CMAKE_COMMAND}" "-DCOOK_DIR=${GAME_COOKED_DIR}"
+		           "-DSTATE=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/jce_game_icon.txt"
+		           "-DICON=${JCE_GAME_ICON_NAME}"
+		           -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/JCECookGameIcon.cmake"
 		# --mipmaps on the RESOURCE trees only.  Shipped textures were cooked
 		# with mip_count=1 and, being BC-compressed already, cannot get a chain
 		# back at runtime -- so minified geometry aliased and thrashed the
@@ -1135,10 +1153,8 @@ if(JCE_ENABLE_ASSET_COOKING AND NOT CMAKE_CROSSCOMPILING AND TARGET jce_cook)
 		COMMAND    "${CMAKE_COMMAND}" -E copy
 		           "${TPL_SRC_FILE}" "${GAME_COOKED_DIR}/THIRD_PARTY_LICENSES.md"
 		COMMAND    "${CMAKE_COMMAND}" -E touch "${COOK_GAME_STAMP}"
-		DEPENDS    jce_cook ${ENGINE_ASSET_FILES} ${GAME_ASSET_FILES}
-		           ${ENGINE_UI_FILES} ${GAME_UI_FILES}
-		           ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES}
-		           ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES} ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES} ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES} ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES}
+		DEPENDS    jce_cook "${_game_asset_list}" ${_game_asset_inputs}
+		           "${CMAKE_CURRENT_SOURCE_DIR}/cmake/JCECookGameIcon.cmake"
 		           "${GAME_ICON_FILE}" "${TPL_SRC_FILE}"
 		COMMENT    "Cooking game assets (textures/audio → .jceasset)"
 		VERBATIM)
@@ -1169,17 +1185,16 @@ if(JCE_ENABLE_ASSET_COOKING AND NOT CMAKE_CROSSCOMPILING AND TARGET jce_cook)
 		COMMAND    "${CMAKE_COMMAND}" -E copy
 		           "${TPL_SRC_FILE}" "${EDITOR_COOKED_DIR}/THIRD_PARTY_LICENSES.md"
 		COMMAND    "${CMAKE_COMMAND}" -E touch "${COOK_EDITOR_STAMP}"
-		DEPENDS    jce_cook ${ENGINE_ASSET_FILES} ${EDITOR_ASSET_FILES}
-		           ${ENGINE_UI_FILES}
-		           ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES}
-		           ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES} ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES} ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES} ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES}
+		DEPENDS    jce_cook "${_editor_asset_list}" ${_editor_asset_inputs}
 		           "${EDITOR_ICON_FILE}" "${TPL_SRC_FILE}"
 		COMMENT    "Cooking editor assets (textures/audio → .jceasset)"
 		VERBATIM)
 
-	add_custom_target(CookGameAssets   DEPENDS "${COOK_GAME_STAMP}")
+	if(_jce_has_game)
+		add_custom_target(CookGameAssets   DEPENDS "${COOK_GAME_STAMP}")
+		add_dependencies(CookGameAssets   CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
+	endif()
 	add_custom_target(CookEditorAssets DEPENDS "${COOK_EDITOR_STAMP}")
-	add_dependencies(CookGameAssets   CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
 	add_dependencies(CookEditorAssets CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
 
 	# PAK reads from a single cooked dir (engine + app merged).
@@ -1221,7 +1236,9 @@ else()
 		--resource-dir "${EDITOR_NOTICE_STAGE_DIR}")
 	set(_GAME_PAK_PREP_COMMANDS
 		COMMAND    "${CMAKE_COMMAND}" -E rm -rf "${GAME_ICON_STAGE_DIR}"
-		COMMAND    "${CMAKE_COMMAND}" -E make_directory "${GAME_ICON_STAGE_DIR}"
+		COMMAND    "${CMAKE_COMMAND}" -E make_directory "${GAME_ICON_STAGE_DIR}/licenses"
+		COMMAND    "${CMAKE_COMMAND}" -E copy
+		           "${TPL_SRC_FILE}" "${GAME_ICON_STAGE_DIR}/licenses/THIRD_PARTY_LICENSES.md"
 		COMMAND    "${CMAKE_COMMAND}" -E copy
 		           "${GAME_ICON_FILE}" "${GAME_ICON_STAGE_DIR}/${JCE_GAME_ICON_NAME}")
 	set(_COOK_GAME_DEP   "")
@@ -1270,28 +1287,23 @@ set(GAME_BOM_FILE       "${CMAKE_CURRENT_BINARY_DIR}/reports/game_assets_bom.jso
 set(GAME_STAMP_FILE     "${CMAKE_CURRENT_BINARY_DIR}/_game_assets_pak.stamp")
 
 if(_OBJ_FORMAT STREQUAL "c-array")
+	set(_game_pak_embed_file "${GAME_PAK_C_ARRAY}")
 	set(_GAME_OBJ_FLAGS --obj-format c-array --c-file "${GAME_PAK_C_ARRAY}")
 elseif(_OBJ_FORMAT STREQUAL "coff")
+	set(_game_pak_embed_file "${GAME_PAK_OBJ_FILE}")
 	set(_GAME_OBJ_FLAGS --obj-file "${GAME_PAK_OBJ_FILE}" --obj-format coff --obj-arch "${_OBJ_ARCH}")
 else()
+	set(_game_pak_embed_file "")
 	set(_GAME_OBJ_FLAGS --obj-format none)
 endif()
 
-if(Python3_FOUND)
-	set(_GAME_REPORT_CMD COMMAND "${Python3_EXECUTABLE}" "${_PAK_REPORT_SCRIPT}"
-		"${GAME_BOM_FILE}"
-		"${CMAKE_CURRENT_BINARY_DIR}/reports/game_assets_report.html"
-		--title "Game Assets Report")
-else()
-	set(_GAME_REPORT_CMD "")
-endif()
-
+set(_game_pak_outputs "${GAME_PAK_FILE}" ${_game_pak_embed_file}
+    "${GAME_HEADER_FILE}" "${GAME_MANIFEST_FILE}" "${GAME_BOM_FILE}")
 add_custom_command(
-	OUTPUT     "${GAME_STAMP_FILE}"
-	BYPRODUCTS "${GAME_PAK_FILE}" "${GAME_PAK_OBJ_FILE}" "${GAME_PAK_C_ARRAY}" "${GAME_HEADER_FILE}" "${GAME_MANIFEST_FILE}" "${GAME_BOM_FILE}"
+	OUTPUT     "${GAME_STAMP_FILE}" ${_game_pak_outputs}
 	${_GAME_PAK_PREP_COMMANDS}
 	COMMAND    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/reports"
-	COMMAND    $<TARGET_FILE:jce_pak>
+	COMMAND    "${CMAKE_COMMAND}" -E env JCE_PAK_INCREMENTAL=1 $<TARGET_FILE:jce_pak>
 	           ${_GAME_PAK_RES_FLAGS}
 	           --exclude-segment raw_assets
 	           ${JCE_PAK_SHADER_EXCLUDE_FLAGS}
@@ -1301,26 +1313,32 @@ add_custom_command(
 	           --manifest-file "${GAME_MANIFEST_FILE}"
 	           --json          "${GAME_BOM_FILE}"
 	           ${_GAME_OBJ_FLAGS}
-	${_GAME_REPORT_CMD}
 	COMMAND    "${CMAKE_COMMAND}" -E touch "${GAME_STAMP_FILE}"
-	DEPENDS    jce_pak ${ENGINE_ASSET_FILES} ${GAME_ASSET_FILES}
-	           ${ENGINE_UI_FILES} ${GAME_UI_FILES}
-	           "${GAME_ICON_FILE}"
-	           ${GAME_RUNTIME_BOOT_FILE} ${GAME_RUNTIME_INPUT_FILE}
-	           ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES} ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES} ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES} ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES} ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES}
+	DEPENDS    jce_pak "${_game_asset_list}" ${_game_asset_inputs}
+	           "${GAME_ICON_FILE}" "${TPL_SRC_FILE}" ${_game_boot_inputs} ${COOK_GAME_STAMP}
 	COMMENT    "Packing game assets -> ${GAME_PAK_FILE}"
 	VERBATIM)
 
-set_source_files_properties(
-	"${GAME_PAK_FILE}" "${GAME_PAK_OBJ_FILE}" "${GAME_HEADER_FILE}"
-	"${GAME_MANIFEST_FILE}" "${GAME_STAMP_FILE}" "${GAME_PAK_C_ARRAY}"
-	"${GAME_BOM_FILE}"
-	PROPERTIES GENERATED TRUE)
+set_source_files_properties("${GAME_STAMP_FILE}" ${_game_pak_outputs}
+    PROPERTIES GENERATED TRUE)
 
-add_custom_target(PackGameAssets DEPENDS "${GAME_STAMP_FILE}")
-add_dependencies(PackGameAssets CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
-if(_COOK_GAME_DEP)
-	add_dependencies(PackGameAssets ${_COOK_GAME_DEP})
+if(Python3_FOUND)
+	set(_game_pak_report "${CMAKE_CURRENT_BINARY_DIR}/reports/game_assets_report.html")
+	add_custom_command(
+		OUTPUT "${_game_pak_report}"
+		COMMAND "${Python3_EXECUTABLE}" "${_PAK_REPORT_SCRIPT}"
+		        "${GAME_BOM_FILE}" "${_game_pak_report}" --title "Game Assets Report"
+		DEPENDS "${GAME_BOM_FILE}" "${_PAK_REPORT_SCRIPT}"
+		COMMENT "Reporting game assets"
+		VERBATIM)
+endif()
+
+if(_jce_has_game)
+	add_custom_target(PackGameAssets DEPENDS "${GAME_STAMP_FILE}" ${_game_pak_outputs} ${_game_pak_report})
+	add_dependencies(PackGameAssets CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
+	if(_COOK_GAME_DEP)
+		add_dependencies(PackGameAssets ${_COOK_GAME_DEP})
+	endif()
 endif()
 
 # ── Editor assets PAK (engine base + editor) ──
@@ -1333,27 +1351,22 @@ set(EDITOR_BOM_FILE       "${CMAKE_CURRENT_BINARY_DIR}/reports/editor_assets_bom
 set(EDITOR_STAMP_FILE     "${CMAKE_CURRENT_BINARY_DIR}/_editor_assets_pak.stamp")
 
 if(_OBJ_FORMAT STREQUAL "c-array")
+	set(_editor_pak_embed_file "${EDITOR_PAK_C_ARRAY}")
 	set(_EDITOR_OBJ_FLAGS --obj-format c-array --c-file "${EDITOR_PAK_C_ARRAY}")
 elseif(_OBJ_FORMAT STREQUAL "coff")
+	set(_editor_pak_embed_file "${EDITOR_PAK_OBJ_FILE}")
 	set(_EDITOR_OBJ_FLAGS --obj-file "${EDITOR_PAK_OBJ_FILE}" --obj-format coff --obj-arch "${_OBJ_ARCH}")
 else()
+	set(_editor_pak_embed_file "")
 	set(_EDITOR_OBJ_FLAGS --obj-format none)
 endif()
 
-if(Python3_FOUND)
-	set(_EDITOR_REPORT_CMD COMMAND "${Python3_EXECUTABLE}" "${_PAK_REPORT_SCRIPT}"
-		"${EDITOR_BOM_FILE}"
-		"${CMAKE_CURRENT_BINARY_DIR}/reports/editor_assets_report.html"
-		--title "Editor Assets Report")
-else()
-	set(_EDITOR_REPORT_CMD "")
-endif()
-
+set(_editor_pak_outputs "${EDITOR_PAK_FILE}" ${_editor_pak_embed_file}
+    "${EDITOR_HEADER_FILE}" "${EDITOR_MANIFEST_FILE}" "${EDITOR_BOM_FILE}")
 add_custom_command(
-	OUTPUT     "${EDITOR_STAMP_FILE}"
-	BYPRODUCTS "${EDITOR_PAK_FILE}" "${EDITOR_PAK_OBJ_FILE}" "${EDITOR_PAK_C_ARRAY}" "${EDITOR_HEADER_FILE}" "${EDITOR_MANIFEST_FILE}" "${EDITOR_BOM_FILE}"
+	OUTPUT     "${EDITOR_STAMP_FILE}" ${_editor_pak_outputs}
 	COMMAND    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/reports"
-	COMMAND    $<TARGET_FILE:jce_pak>
+	COMMAND    "${CMAKE_COMMAND}" -E env JCE_PAK_INCREMENTAL=1 $<TARGET_FILE:jce_pak>
 	           ${_EDITOR_PAK_RES_FLAGS}
 	           --exclude-segment raw_assets
 	           # User-authored handwriting is source-only for the default editor.
@@ -1366,21 +1379,27 @@ add_custom_command(
 	           --manifest-file "${EDITOR_MANIFEST_FILE}"
 	           --json          "${EDITOR_BOM_FILE}"
 	           ${_EDITOR_OBJ_FLAGS}
-	${_EDITOR_REPORT_CMD}
 	COMMAND    "${CMAKE_COMMAND}" -E touch "${EDITOR_STAMP_FILE}"
-	DEPENDS    jce_pak ${ENGINE_ASSET_FILES} ${EDITOR_ASSET_FILES}
-	           ${ENGINE_UI_FILES} ${EDITOR_NOTICE_SOURCE_FILES}
-	           ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES} ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES} ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES} ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES} ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES}
+	DEPENDS    jce_pak "${_editor_asset_list}" ${_editor_asset_inputs}
+	           ${EDITOR_NOTICE_SOURCE_FILES} ${COOK_EDITOR_STAMP}
 	COMMENT    "Packing editor assets -> ${EDITOR_PAK_FILE}"
 	VERBATIM)
 
-set_source_files_properties(
-	"${EDITOR_PAK_FILE}" "${EDITOR_PAK_OBJ_FILE}" "${EDITOR_HEADER_FILE}"
-	"${EDITOR_MANIFEST_FILE}" "${EDITOR_STAMP_FILE}" "${EDITOR_PAK_C_ARRAY}"
-	"${EDITOR_BOM_FILE}"
-	PROPERTIES GENERATED TRUE)
+set_source_files_properties("${EDITOR_STAMP_FILE}" ${_editor_pak_outputs}
+    PROPERTIES GENERATED TRUE)
 
-add_custom_target(PackEditorAssets DEPENDS "${EDITOR_STAMP_FILE}")
+if(Python3_FOUND)
+	set(_editor_pak_report "${CMAKE_CURRENT_BINARY_DIR}/reports/editor_assets_report.html")
+	add_custom_command(
+		OUTPUT "${_editor_pak_report}"
+		COMMAND "${Python3_EXECUTABLE}" "${_PAK_REPORT_SCRIPT}"
+		        "${EDITOR_BOM_FILE}" "${_editor_pak_report}" --title "Editor Assets Report"
+		DEPENDS "${EDITOR_BOM_FILE}" "${_PAK_REPORT_SCRIPT}"
+		COMMENT "Reporting editor assets"
+		VERBATIM)
+endif()
+
+add_custom_target(PackEditorAssets DEPENDS "${EDITOR_STAMP_FILE}" ${_editor_pak_outputs} ${_editor_pak_report})
 add_dependencies(PackEditorAssets CompileShaders CompileShadersPBR CompileShadersImGui CompileShadersPostFX CompileShadersParticles CompileShadersDecals CompileShadersWeather CompileShadersSSAO CompileShadersSSR CompileShadersVolFog)
 if(_COOK_EDITOR_DEP)
 	add_dependencies(PackEditorAssets ${_COOK_EDITOR_DEP})
@@ -1409,6 +1428,8 @@ option(JCE_EMBED_ENGINE_SHADERS
 	ON)
 
 if(JCE_EMBED_ENGINE_SHADERS)
+	set(_stock_list "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/jce_engine_shader_inputs.sha256")
+	_jce_asset_membership("${_stock_list}" ${_stock_shader_inputs})
 	set(JCE_ENGSH_PAK_FILE      "${CMAKE_BINARY_DIR}/engine_shaders.pak")
 	set(JCE_ENGSH_C_ARRAY       "${CMAKE_BINARY_DIR}/jce_engine_shaders_pak.c")
 	set(JCE_ENGSH_HEADER_FILE   "${CMAKE_BINARY_DIR}/jce_engine_shaders_pak.h")
@@ -1437,7 +1458,7 @@ if(JCE_EMBED_ENGINE_SHADERS)
 		           "${JCE_ENGSH_HEADER_FILE}" "${JCE_ENGSH_MANIFEST_FILE}"
 		           "${JCE_ENGSH_BOM_FILE}"
 		COMMAND    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/reports"
-		COMMAND    $<TARGET_FILE:jce_pak>
+		COMMAND    "${CMAKE_COMMAND}" -E env JCE_PAK_INCREMENTAL=1 $<TARGET_FILE:jce_pak>
 		           --resource-dir "${ENGINE_RESOURCE_DIR}"
 		           --exclude-segment i18n
 		           --exclude-segment raw_assets
@@ -1453,12 +1474,7 @@ if(JCE_EMBED_ENGINE_SHADERS)
 		           --c-file        "${JCE_ENGSH_C_ARRAY}"
 		${_ENGSH_REPORT_CMD}
 		COMMAND    "${CMAKE_COMMAND}" -E touch "${JCE_ENGSH_STAMP_FILE}"
-		DEPENDS    jce_pak
-		           ${COMPILED_SHADER_FILES} ${COMPILED_PBR_SHADER_FILES}
-		           ${COMPILED_IMGUI_SHADER_FILES} ${COMPILED_POSTFX_SHADER_FILES}
-		           ${COMPILED_PARTICLES_SHADER_FILES} ${COMPILED_DECALS_SHADER_FILES}
-		           ${COMPILED_WEATHER_SHADER_FILES} ${COMPILED_SSAO_SHADER_FILES}
-		           ${COMPILED_SSR_SHADER_FILES} ${COMPILED_SSGI_SHADER_FILES} ${COMPILED_VOLFOG_SHADER_FILES}
+		DEPENDS    jce_pak "${_stock_list}" ${_stock_shader_inputs}
 		COMMENT    "Packing engine shaders -> ${JCE_ENGSH_C_ARRAY}"
 		VERBATIM)
 
@@ -1569,28 +1585,6 @@ else()
 endif()
 
 # ------------------------------------------------------------------ #
-# Binary-size report: emit a linker map so tools/gen_binsize_report.py #
-# can attribute bytes per library/module. Opt-in (maps add link time   #
-# and clutter); OFF by default.                                        #
-# ------------------------------------------------------------------ #
-option(JCE_EMIT_LINK_MAP "Emit a linker .map under <build>/reports/ (for binsize report)" OFF)
-function(jce_emit_link_map tgt)
-	if(NOT JCE_EMIT_LINK_MAP)
-		return()
-	endif()
-	# Emit the linker map under <build>/reports/ (alongside the other generated
-	# reports) rather than next to the exe. The dir must exist before the link
-	# step writes into it, so create it now at configure time.
-	set(_map_dir "${CMAKE_BINARY_DIR}/reports")
-	file(MAKE_DIRECTORY "${_map_dir}")
-	if(MSVC)
-		target_link_options(${tgt} PRIVATE "/MAP:${_map_dir}/${tgt}.map")
-	else()
-		target_link_options(${tgt} PRIVATE "LINKER:-Map=${_map_dir}/${tgt}.map")
-	endif()
-endfunction()
-
-# ------------------------------------------------------------------ #
 # Sub-modules                                                         #
 # ------------------------------------------------------------------ #
 
@@ -1627,7 +1621,7 @@ if(JCE_BUILD_INTREE_SAMPLE)
 			"Set it to the in-tree project directory, or turn the option OFF.")
 	endif()
 	if(EXISTS "${JCE_GAME_ROOT}/CMakeLists.txt")
-		add_subdirectory(${JCE_GAME_PROJECT_DIR})
+		add_subdirectory("${JCE_GAME_PROJECT_DIR}")
 	else()
 		# Degrade, do not abort: JCE_GAME_PROJECT_DIR is a variable now, so it
 		# can point at a tree this checkout does not have.  A bare
@@ -1638,7 +1632,7 @@ if(JCE_BUILD_INTREE_SAMPLE)
 	endif()
 endif()
 # Meadow Valley is gated independently so CI can enable it without also
-# enabling caged_kingdom (JCE_BUILD_INTREE_SAMPLE).
+# enabling JCE_BUILD_INTREE_SAMPLE.
 if(JCE_BUILD_INTREE_MEADOW)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/meadow_valley/CMakeLists.txt")
 		add_subdirectory(meadow_valley)
@@ -1698,6 +1692,11 @@ endif()
 # After jce_renderer has been declared in engine/CMakeLists.txt, hook
 # in the generated embedded-shader C array (and exclude the stub TU).
 if(JCE_EMBED_ENGINE_SHADERS AND TARGET jce_renderer)
+	# Keep the default provider and the full stock image individually extractable
+	# even under unity builds. The editor supplies its own direct provider.
+	set_source_files_properties(
+		"${JCE_ENGINE_SRC_DIR}/renderer/jce_stock_shader_provider.c" "${JCE_ENGSH_C_ARRAY}"
+		TARGET_DIRECTORY jce_renderer PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 	target_sources(jce_renderer PRIVATE "${JCE_ENGSH_C_ARRAY}")
 	target_compile_definitions(jce_renderer PRIVATE JCE_ENGINE_SHADERS_EMBED=1)
 	add_dependencies(jce_renderer PackEngineShaders)
@@ -1709,7 +1708,7 @@ if(Python3_FOUND AND JCE_EMIT_LINK_MAP AND TARGET JCE_Editor)
 	add_custom_target(binsize-report
 		COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/reports"
 		COMMAND ${Python3_EXECUTABLE} "${_BINSIZE_SCRIPT}"
-			"${CMAKE_BINARY_DIR}/reports/JCE_Editor.map"
+			"$<TARGET_GENEX_EVAL:JCE_Editor,$<TARGET_PROPERTY:JCE_Editor,JCE_BINARY_MAP>>"
 			"${CMAKE_BINARY_DIR}/reports/binsize_report.html"
 			--title "JCE Editor binary composition"
 			--json "${CMAKE_BINARY_DIR}/reports/binsize_report.json"
@@ -1782,9 +1781,18 @@ endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
+	if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
+		foreach(_lf_mode IN ITEMS check fix)
+			add_custom_target(lf-${_lf_mode}
+				COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/normalize_lf.py" "--${_lf_mode}"
+				WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+				VERBATIM)
+		endforeach()
+	endif()
 	set(_JCE_I18N_SCRIPT "${CMAKE_SOURCE_DIR}/tools/sort_i18n.py")
-	file(GLOB _JCE_I18N_FILES
-		"${CMAKE_SOURCE_DIR}/editor/resources/assets/i18n/*.json")
+	file(GLOB _JCE_I18N_FILES CONFIGURE_DEPENDS
+		"${CMAKE_SOURCE_DIR}/editor/resources/assets/i18n/*.json"
+		"${CMAKE_SOURCE_DIR}/editor/resources/assets/i18n/preview/*.json")
 
 	add_custom_target(i18n-sort
 		COMMAND ${Python3_EXECUTABLE} "${_JCE_I18N_SCRIPT}"
@@ -1828,12 +1836,8 @@ if(Python3_FOUND)
 		if(TARGET JCE_Editor)
 			add_dependencies(JCE_Editor jce_i18n_auto)
 		endif()
-		# JCE_GAME_TARGET, not _PROJECT_DIR: CMake target names are case-sensitive
-		# and this project's target is CagedKingdom while its directory is
-		# caged_kingdom.  The guard read `if(TARGET caged_kingdom)` before
-		# 2026-08-27, so it had never once been true -- the game was never
-		# actually wired to the i18n normalisation stamp.
-		if(TARGET ${JCE_GAME_TARGET})
+		# The target can have a different name from the project directory.
+		if(_jce_has_game AND TARGET "${JCE_GAME_TARGET}")
 			add_dependencies(${JCE_GAME_TARGET} jce_i18n_auto)
 		endif()
 	endif()
@@ -1857,9 +1861,11 @@ if(CLANG_FORMAT_EXECUTABLE)
 		"${CMAKE_SOURCE_DIR}/engine/src/*.c"
 		"${CMAKE_SOURCE_DIR}/engine/src/*.h"
 		"${CMAKE_SOURCE_DIR}/editor/src/*.cpp"
-		"${CMAKE_SOURCE_DIR}/editor/src/*.h"
-		"${JCE_GAME_ROOT}/src/*.c"
-		"${JCE_GAME_ROOT}/src/*.h")
+		"${CMAKE_SOURCE_DIR}/editor/src/*.h")
+	if(_jce_has_game)
+		file(GLOB_RECURSE _jce_game_fmt_files "${JCE_GAME_ROOT}/src/*.c" "${JCE_GAME_ROOT}/src/*.h")
+		list(APPEND _jce_fmt_files ${_jce_game_fmt_files})
+	endif()
 	list(FILTER _jce_fmt_files EXCLUDE REGEX "/third_party/")
 	list(FILTER _jce_fmt_files EXCLUDE REGEX "/internal/stb_image\\.h$")
 
@@ -1897,6 +1903,10 @@ if(JCE_ENABLE_CPPCHECK
 	find_program(CPPCHECK_EXECUTABLE NAMES cppcheck)
 	if(CPPCHECK_EXECUTABLE)
 		include(ProcessorCount)
+		set(_jce_game_filter)
+		if(_jce_has_game)
+			set(_jce_game_filter "--file-filter=${JCE_GAME_ROOT}/*")
+		endif()
 		ProcessorCount(_JCE_CPPCHECK_JOBS)
 		if(NOT _JCE_CPPCHECK_JOBS OR _JCE_CPPCHECK_JOBS LESS 1)
 			set(_JCE_CPPCHECK_JOBS 4)
@@ -1962,7 +1972,7 @@ if(JCE_ENABLE_CPPCHECK
 			-i${CMAKE_SOURCE_DIR}/engine/src/middleware/video/third_party
 			--file-filter=${CMAKE_SOURCE_DIR}/engine/*
 			--file-filter=${CMAKE_SOURCE_DIR}/editor/*
-			--file-filter=${JCE_GAME_ROOT}/*
+			${_jce_game_filter}
 			-j${_JCE_CPPCHECK_JOBS}
 			--std=c99)
 
@@ -2022,5 +2032,8 @@ foreach(_host_asset_target jce_pak jce_cook jce_bundle_pack)
 	if(TARGET ${_host_asset_target} AND NOT CMAKE_CROSSCOMPILING)
 		target_include_directories(${_host_asset_target} PRIVATE "${JCE_STB_IMAGE_SOURCE_DIR}")
 		add_dependencies(${_host_asset_target} jce_vendor_verify_stb_image)
+		if(JCE_PATENTED_CODECS_ENABLED)
+			target_link_libraries(${_host_asset_target} PRIVATE jce_hevc_image)
+		endif()
 	endif()
 endforeach()

@@ -287,7 +287,8 @@ bool jce_path_replace_extension(char *out, size_t out_size,
     return true;
 }
 
-bool jce_path_normalize(char *out, size_t out_size, const char *path)
+static bool s_path_normalize(char *out, size_t out_size, const char *path,
+                             size_t native_root)
 {
     if (!out || out_size == 0) return false;
     if (s_empty(path)) { out[0] = '\0'; return true; }
@@ -311,18 +312,21 @@ bool jce_path_normalize(char *out, size_t out_size, const char *path)
     }
     bool succeeded = false;
 
-    /* Preserve the existing drive/absolute-prefix conventions. */
-    size_t prefix = 0;
-    bool absolute = false;
-    if (((path[0] >= 'A' && path[0] <= 'Z') ||
-         (path[0] >= 'a' && path[0] <= 'z')) &&
-        path[1] == ':') {
-        prefix = 2;
-        absolute = true;
-    }
-    if (s_is_sep(path[prefix])) {
-        ++prefix;
-        absolute = true;
+    /* A qualified native root is protected as one prefix. Ordinary normalize
+     * retains its existing cross-platform drive/absolute-prefix conventions. */
+    size_t prefix = native_root;
+    bool absolute = native_root != 0;
+    if (!native_root) {
+        if (((path[0] >= 'A' && path[0] <= 'Z') ||
+             (path[0] >= 'a' && path[0] <= 'z')) &&
+            path[1] == ':') {
+            prefix = 2;
+            absolute = true;
+        }
+        if (s_is_sep(path[prefix])) {
+            ++prefix;
+            absolute = true;
+        }
     }
 
     size_t out_len = 0;
@@ -356,7 +360,8 @@ bool jce_path_normalize(char *out, size_t out_size, const char *path)
             /* Relative leading '..' remains a parent; it cannot cancel '..'. */
         }
 
-        if (out_len > seg_start) {
+        if (out_len > seg_start ||
+            (native_root && !s_is_sep(out[out_len - 1]))) {
             if (out_len + 1 >= out_size) goto cleanup;
             out[out_len++] = '/';
         }
@@ -373,8 +378,64 @@ bool jce_path_normalize(char *out, size_t out_size, const char *path)
     out[out_len] = '\0';
     succeeded = true;
 cleanup:
+    if (!succeeded && native_root) out[0] = '\0';
     if (source_copy) jce_free(source_copy);
     return succeeded;
+}
+
+bool jce_path_normalize(char *out, size_t out_size, const char *path)
+{
+    return s_path_normalize(out, out_size, path, 0);
+}
+
+#if JCE_PLATFORM_WINDOWS
+/* UNC qualification only: segment reduction remains with s_path_normalize. */
+static bool s_host_root_component(const char *component, size_t length)
+{
+    if (!length || (length == 1 && component[0] == '.') ||
+        (length == 2 && component[0] == '.' && component[1] == '.'))
+        return false;
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char c = (unsigned char)component[i];
+        if (c < 32 || c == ':' || c == '?' || c == '*' || c == '"' ||
+            c == '<' || c == '>' || c == '|')
+            return false;
+    }
+    return true;
+}
+#endif
+
+bool jce_path_normalize_host_absolute(char *out, size_t out_size,
+                                      const char *path)
+{
+    if (!out || !out_size) return false;
+    size_t root = 0;
+    if (!jce_path_is_absolute(path)) goto invalid;
+#if JCE_PLATFORM_WINDOWS
+    if (((path[0] >= 'A' && path[0] <= 'Z') ||
+         (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':') {
+        root = 3; /* is_absolute already required the drive root separator. */
+    } else {
+        if (!s_is_sep(path[0]) || !s_is_sep(path[1])) goto invalid;
+        size_t server_end = 2;
+        while (path[server_end] && !s_is_sep(path[server_end])) ++server_end;
+        if (!s_host_root_component(path + 2, server_end - 2) ||
+            !path[server_end])
+            goto invalid;
+        const size_t share_start = server_end + 1;
+        root = share_start;
+        while (path[root] && !s_is_sep(path[root])) ++root;
+        if (!s_host_root_component(path + share_start, root - share_start))
+            goto invalid;
+    }
+#else
+    if (path[0] != '/') goto invalid;
+    root = 1;
+#endif
+    return s_path_normalize(out, out_size, path, root);
+invalid:
+    out[0] = '\0';
+    return false;
 }
 
 /* Compare two path characters for prefix matching.

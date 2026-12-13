@@ -128,5 +128,19 @@ class SDKHostToolsTests(unittest.TestCase):
         self.assertEqual(commands[0][0], str(self.sdk / 'bin/jce_cook.exe'))
 
 
+class JsonCliLifetimeSourceControls(unittest.TestCase):
+    def test_pak_fatal_exit_has_one_releasing_owner_and_no_worker_entry(self):
+        import re
+        source = (Path(__file__).resolve().parents[2] / 'tools/jce_pak.c').read_text(encoding='utf-8')
+        self.assertEqual(len(re.findall(r'\bexit\s*\(', source)), 1)
+        self.assertIn('jce_json_parser_release(&g_pak_parser_lease);\n    exit(status);', source)
+        self.assertEqual(len(re.findall(r'\bpak_fail_exit\(1\)', source)), 22)
+        self.assertNotRegex(source, r'\bjce_(?:thread_create|async_submit|thread_pool_submit|thread_pool_parallel_for)\s*\(')
+
+    def test_nonjson_bootstrap_does_not_acquire_parser_dependency(self):
+        source = (Path(__file__).resolve().parents[2] / 'tools/cli/jce_tool_main_sdl.c').read_text(encoding='utf-8')
+        self.assertNotIn('jce_json_parser_', source)
+
+
 if __name__ == '__main__':
     unittest.main()

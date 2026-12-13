@@ -1,3 +1,4 @@
+#include <jce/os/core/jce_json.h>
 #include "jce_bundle_contract_internal.h"
 
 #include <jce/jce_version.h>
@@ -6,6 +7,7 @@
 #include <jce/resource/jce_bundle_format.h>
 
 #include "jce_asset_reader.h"
+#include "jce_media_source.h"
 #include "os/core/jce_memory.h"
 
 #include <cjson/cJSON.h>
@@ -48,6 +50,9 @@ CookClass jce_bundle_classify_cook(const char *path)
 {
     if (!path)
         return COOK_CLASS_NONE;
+    const JceMediaSource source = jce_media_source(path);
+    if (source == JCE_MEDIA_HEIF) return COOK_CLASS_TEXTURE;
+    if (source == JCE_MEDIA_MIDI) return COOK_CLASS_AUDIO;
     if (ends_with_ci(path, ".png") || ends_with_ci(path, ".jpg") ||
         ends_with_ci(path, ".jpeg") || ends_with_ci(path, ".tga") ||
         ends_with_ci(path, ".bmp"))
@@ -264,9 +269,15 @@ char *jce_bundle_build_manifest(const Bundle *bundle,
                                 bool cooked,
                                 int target_platform,
                                 const JceBundleDependencyEdges *edges,
+                                const char *project_id,
                                 size_t *out_len)
 {
     cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
+    if (project_id && !cJSON_AddStringToObject(root, "project_id", project_id)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
     cJSON_AddItemToObject(root, JCE_BUNDLE_KEY_CONTRACT,
         build_contract(JCE_BUNDLE_MANIFEST_CONTRACT_NAME,
                        JCE_BUNDLE_MANIFEST_CONTRACT_MAJOR,
@@ -336,7 +347,7 @@ char *jce_bundle_build_sidecar(const char *manifest, size_t manifest_size,
                                uint64_t archive_size,
                                size_t *out_len)
 {
-    cJSON *root = cJSON_ParseWithLength(manifest, manifest_size);
+    cJSON *root = manifest_size ? jce_json_parse(manifest, manifest_size) : NULL;
     if (!root)
         return NULL;
     char hash[17];
@@ -591,6 +602,9 @@ static const char *report_type(const char *path, char fallback[16])
         extension[size++] = value;
     }
     extension[size] = '\0';
+    const JceMediaSource source = jce_media_source(extension);
+    if (source == JCE_MEDIA_HEIF) return "texture";
+    if (source == JCE_MEDIA_MIDI) return "audio";
     if (is_scene_path(path)) return "scene";
     if (strcmp(extension, "gltf") == 0 || strcmp(extension, "glb") == 0 ||
         strcmp(extension, "fbx") == 0 || strcmp(extension, "obj") == 0 ||

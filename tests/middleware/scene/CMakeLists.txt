@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/ambient_log_controls.cmake")
 
 # Actual private sky-IBL numeric admission; no graphics device.
 jce_add_unit_test(test_jce_sky_ibl_refresh
@@ -21,6 +22,11 @@ jce_add_unit_test(test_jce_sr_radix_sort
     SOURCES test_jce_sr_radix_sort.c
     LINK    jce_core)
 
+# Opaque tile gather. Real filtering and ordering with CPU-only scene/cache ports.
+jce_add_unit_test(test_jce_sr_opaque_tiles
+    SOURCES test_jce_sr_opaque_tiles.c
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src/middleware/scene")
+
 # Canvas component iterator (replaces a full world walk in the UI overlay).
 jce_add_unit_test(test_jce_scene_each_canvas
     SOURCES test_jce_scene_each_canvas.c
@@ -29,6 +35,13 @@ jce_add_unit_test(test_jce_scene_each_canvas
 jce_add_unit_test(test_jce_lod
     SOURCES test_jce_lod.c
     LINK    jce_core jce_scene jce_resource)
+
+jce_add_unit_test(test_jce_cull_grid
+    SOURCES test_jce_cull_grid.c LINK JCE bgfx::bgfx flecs::flecs_static
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/engine/src/middleware/scene")
+if(MSVC)
+    target_compile_options(test_jce_cull_grid PRIVATE /Zc:preprocessor)
+endif()
 
 jce_add_unit_test(test_jce_space_partition
     SOURCES test_jce_space_partition.c
@@ -419,6 +432,10 @@ target_include_directories(test_jce_sr_debug_targets PRIVATE
 
 jce_add_unit_test(test_jce_sequencer_easing_events
     SOURCES test_jce_sequencer_easing_events.c
+    LINK    jce_core jce_scene jce_resource)
+
+jce_add_unit_test(test_jce_additive_snapshot
+    SOURCES test_jce_additive_snapshot.c
     LINK    jce_core jce_scene jce_resource)
 
 # comp_set (the scripting partial-update seam) must MERGE, not replace.  Every
@@ -916,7 +933,7 @@ jce_add_unit_test(test_jce_ui_canvas_safe_area
 # byte, because every scene authored before this is unparented.
 jce_add_unit_test(test_jce_scene_world_pose
     SOURCES test_jce_scene_world_pose.c
-    LINK    jce_core jce_scene jce_resource)
+    LINK    jce_core jce_scene jce_resource flecs::flecs_static)
 
 # A weapon in a hand has to survive saving the scene.  JceBoneAttachment names
 # another entity, and entity ids are NOT stable across save/load -- so the
@@ -1000,6 +1017,15 @@ target_include_directories(test_jce_shadow_target_lifecycle PRIVATE
 target_link_libraries(test_jce_shadow_target_lifecycle PRIVATE bgfx::bgfx)
 if(MSVC)
     target_compile_options(test_jce_shadow_target_lifecycle PRIVATE /Zc:preprocessor)
+endif()
+
+jce_add_unit_test(test_jce_sr_material_routing
+    SOURCES test_jce_sr_material_routing.c
+    LINK jce_core jce_scene jce_resource jce_renderer)
+target_include_directories(test_jce_sr_material_routing PRIVATE "${CMAKE_SOURCE_DIR}/engine/src")
+target_link_libraries(test_jce_sr_material_routing PRIVATE bgfx::bgfx)
+if(MSVC)
+    target_compile_options(test_jce_sr_material_routing PRIVATE /Zc:preprocessor)
 endif()
 
 # Production foliage resident-root ownership through a first-party C99 provider seam.
@@ -1792,3 +1818,10 @@ jce_add_unit_test(test_jce_terrain_surface
     SOURCES test_jce_terrain_surface.c LINK jce_core jce_scene jce_resource)
 target_include_directories(test_jce_terrain_surface PRIVATE
     "${CMAKE_SOURCE_DIR}/engine/src/middleware/scene")
+
+jce_add_unit_test(test_jce_plain_root_mesh
+    SOURCES test_jce_plain_root_mesh.c
+    LINK    jce_core jce_scene jce_resource)
+target_include_directories(test_jce_plain_root_mesh PRIVATE
+    "${CMAKE_SOURCE_DIR}/engine/src/middleware/scene"
+    "${CMAKE_SOURCE_DIR}/engine/src")

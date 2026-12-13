@@ -14,7 +14,7 @@ static struct {
     uint16_t next_texture, bound_texture, destroyed_texture, destroyed_uniforms[4];
     float params[4];
     bgfx_memory_t memory;
-    uint32_t white;
+    uint32_t white[8];
     char warning[384];
 } port;
 static bgfx_uniform_handle_t counted_create_uniform(const char *name,
@@ -32,10 +32,10 @@ static bgfx_uniform_handle_t counted_create_uniform(const char *name,
 static const bgfx_memory_t *counted_copy(const void *data, uint32_t bytes)
 {
     ++port.copies;
-    TEST_ASSERT_NOT_NULL(data); TEST_ASSERT_EQUAL_UINT(4, bytes);
+    TEST_ASSERT_NOT_NULL(data); TEST_ASSERT_EQUAL_UINT(sizeof(port.white), bytes);
     if (port.fail_copy) return NULL;
-    memcpy(&port.white, data, bytes); TEST_ASSERT_EQUAL_HEX32(UINT32_MAX, port.white);
-    port.memory.data = (uint8_t *)&port.white; port.memory.size = bytes;
+    memcpy(port.white, data, bytes);
+    port.memory.data = (uint8_t *)port.white; port.memory.size = bytes;
     return &port.memory;
 }
 static bgfx_texture_handle_t counted_create(uint16_t width, uint16_t height,
@@ -43,12 +43,13 @@ static bgfx_texture_handle_t counted_create(uint16_t width, uint16_t height,
     uint64_t flags, const bgfx_memory_t *memory, uint64_t external)
 {
     ++port.creates;
-    TEST_ASSERT_EQUAL_UINT(1, width); TEST_ASSERT_EQUAL_UINT(1, height);
-    TEST_ASSERT_EQUAL_UINT(1, depth); TEST_ASSERT_FALSE(mipmaps);
+    TEST_ASSERT_EQUAL_UINT(2, width); TEST_ASSERT_EQUAL_UINT(2, height);
+    TEST_ASSERT_EQUAL_UINT(2, depth); TEST_ASSERT_FALSE(mipmaps);
     TEST_ASSERT_EQUAL_INT(BGFX_TEXTURE_FORMAT_RGBA8, format);
     TEST_ASSERT_EQUAL_UINT64(0, flags); TEST_ASSERT_EQUAL_UINT64(0, external);
-    TEST_ASSERT_NOT_NULL(memory); TEST_ASSERT_EQUAL_UINT(4, memory->size);
-    TEST_ASSERT_EQUAL_HEX32(UINT32_MAX, *(const uint32_t *)memory->data);
+    TEST_ASSERT_NOT_NULL(memory); TEST_ASSERT_EQUAL_UINT(sizeof(port.white), memory->size);
+    const uint32_t *texels = (const uint32_t *)memory->data;
+    for (unsigned i = 0; i < 8; ++i) TEST_ASSERT_EQUAL_HEX32(UINT32_MAX, texels[i]);
     bgfx_texture_handle_t handle = {UINT16_MAX};
     if (!port.fail_texture) handle.idx = port.next_texture++;
     return handle;

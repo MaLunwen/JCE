@@ -21,22 +21,63 @@
 #define JCE_ARGS_MAX        16
 #define JCE_ARGS_MAX_LEN    512
 
-static char    s_argv[JCE_ARGS_MAX][JCE_ARGS_MAX_LEN];
-static int     s_argc;
-static bool    s_stashed;
+typedef struct JceProcessArgs {
+    char argv[JCE_ARGS_MAX][JCE_ARGS_MAX_LEN];
+    int argc;
+    bool stashed;
+    JceOpenFileArgFn open_file;
+    void *open_file_user;
+} JceProcessArgs;
+
+static JceProcessArgs s_args;
+
+void JCE_CALL jce_args_on_open_file(JceOpenFileArgFn callback, void *user)
+{
+    s_args.open_file = callback;
+    s_args.open_file_user = user;
+}
+
+/* Documents have no relation to the small runtime switch snapshot. Enumerate
+ * the original SDL argv while its UTF-8 strings are valid. Known split
+ * options own their next value; after -- even a dash-prefixed name is literal. */
+static int visit_documents(int argc, char *argv[], JceOpenFileArgFn visit, void *user)
+{
+    int options_end = argc;
+    bool literal = false;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!arg || !*arg)
+            continue;
+        if (!literal && strcmp(arg, "--") == 0) {
+            options_end = i;
+            literal = true;
+        } else if (!literal && *arg == '-') {
+            if ((strcmp(arg, "--dev") == 0 || strcmp(arg, "--scene") == 0 ||
+                 strcmp(arg, "--shader-dir") == 0) && i + 1 < argc &&
+                argv[i + 1] && argv[i + 1][0] != '-')
+                ++i;
+        } else if (visit) {
+            visit(arg, user);
+        }
+    }
+    return options_end;
+}
 
 void jce_args_stash(int argc, char *argv[])
 {
-    s_argc = 0;
+    JceOpenFileArgFn visit = s_args.open_file;
+    void *user = s_args.open_file_user;
+    jce_args_on_open_file(NULL, NULL);
+    s_args.argc = 0;
     if (argc <= 0 || !argv) {
-        s_stashed = true;
+        s_args.stashed = true;
         return;
     }
 
-    int n = argc;
+    int n = visit_documents(argc, argv, visit, user);
     if (n > JCE_ARGS_MAX) {
         LOG_INFO(LOG_TAG,
-            "argv capped at %d (got %d); ignoring trailing args",
+            "runtime option snapshot capped at %d (got %d)",
             JCE_ARGS_MAX, argc);
         n = JCE_ARGS_MAX;
     }
@@ -44,19 +85,19 @@ void jce_args_stash(int argc, char *argv[])
         const char *src = argv[i] ? argv[i] : "";
         size_t len = strlen(src);
         if (len >= JCE_ARGS_MAX_LEN) len = JCE_ARGS_MAX_LEN - 1;
-        memcpy(s_argv[i], src, len);
-        s_argv[i][len] = '\0';
+        memcpy(s_args.argv[i], src, len);
+        s_args.argv[i][len] = '\0';
     }
-    s_argc = n;
-    s_stashed = true;
+    s_args.argc = n;
+    s_args.stashed = true;
 }
 
 bool jce_args_has_dev(void)
 {
-    if (!s_stashed) return false;
-    for (int i = 1; i < s_argc; i++) {
-        if (strcmp(s_argv[i], "--dev") == 0) return true;
-        if (strncmp(s_argv[i], "--dev=", 6) == 0) return true;
+    if (!s_args.stashed) return false;
+    for (int i = 1; i < s_args.argc; i++) {
+        if (strcmp(s_args.argv[i], "--dev") == 0) return true;
+        if (strncmp(s_args.argv[i], "--dev=", 6) == 0) return true;
     }
     return false;
 }
@@ -66,9 +107,9 @@ bool jce_args_get_dev_assets(char *out, size_t cap)
     if (!out || cap < 2) return false;
 
     /* Pass 1: explicit CLI flag wins. */
-    if (s_stashed) {
-        for (int i = 1; i < s_argc; i++) {
-            const char *a = s_argv[i];
+    if (s_args.stashed) {
+        for (int i = 1; i < s_args.argc; i++) {
+            const char *a = s_args.argv[i];
             if (strncmp(a, "--dev=", 6) == 0 && a[6] != '\0') {
                 size_t len = strlen(a + 6);
                 if (len >= cap) len = cap - 1;
@@ -76,10 +117,10 @@ bool jce_args_get_dev_assets(char *out, size_t cap)
                 out[len] = '\0';
                 return true;
             }
-            if (strcmp(a, "--dev") == 0 && i + 1 < s_argc
-                && s_argv[i + 1][0] != '\0'
-                && s_argv[i + 1][0] != '-') {
-                const char *val = s_argv[i + 1];
+            if (strcmp(a, "--dev") == 0 && i + 1 < s_args.argc
+                && s_args.argv[i + 1][0] != '\0'
+                && s_args.argv[i + 1][0] != '-') {
+                const char *val = s_args.argv[i + 1];
                 size_t len = strlen(val);
                 if (len >= cap) len = cap - 1;
                 memcpy(out, val, len);
@@ -123,14 +164,14 @@ bool jce_args_get_startup_scene(char *out, size_t cap)
     if (!out || cap < 2)
         return false;
 
-    if (s_stashed) {
-        for (int i = 1; i < s_argc; i++) {
-            const char *arg = s_argv[i];
+    if (s_args.stashed) {
+        for (int i = 1; i < s_args.argc; i++) {
+            const char *arg = s_args.argv[i];
 
             if (strncmp(arg, "--scene=", 8) == 0)
                 return copy_startup_scene(out, cap, arg + 8);
-            if (strcmp(arg, "--scene") == 0 && i + 1 < s_argc)
-                return copy_startup_scene(out, cap, s_argv[i + 1]);
+            if (strcmp(arg, "--scene") == 0 && i + 1 < s_args.argc)
+                return copy_startup_scene(out, cap, s_args.argv[i + 1]);
         }
     }
 
@@ -144,17 +185,17 @@ bool jce_args_get_shader_dev_dir(char *out, size_t cap)
 
     if (!out || cap < 2)
         return false;
-    if (s_stashed) {
-        for (int i = 1; i < s_argc; ++i) {
-            const char *arg = s_argv[i];
+    if (s_args.stashed) {
+        for (int i = 1; i < s_args.argc; ++i) {
+            const char *arg = s_args.argv[i];
 
             if (strncmp(arg, "--shader-dir=", 13) == 0 && arg[13]) {
                 value = arg + 13;
                 break;
             }
-            if (strcmp(arg, "--shader-dir") == 0 && i + 1 < s_argc &&
-                s_argv[i + 1][0] && s_argv[i + 1][0] != '-') {
-                value = s_argv[i + 1];
+            if (strcmp(arg, "--shader-dir") == 0 && i + 1 < s_args.argc &&
+                s_args.argv[i + 1][0] && s_args.argv[i + 1][0] != '-') {
+                value = s_args.argv[i + 1];
                 break;
             }
         }

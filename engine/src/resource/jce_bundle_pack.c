@@ -10,14 +10,19 @@
  * return a non-zero error code, leaving any background thread alive.
  */
 
+#include <jce/os/core/jce_json.h>
 #include <jce/resource/jce_bundle_pack.h>
 #include <jce/os/core/jce_filesystem.h>
 #include <jce/os/core/jce_str.h>
+#include <jce/os/core/jce_path.h>
+#include <jce/resource/jce_project_identity.h>
 #include <jce/os/core/jce_thread.h>
 #include <jce/resource/jce_archive.h>
 #include <jce/resource/jce_archive_cook.h>
 
 #include "jce_cook_policy.h"
+#include "jce_audio_import_settings.h"
+#include "jce_media_source.h"
 #include "jce_bundle_contract_internal.h"
 #include "jce_bundle_shader_refs_internal.h"
 #include "jce_bundle_pack_cook.h"
@@ -70,6 +75,8 @@ typedef struct PackCtx {
     jmp_buf            jmp;
     int                error_code; /* set before longjmp                */
     PackProjectSettings *project_settings; /* Owned across the failure jump. */
+    JceProjectIdentityStatus project_identity_status;
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY];
 } PackCtx;
 
 /* Thread-local so concurrent jce_bundle_pack_run() calls (e.g. CLI on
@@ -475,7 +482,7 @@ static uint8_t *ext_rewrite_json(const uint8_t *src, size_t src_sz,
     if (!src || !m || m->n == 0)
         return ext_rewrite_text(src, src_sz, m, out_size);
 
-    cJSON *root = cJSON_ParseWithLength((const char *)src, src_sz);
+    cJSON *root = src_sz ? jce_json_parse((const char *)src, src_sz) : NULL;
     if (!root)
         return ext_rewrite_text(src, src_sz, m, out_size);
 
@@ -572,6 +579,74 @@ static void project_settings_path(char *out, size_t capacity,
     normalise_sep(out);
 }
 
+/* Identity is admitted only from the explicitly supplied project manifest.
+ * A relative input root is resolved once at this build boundary, never searched. */
+static void project_identity_prepare(PackCtx *ctx,
+                                     const JceBundlePackOptions *opts)
+{
+    ctx->project_identity_status = JCE_PROJECT_IDENTITY_ABSENT;
+    ctx->project_id[0] = '\0';
+    if (!opts->project_root || !opts->project_root[0]) return;
+    char input[1536], path[1536];
+    project_settings_path(input, sizeof(input), opts->project_root,
+                          "jce_project.json");
+    if (!jce_path_normalize_host_absolute(path, sizeof(path), input))
+        die("project identity manifest path is not fully qualified");
+    const JceFsPresence presence = jce_fs_probe_read(path);
+    if (presence == JCE_FS_PRESENCE_ABSENT) return;
+    if (presence != JCE_FS_PRESENCE_PRESENT)
+        die("project identity manifest is not a readable regular file: %s", path);
+    uint64_t read = 0, total = 0;
+    void *bytes = jce_fs_host_read_capped(path, 1024u * 1024u, &read, &total);
+    JceProjectIdentityStatus status = JCE_PROJECT_IDENTITY_INVALID;
+    if (bytes && read && read == total && total <= 1024u * 1024u)
+        status = jce_project_identity_parse_json((const char *)bytes,
+            (size_t)read, ctx->project_id, sizeof(ctx->project_id));
+    jce_fs_buffer_free(bytes);
+    if (status != JCE_PROJECT_IDENTITY_VALID &&
+        status != JCE_PROJECT_IDENTITY_ABSENT)
+        die("invalid project identity declaration: %s", path);
+    ctx->project_identity_status = status;
+}
+
+static bool project_identity_metadata_matches(const PackCtx *ctx,
+                                               const void *bytes, size_t size)
+{
+    char id[JCE_PROJECT_IDENTITY_CAPACITY] = {0};
+    const JceProjectIdentityStatus status = jce_project_identity_parse_json(
+        bytes, size, id, sizeof(id));
+    return status == ctx->project_identity_status &&
+        (status == JCE_PROJECT_IDENTITY_ABSENT ||
+         (status == JCE_PROJECT_IDENTITY_VALID &&
+          strcmp(id, ctx->project_id) == 0));
+}
+
+/* The catalog hash is only a cache hint. Prove that the actual reused carrier
+ * retained the admitted identity before copying it into a new delivery. */
+static bool project_identity_reuse_matches(const PackCtx *ctx,
+                                           const JceBundlePackOptions *opts,
+                                           const void *blob, size_t size)
+{
+    JceArchive *archive = jce_archive_open(blob, size);
+    if (!archive) return false;
+    if (opts->encrypt && opts->encryption_key)
+        jce_archive_set_decryption_key(archive, opts->encryption_key);
+    const JceArchiveEntry *entry = jce_archive_find(
+        archive, JCE_BUNDLE_MANIFEST_VPATH);
+    bool matches = false;
+    if (entry && entry->original_size && entry->original_size <= 1024u * 1024u) {
+        void *bytes = JCE_MALLOC(entry->original_size);
+        if (bytes && jce_archive_read(archive, entry, bytes,
+                                      entry->original_size) == entry->original_size &&
+            jce_archive_verify_entry(entry, bytes, entry->original_size))
+            matches = project_identity_metadata_matches(ctx, bytes,
+                                                         entry->original_size);
+        JCE_FREE(bytes);
+    }
+    jce_archive_close(archive);
+    return matches;
+}
+
 static void *project_settings_read(const char *path, size_t *size)
 {
     *size = 0;
@@ -585,7 +660,7 @@ static void *project_settings_read(const char *path, size_t *size)
         jce_fs_buffer_free(bytes);
         die("project render pipeline read failed or exceeds 1 MiB: %s", path);
     }
-    cJSON *doc = cJSON_ParseWithLength((const char *)bytes, (size_t)read);
+    cJSON *doc = read ? jce_json_parse((const char *)bytes, (size_t)read) : NULL;
     const bool valid = cJSON_IsObject(doc);
     cJSON_Delete(doc);
     if (!valid) {
@@ -724,11 +799,13 @@ typedef struct {
     const char *base_dir;
     PackResolveFn resolve;
     void *user;
+    int target;
 } PackShaderSource;
 
-static bool shader_dependency_readable(const char *path, void *user)
+static bool shader_dependency_readable(const char *path, const char *profile, void *user)
 {
     const PackShaderSource *source = user;
+    if (profile && !jce_bundle_shader_profile_selected(profile, source->target)) return false;
     if (source->base_dir && source->base_dir[0] && !pack_is_abs_path(path)) {
         char joined[1536];
         const int length = snprintf(joined, sizeof(joined), "%s/%s", source->base_dir, path);
@@ -1238,8 +1315,8 @@ static int run_diff_impl(const char *old_path, const char *new_path,
         JCE_FREE(ob); JCE_FREE(nb);
         return 1;
     }
-    cJSON *oj = cJSON_ParseWithLength((char *)ob, osz);
-    cJSON *nj = cJSON_ParseWithLength((char *)nb, nsz);
+    cJSON *oj = osz ? jce_json_parse((char *)ob, osz) : NULL;
+    cJSON *nj = nsz ? jce_json_parse((char *)nb, nsz) : NULL;
     JCE_FREE(ob); JCE_FREE(nb);
     if (!oj || !nj) {
         ERR("invalid catalog JSON");
@@ -1319,6 +1396,8 @@ static int run_build_impl(const JceBundlePackOptions *opts)
 {
     JceBundlePackOptions effective_opts = *opts;
     opts = &effective_opts;
+    PackCtx *const ctx = pack_ctx_get();
+    project_identity_prepare(ctx, opts);
     /* Local mutable copies of the path inputs for normalisation. */
     char scenes_dir   [1024];
     char resource_root[1024];
@@ -1521,7 +1600,7 @@ static int run_build_impl(const JceBundlePackOptions *opts)
         size_t plen;
         char *txt = load_text_file(prev_catalog, &plen);
         if (txt) {
-            prev_catalog_j = cJSON_ParseWithLength(txt, plen);
+            prev_catalog_j = plen ? jce_json_parse(txt, plen) : NULL;
             JCE_FREE(txt);
             if (prev_catalog_j) {
                 const cJSON *v = cJSON_GetObjectItemCaseSensitive(
@@ -1603,6 +1682,9 @@ static int run_build_impl(const JceBundlePackOptions *opts)
      * similar application-owned roots).  The file is optional, but once
      * present its contract is strict. */
     JceBundleDependencyDocument project_roots = {0};
+    /* An uncooked bundle advertises the portable "auto" target in its manifest.
+     * Its dependency graph must therefore retain all authored profiles. */
+    const int shader_target = opts->cook_assets ? opts->target_platform : JCE_COOK_PLATFORM_AUTO;
     bool have_project_roots = false;
     {
         size_t roots_size = 0;
@@ -1610,8 +1692,8 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                                          opts->resolve_fn, opts->resolve_user,
                                          NULL, &roots_size);
         if (roots_json) {
-            have_project_roots = jce_bundle_deps_parse_document(
-                (const char *)roots_json, roots_size, &project_roots);
+            have_project_roots = jce_bundle_deps_parse_target_document(
+                (const char *)roots_json, roots_size, &project_roots, shader_target);
             if (!have_project_roots) {
                 ERR("invalid dependency contract: bundle_roots.json");
                 dependency_errors = 1;
@@ -1639,7 +1721,7 @@ static int run_build_impl(const JceBundlePackOptions *opts)
         const char *id_now = scene_ids.items[scene_ids.n - 1];
 
         JceBundleDepList deps = {0};
-        PackShaderSource scene_shaders = { resource_root, NULL, opts->resolve_fn, opts->resolve_user };
+        PackShaderSource scene_shaders = { resource_root, NULL, opts->resolve_fn, opts->resolve_user, shader_target };
         if (!jce_bundle_deps_scan_file_resolved(scene_paths.items[i], &deps,
                                                shader_dependency_readable, &scene_shaders)) {
             ERR("cannot parse scene %s", scene_paths.items[i]);
@@ -1756,9 +1838,9 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                                 opts->resolve_user, NULL, &deps_size);
                             if (deps_json) {
                                 JceBundleDependencyDocument document = {0};
-                                if (!jce_bundle_deps_parse_document(
+                                if (!jce_bundle_deps_parse_target_document(
                                         (const char *)deps_json, deps_size,
-                                        &document)) {
+                                        &document, shader_target)) {
                                     ERR("invalid dependency contract: %s",
                                         deps_path);
                                     dependency_errors = 1;
@@ -1807,7 +1889,7 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                         st.origin = "descriptor";
                         JceBundleDepList sub = {0};
                         PackShaderSource shader_source = {
-                            resource_root, base_dir, opts->resolve_fn, opts->resolve_user
+                            resource_root, base_dir, opts->resolve_fn, opts->resolve_user, shader_target
                         };
                         bool parsed = jce_bundle_deps_scan_resolved((const char *)child_buf,
                             child_sz, &sub, shader_dependency_readable, &shader_source);
@@ -2210,18 +2292,19 @@ static int run_build_impl(const JceBundlePackOptions *opts)
         {
             uint8_t cook_flag = opts->cook_assets ? 1u : 0u;
             int     cook_plat = opts->target_platform;
-            /* 4: Web defaults to portable RGBA8 rather than optional ASTC.
-             * Earlier revisions covered colour-space-aware mips. The
-             * bump is not optional: the source bytes, the cook flag and the
-             * platform are all unchanged, so without it the incremental cache
-             * reports `reused` and the corrected mips are never written --
-             * the fix would land in the source and not in the output, which
-             * is indistinguishable from it not working. */
-            uint32_t writer_revision = 4u;
+            /* Rebuild models cooked before corrected texture coordinates
+             * and indexed secondary UV / color serialization, even with unchanged input. */
+            uint32_t writer_revision = 7u;
             XXH3_64bits_update(xs, &cook_flag, sizeof(cook_flag));
             XXH3_64bits_update(xs, &cook_plat, sizeof(cook_plat));
             XXH3_64bits_update(xs, &writer_revision,
                                sizeof(writer_revision));
+        }
+        if (ctx->project_identity_status == JCE_PROJECT_IDENTITY_VALID) {
+            static const char domain[] = "jce.project_identity.v1";
+            XXH3_64bits_update(xs, domain, sizeof(domain));
+            XXH3_64bits_update(xs, ctx->project_id,
+                               JCE_PROJECT_IDENTITY_HEX_BYTES);
         }
         /* Encryption state busts the incremental cache: fold the encrypt
          * flag and a key FINGERPRINT (never the key itself) into the input
@@ -2257,6 +2340,12 @@ static int run_build_impl(const JceBundlePackOptions *opts)
             }
         }
         for (size_t i = 0; i < b->assets.n; ++i) {
+            JceMediaSource media = jce_media_source(b->assets.items[i]);
+            if (media != JCE_MEDIA_OTHER) {
+                /* Rebuild pre-support catalog entries that identified these as raw. */
+                static const char media_revision[] = "JCE-HEIC-MIDI-1";
+                XXH3_64bits_update(xs, media_revision, sizeof(media_revision));
+            }
             XXH3_64bits_update(xs, b->assets.items[i],
                                strlen(b->assets.items[i]));
             size_t sz = 0;
@@ -2301,6 +2390,10 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                 if (iraw) {
                     uint64_t ih = XXH3_64bits(iraw, isz);
                     XXH3_64bits_update(xs, &ih, sizeof(ih));
+                    if (media == JCE_MEDIA_MIDI) {
+                        uint32_t revision = jce_audio_import_midi_pcm_revision(iraw, isz);
+                        if (revision) XXH3_64bits_update(xs, &revision, sizeof(revision));
+                    }
                     JCE_FREE(iraw);
                 }
             }
@@ -2356,13 +2449,17 @@ static int run_build_impl(const JceBundlePackOptions *opts)
             size_t sz = 0;
             uint8_t *blob = read_file(src_path, &sz);
             if (blob) {
-                if (write_file(out_path, blob, sz)) {
+                if (project_identity_reuse_matches(ctx, opts, blob, sz)) {
                     char src_side[1280];
                     snprintf(src_side, sizeof(src_side), "%s.json", src_path);
                     size_t ssz = 0;
                     uint8_t *sblob = read_file(src_side, &ssz);
-                    if (sblob) {
-                        write_file(sidecar_path, sblob, ssz);
+                    if (!sblob ||
+                        !project_identity_metadata_matches(ctx, sblob, ssz) ||
+                        !write_file(out_path, blob, sz) ||
+                        !write_file(sidecar_path, sblob, ssz)) {
+                        JCE_FREE(sblob);
+                        goto reuse_missed;
                     }
                     CatalogEntry *ce = jce_bundle_catalog_entry_create(&catalog);
                     if (!ce) die("oom");
@@ -2380,8 +2477,8 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                      * hits.  Best-effort: if parsing fails we still ship
                      * the bundle row with zero entries. */
                     if (sblob) {
-                        cJSON *sj = cJSON_ParseWithLength(
-                            (const char *)sblob, ssz);
+                        cJSON *sj = ssz ? jce_json_parse(
+                            (const char *)sblob, ssz) : NULL;
                         if (sj) {
                             const cJSON *enc = cJSON_GetObjectItemCaseSensitive(
                                 sj, JCE_BUNDLE_KEY_ENCRYPTED);
@@ -2414,6 +2511,7 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                     LOG("reused %s (%zu B)", fname, sz);
                     continue;
                 }
+reuse_missed:
                 JCE_FREE(blob);
             }
         }
@@ -2585,7 +2683,10 @@ static int run_build_impl(const JceBundlePackOptions *opts)
                  * is thread-local) and successes would double-log when a job
                  * ran on the driver via the cooperative drain (audit Round-3
                  * P2). */
-                if (j->status.failed) {
+                if (j->status.failed && jce_media_source(j->vpath) != JCE_MEDIA_OTHER) {
+                    ERR("cannot cook %s: %s", j->vpath, j->status.err);
+                    bundle_errors = 1;
+                } else if (j->status.failed) {
                     pack_log_warn("cook %s failed (%s): %s — shipping raw",
                                   kind, j->vpath,
                                   j->status.err[0] ? j->status.err : "unknown");
@@ -2601,7 +2702,7 @@ static int run_build_impl(const JceBundlePackOptions *opts)
             entries[i].content_hash = XXH3_64bits(entries[i].raw,
                                                   entries[i].raw_size);
 
-        if (!validate_entry_addresses(entries + 1, actual - 1)) {
+        if (bundle_errors || !validate_entry_addresses(entries + 1, actual - 1)) {
             had_errors = 1;
             for (size_t i = 0; i < actual; ++i) {
                 JCE_FREE(entries[i].vpath);
@@ -2619,9 +2720,31 @@ static int run_build_impl(const JceBundlePackOptions *opts)
         char *mtext = jce_bundle_build_manifest(
             b, entries + 1, actual - 1, input_hash, catalog_version,
             enc_now, opts->cook_assets, opts->target_platform,
-            &dependency_edges, &mlen);
+            &dependency_edges,
+            ctx->project_identity_status == JCE_PROJECT_IDENTITY_VALID
+                ? ctx->project_id : NULL, &mlen);
         if (!mtext)
             die("cannot build bundle manifest");
+        if (ctx->project_identity_status == JCE_PROJECT_IDENTITY_VALID) {
+            char manifest_id[JCE_PROJECT_IDENTITY_CAPACITY];
+            const JceProjectIdentityStatus status =
+                jce_project_identity_parse_json(mtext, mlen,
+                    manifest_id, sizeof(manifest_id));
+            if (status != JCE_PROJECT_IDENTITY_VALID ||
+                strcmp(manifest_id, ctx->project_id) != 0) {
+                ERR("bundle manifest exceeds identity admission or lost project identity");
+                had_errors = 1;
+                JCE_FREE(mtext);
+                for (size_t i = 0; i < actual; ++i) {
+                    JCE_FREE(entries[i].vpath);
+                    JCE_FREE(entries[i].raw);
+                }
+                JCE_FREE(entries);
+                (void)jce_fs_host_remove_file(out_path);
+                (void)jce_fs_host_remove_file(sidecar_path);
+                continue;
+            }
+        }
         entries[manifest_slot].vpath    = pack_strdup(JCE_BUNDLE_MANIFEST_VPATH);
         entries[manifest_slot].raw      = (uint8_t *)mtext;
         entries[manifest_slot].raw_size = mlen;

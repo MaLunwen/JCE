@@ -86,6 +86,7 @@ char *jce_bundle_build_manifest(const Bundle *bundle,
                                 bool cooked,
                                 int target_platform,
                                 const JceBundleDependencyEdges *edges,
+                                const char *project_id,
                                 size_t *out_len);
 char *jce_bundle_build_sidecar(const char *manifest, size_t manifest_size,
                                uint64_t content_hash,

@@ -10,7 +10,7 @@
  * AUTHORITY BOUNDARY: this is the AUTHORING-format importer.  An input
  * that is ALREADY glTF belongs to cgltf (engine/src/renderer/jce_gltf_loader.c),
  * and pushing it back through here is a lossy round-trip: write_indexed_glb()
- * below emits POSITION/NORMAL/UV0 + a baseColorFactor material ONLY, so a
+ * below emits static vertex channels and a baseColorFactor material, so a
  * skin, an animation clip or a morph target that entered as glTF leaves as
  * bare geometry, and even the assimp glb2 exporter fallback re-encodes them
  * through assimp's own intermediate scene.  Callers must therefore decide
@@ -39,6 +39,7 @@ extern "C" {
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <assimp/material.h>
+#include <assimp/GltfMaterial.h>
 #include <assimp/config.h>
 
 #include <string>
@@ -613,7 +614,7 @@ static size_t generate_mesh_meshlets(const aiMesh *mesh, MeshMeshlets *out)
  * indexed mesh comes out as 1.5M verts == 1.5M identity indices), inflating the
  * shipped bundle 2-6x.  We bypass it: the meshopt pass above already leaves
  * each aiMesh welded + indexed, so we serialise that directly as an indexed
- * binary glTF.  Geometry (POSITION/NORMAL/TEXCOORD_0 + indices) + basic
+ * binary glTF. Geometry (POSITION/NORMAL/UV0-2/COLOR_0 + indices) + basic
  * baseColorFactor materials only.  Returns false (caller falls back to Assimp's
  * exporter) when the scene carries textures/embedded images, so textured models
  * keep their full material export. */
@@ -664,7 +665,6 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
         if (!me->HasPositions() || me->mNumVertices == 0 || me->mNumFaces == 0)
             continue;
         const bool     hn = me->HasNormals();
-        const bool     hu = me->HasTextureCoords(0);
         const uint32_t V  = me->mNumVertices;
 
         std::vector<uint32_t> idx;
@@ -703,7 +703,7 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
                    pos_bv, V, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
         int pos_ac = ac++;
 
-        int nrm_ac = -1, uv_ac = -1;
+        int nrm_ac = -1, uv_ac[3] = {-1, -1, -1}, color_ac = -1;
         if (hn) {
             jw_align4(bin); size_t off = bin.size();
             for (uint32_t v = 0; v < V; ++v) { float p[3] = { me->mNormals[v].x, me->mNormals[v].y, me->mNormals[v].z }; jw_put_bytes(bin, p, 12); }
@@ -711,27 +711,65 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
             int b_ = bv++; jacc += ','; jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5126,\"count\":%u,\"type\":\"VEC3\"}", b_, V);
             nrm_ac = ac++;
         }
-        if (hu) {
-            jw_align4(bin); size_t off = bin.size();
-            for (uint32_t v = 0; v < V; ++v) { float p[2] = { me->mTextureCoords[0][v].x, me->mTextureCoords[0][v].y }; jw_put_bytes(bin, p, 8); }
-            jbv += ','; jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%u,\"target\":34962}", off, V * 8u);
-            int b_ = bv++; jacc += ','; jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5126,\"count\":%u,\"type\":\"VEC2\"}", b_, V);
-            uv_ac = ac++;
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            if (!me->HasTextureCoords(channel)) continue;
+            jw_align4(bin);
+            const size_t off = bin.size();
+            for (uint32_t v = 0; v < V; ++v) {
+                const aiVector3D &uv = me->mTextureCoords[channel][v];
+                const float values[2] = {uv.x, uv.y};
+                jw_put_bytes(bin, values, sizeof(values));
+            }
+            jbv += ',';
+            jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%u,\"target\":34962}", off, V * 8u);
+            jacc += ',';
+            jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5126,\"count\":%u,\"type\":\"VEC2\"}", bv++, V);
+            uv_ac[channel] = ac++;
+        }
+        if (me->HasVertexColors(0)) {
+            jw_align4(bin);
+            const size_t off = bin.size();
+            for (uint32_t v = 0; v < V; ++v) {
+                const aiColor4D &color = me->mColors[0][v];
+                const float values[4] = {color.r, color.g, color.b, color.a};
+                jw_put_bytes(bin, values, sizeof(values));
+            }
+            jbv += ',';
+            jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%u,\"target\":34962}", off, V * 16u);
+            jacc += ',';
+            jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5126,\"count\":%u,\"type\":\"VEC4\"}", bv++, V);
+            color_ac = ac++;
         }
 
-        /* indices (LOD0 / base) */
-        jw_align4(bin); size_t ioff = bin.size();
-        jw_put_bytes(bin, idx.data(), idx.size() * 4);
-        jbv += ','; jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}", ioff, idx.size() * 4);
-        int idx_bv = bv++; jacc += ','; jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}", idx_bv, idx.size());
-        int idx_ac = ac++;
+        /* All three index streams address the same vertex buffer. In glTF
+         * the largest value of each index type is reserved for restart. */
+        const int index_type = V <= UINT8_MAX ? 5121 : (V <= UINT16_MAX ? 5123 : 5125);
+        auto write_index_accessor = [&](const std::vector<uint32_t> &values) {
+            jw_align4(bin);
+            const size_t offset = bin.size();
+            if (index_type == 5121) {
+                bin.insert(bin.end(), values.begin(), values.end());
+            } else if (index_type == 5123) {
+                bin.resize(offset + values.size() * sizeof(uint16_t));
+                uint8_t *bytes = bin.data() + offset;
+                for (uint32_t value : values) {
+                    *bytes++ = static_cast<uint8_t>(value);
+                    *bytes++ = static_cast<uint8_t>(value >> 8);
+                }
+            } else {
+                jw_put_bytes(bin, values.data(), values.size() * sizeof(uint32_t));
+            }
+            jbv += ',';
+            jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}",
+                       offset, bin.size() - offset);
+            jacc += ',';
+            jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":%d,\"count\":%zu,\"type\":\"SCALAR\"}",
+                       bv++, index_type, values.size());
+            return ac++;
+        };
+        const int idx_ac = write_index_accessor(idx);
 
-        /* LOD index accessors (additive — share this primitive's POSITION VB).
-         * Each captured level becomes a SCALAR uint32 index accessor; the
-         * accessor ids are listed in the primitive's JCE_lod extension so the
-         * runtime can bind the reduced index set at distance.  Validity: every
-         * LOD index references [0, V) (simplification only removes triangles /
-         * reuses surviving vertices), so they are valid against the base VB. */
+        /* Reduced index sets share the base POSITION accessor. */
         std::string jlod;          /* "acc,acc,..." for this primitive */
         if (mesh_lods) {
             const MeshLods &ml = mesh_lods[mi];
@@ -742,11 +780,7 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
                 bool in_range = true;
                 for (uint32_t v : li) { if (v >= V) { in_range = false; break; } }
                 if (!in_range) continue;
-                jw_align4(bin); size_t loff = bin.size();
-                jw_put_bytes(bin, li.data(), li.size() * 4);
-                jbv += ','; jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}", loff, li.size() * 4);
-                int l_bv = bv++; jacc += ','; jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}", l_bv, li.size());
-                int l_ac = ac++;
+                const int l_ac = write_index_accessor(li);
                 if (!jlod.empty()) jlod += ',';
                 jw_appendf(jlod, "%d", l_ac);
                 any_lod = true;
@@ -768,11 +802,7 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
             for (size_t k = 0; ok && k < mm.indices.size(); ++k)
                 if (mm.indices[k] >= V) ok = false;
             if (ok) {
-                jw_align4(bin); size_t aoff = bin.size();
-                jw_put_bytes(bin, mm.indices.data(), mm.indices.size() * 4);
-                jbv += ','; jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}", aoff, mm.indices.size() * 4);
-                int a_bv = bv++; jacc += ','; jw_appendf(jacc, "{\"bufferView\":%d,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}", a_bv, mm.indices.size());
-                int a_ac = ac++;
+                const int a_ac = write_index_accessor(mm.indices);
                 jw_align4(bin); size_t doff = bin.size();
                 jw_put_bytes(bin, mm.desc.data(), mm.desc.size() * 4);
                 jbv += ','; jw_appendf(jbv, "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu}", doff, mm.desc.size() * 4);
@@ -799,7 +829,10 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
         if (!jmesh.empty()) jmesh += ',';
         jw_appendf(jmesh, "{\"primitives\":[{\"attributes\":{\"POSITION\":%d", pos_ac);
         if (nrm_ac >= 0) jw_appendf(jmesh, ",\"NORMAL\":%d", nrm_ac);
-        if (uv_ac  >= 0) jw_appendf(jmesh, ",\"TEXCOORD_0\":%d", uv_ac);
+        for (unsigned channel = 0; channel < 3; ++channel)
+            if (uv_ac[channel] >= 0)
+                jw_appendf(jmesh, ",\"TEXCOORD_%u\":%d", channel, uv_ac[channel]);
+        if (color_ac >= 0) jw_appendf(jmesh, ",\"COLOR_0\":%d", color_ac);
         jw_appendf(jmesh, "},\"indices\":%d,\"material\":%u,\"mode\":4", idx_ac, me->mMaterialIndex);
         if (!jlod.empty() || !jml.empty()) {
             jmesh += ",\"extensions\":{";
@@ -823,22 +856,38 @@ static bool write_indexed_glb(const aiScene *scene, const MeshLods *mesh_lods,
 
     std::string jmat;
     for (unsigned i = 0; i < scene->mNumMaterials; ++i) {
+        const aiMaterial *material = scene->mMaterials[i];
         aiColor4D kd(1.f, 1.f, 1.f, 1.f);
-        aiGetMaterialColor(scene->mMaterials[i], AI_MATKEY_COLOR_DIFFUSE, &kd);
+        aiGetMaterialColor(material, AI_MATKEY_COLOR_DIFFUSE, &kd);
         /* Preserve two-sidedness: stylized content (tent canvas, foliage
          * cards) authors doubleSided=true; dropping it back-face-culls open
          * single-layer sheets into holes. */
         int two_sided = 0;
         {
             unsigned mx = 1;
-            aiGetMaterialIntegerArray(scene->mMaterials[i], AI_MATKEY_TWOSIDED,
+            aiGetMaterialIntegerArray(material, AI_MATKEY_TWOSIDED,
                                       &two_sided, &mx);
         }
         if (!jmat.empty()) jmat += ',';
         jw_appendf(jmat, "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[%.6g,%.6g,%.6g,%.6g],"
-                   "\"metallicFactor\":0.0,\"roughnessFactor\":1.0}%s}",
+                   "\"metallicFactor\":0.0,\"roughnessFactor\":1.0}%s",
                    kd.r, kd.g, kd.b, kd.a,
                    two_sided ? ",\"doubleSided\":true" : "");
+
+        aiString alpha_mode;
+        if (material->Get(AI_MATKEY_GLTF_ALPHAMODE, alpha_mode) == AI_SUCCESS) {
+            if (std::strcmp(alpha_mode.C_Str(), "BLEND") == 0) {
+                jmat += ",\"alphaMode\":\"BLEND\"";
+            } else if (std::strcmp(alpha_mode.C_Str(), "MASK") == 0) {
+                jmat += ",\"alphaMode\":\"MASK\"";
+                ai_real alpha_cutoff;
+                if (material->Get(AI_MATKEY_GLTF_ALPHACUTOFF, alpha_cutoff) == AI_SUCCESS &&
+                    std::isfinite(alpha_cutoff) && alpha_cutoff >= 0) {
+                    jw_appendf(jmat, ",\"alphaCutoff\":%.9g", (double)alpha_cutoff);
+                }
+            }
+        }
+        jmat += '}';
     }
 
     std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"jce-indexed-glb\"},";
@@ -1024,9 +1073,13 @@ extern "C" JCE_API int jce_bundle_convert_to_glb_ex(const uint8_t *src,
         return 0;
     }
 
-    /* Fallback: Assimp's validated glb2 exporter (binary glTF 2.0). */
+    /* The indexed writer consumes top-left UVs set by the import flags.
+     * Assimp's glb2 exporter expects its native bottom-left convention and
+     * flips V during serialization. Undo the import flip on the exporter's
+     * scene copy so both writers emit top-left UVs. */
     Assimp::Exporter exporter;
-    const aiExportDataBlob *blob = exporter.ExportToBlob(scene, "glb2");
+    const aiExportDataBlob *blob =
+        exporter.ExportToBlob(scene, "glb2", aiProcess_FlipUVs);
     if (!blob || blob->size == 0) {
         LOG_WARN(LOG_TAG, "assimp glb2 export failed: %s",
                  exporter.GetErrorString());

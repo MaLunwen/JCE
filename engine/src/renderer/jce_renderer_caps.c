@@ -13,7 +13,14 @@
 
 #include "jce_gpu_vendor.h"
 #include "jce_renderer_caps_internal.h"
+#if JCE_PLATFORM_APPLE
+#include <jce/os/platform/jce_library.h>
+#include "os/platform/jce_apple_vulkan_libraries.h"
+#endif
 #include "jce_renderer_web_api_internal.h"
+#if JCE_PLATFORM_WEB
+#include "os/platform/jce_web_launch_internal.h"
+#endif
 #if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
 #include "os/platform/jce_window_adapter_internal.h"
 #if defined(JCE_BGFX_XP_VULKAN) && JCE_BGFX_XP_VULKAN
@@ -192,12 +199,44 @@ JceRendererApiInfo jce_renderer_get_api_info(void)
     return s_api_info;
 }
 
+/* Populated by a single selected-device callback before bgfx_init returns.
+ * D3D feature levels are not API versions. Never reuse them on the next try. */
+static char s_device_description[96];
+static char s_feature_label[32];
+
+const char *jce_renderer_caps_device_description(void)
+{
+    return s_device_description;
+}
+
+void jce_renderer_caps_record_device(const char *payload)
+{
+    JceGraphicsApiVersion v;
+    JceRendererBackend b = s_api_info.backend;
+    if (!payload || !*payload || strlen(payload) >= sizeof(s_device_description)) return;
+    if (b == JCE_BACKEND_VULKAN && !strncmp(payload, "vulkan device=", 14)) {
+        JceGraphicsApiVersion instance;
+        if (!s_parse_version(payload, "device=", &v) || !v.major ||
+            !s_parse_version(payload, "instance=", &instance) || !instance.major) return;
+        s_api_info.runtime_version = v;
+        s_api_info.runtime_version_verified = true;
+    } else if ((b == JCE_BACKEND_D3D11 && !strncmp(payload, "d3d11 fl=", 9)) ||
+               (b == JCE_BACKEND_D3D12 && !strncmp(payload, "d3d12 fl=", 9))) {
+        if (!s_parse_version(payload, "fl=", &v) || v.major < 9 || v.major > 12 || v.minor > 3) return;
+        snprintf(s_feature_label, sizeof(s_feature_label), "%s FL %u_%u",
+                 jce_renderer_backend_name(b), (unsigned)v.major, (unsigned)v.minor);
+    } else return;
+    memcpy(s_device_description, payload, strlen(payload) + 1);
+}
+
 const char *jce_renderer_running_backend_name(void)
 {
     static char buf[48];
     (void)jce_renderer_caps_api_web_context_current();
     const char *base = bgfx_get_renderer_name(bgfx_get_renderer_type());
 
+    if (*s_feature_label) return s_feature_label;
+    if (!base) return "unknown";
     /* Only rewrite when we actually observed a version.  Inventing one from
      * the floor is the bug this function exists to end. */
     if (!s_api_info.runtime_version_verified ||
@@ -227,6 +266,7 @@ const char *jce_renderer_running_backend_name(void)
 
 void jce_renderer_caps_api_reset(void)
 {
+    s_device_description[0] = s_feature_label[0] = 0;
     memset(&s_web_api, 0, sizeof(s_web_api));
     jce_webgl_context_cache_reset_internal();
     memset(&s_api_info, 0, sizeof(s_api_info));
@@ -246,7 +286,7 @@ void jce_renderer_caps_api_begin_attempt(JceRendererBackend backend)
      *
      * Only for the same backend: a reading taken from the GL driver says
      * nothing about the Vulkan attempt that follows it down the chain. */
-    const bool carry = s_api_info.runtime_version_verified &&
+    const bool carry = !*s_device_description && s_api_info.runtime_version_verified &&
                        s_api_info.backend == backend;
     const JceGraphicsApiVersion api = s_api_info.runtime_version;
     const JceGraphicsApiVersion sl = s_api_info.shader_language_version;
@@ -286,6 +326,10 @@ bool jce_renderer_caps_api_publish_probe(JceRendererBackend backend,
 {
     JceGraphicsApiVersion version;
 
+    s_api_info.runtime_version_verified = false;
+    s_api_info.shader_language_version_verified = false;
+    s_api_info.runtime_version = s_api_version(0, 0, 0);
+    s_api_info.shader_language_version = s_api_version(0, 0, 0);
     s_api_info.backend = backend;
     s_api_info.minimum_version =
         jce_renderer_api_tier_minimum(backend, s_api_info.build_tier);
@@ -427,7 +471,13 @@ static JceGpuTier s_detect_tier(void)
      * them and still lands in LOW.  MEDIUM turns PBR and FXAA back on while
      * leaving SSAO/TAA gated on a discrete GPU, which is the right envelope for
      * both a modern phone and a desktop browser. */
-    if (backend == BGFX_RENDERER_TYPE_OPENGLES) {
+    bool capability_tier = backend == BGFX_RENDERER_TYPE_OPENGLES;
+#if JCE_PLATFORM_WEB
+    /* Browser backends see the same device with different privacy-limited adapter
+     * metadata. Use the same verified instancing and texture limits for both. */
+    capability_tier = capability_tier || backend == BGFX_RENDERER_TYPE_WEBGPU;
+#endif
+    if (capability_tier) {
         /* Discriminate ES 3 from ES 2 on the two caps this backend actually
          * advertises.  BGFX_CAPS_TEXTURE_2D_ARRAY was the obvious third test
          * and it is NOT reported under WebGL2 -- asking for it kept the web
@@ -435,8 +485,8 @@ static JceGpuTier s_detect_tier(void)
         const bool has_inst = (caps->supported & BGFX_CAPS_INSTANCING) != 0;
         const uint32_t maxtex = caps->limits.maxTextureSize;
         const bool es3_class = has_inst && maxtex >= 8192;
-        LOG_INFO(LOG_TAG, "GLES tier probe: instancing=%s max_tex=%u -> %s",
-                 has_inst ? "yes" : "no", maxtex,
+        LOG_INFO(LOG_TAG, "%s tier probe: instancing=%s max_tex=%u -> %s",
+                 backend == BGFX_RENDERER_TYPE_OPENGLES ? "GLES" : "WebGPU", has_inst ? "yes" : "no", maxtex,
                  es3_class ? "MEDIUM" : "LOW");
         return es3_class ? JCE_GPU_TIER_MEDIUM : JCE_GPU_TIER_LOW;
     }
@@ -594,6 +644,7 @@ JceRendererBackend jce_renderer_get_active_backend(void)
     case BGFX_RENDERER_TYPE_OPENGL:     return JCE_BACKEND_OPENGL;
     case BGFX_RENDERER_TYPE_OPENGLES:   return JCE_BACKEND_OPENGLES;
     case BGFX_RENDERER_TYPE_METAL:      return JCE_BACKEND_METAL;
+    case BGFX_RENDERER_TYPE_WEBGPU:     return JCE_BACKEND_WEBGPU;
     default:                            return JCE_BACKEND_AUTO;
     }
 }
@@ -748,6 +799,7 @@ const char *jce_renderer_backend_name(enum JceRendererBackend b)
     case JCE_BACKEND_D3D12:    return "D3D12";
     case JCE_BACKEND_VULKAN:   return "Vulkan";
     case JCE_BACKEND_METAL:    return "Metal";
+    case JCE_BACKEND_WEBGPU:   return "WebGPU";
     case JCE_BACKEND_OPENGL:   return "OpenGL";
     case JCE_BACKEND_OPENGLES: return "OpenGL ES";
     case JCE_BACKEND_NOOP:     return "Headless (NoOp)";
@@ -762,20 +814,44 @@ static enum JceRendererBackend s_from_bgfx(bgfx_renderer_type_t t)
     case BGFX_RENDERER_TYPE_DIRECT3D12: return JCE_BACKEND_D3D12;
     case BGFX_RENDERER_TYPE_VULKAN:     return JCE_BACKEND_VULKAN;
     case BGFX_RENDERER_TYPE_METAL:      return JCE_BACKEND_METAL;
+    case BGFX_RENDERER_TYPE_WEBGPU:     return JCE_BACKEND_WEBGPU;
     case BGFX_RENDERER_TYPE_OPENGL:     return JCE_BACKEND_OPENGL;
     case BGFX_RENDERER_TYPE_OPENGLES:   return JCE_BACKEND_OPENGLES;
     default:                            return JCE_BACKEND_AUTO;
     }
 }
 
+#if JCE_PLATFORM_APPLE
+bool jce_renderer_apple_vulkan_available(void)
+{
+    static const char *const libraries[] = {
+#if JCE_PLATFORM_IOS
+        JCE_APPLE_VULKAN_MOBILE_LIBRARIES
+#else
+        JCE_APPLE_VULKAN_DESKTOP_LIBRARIES
+#endif
+    };
+    for (size_t i = 0; i < sizeof(libraries)/sizeof(libraries[0]); ++i) {
+        JceLibrary lib = jce_library_open(libraries[i]);
+        if (!lib) continue;
+        bool ready = jce_library_symbol(lib, "vkGetInstanceProcAddr") &&
+                     jce_library_symbol(lib, "vkCreateInstance") &&
+                     jce_library_symbol(lib, "vkGetDeviceProcAddr") &&
+                     jce_library_symbol(lib, "vkEnumerateInstanceExtensionProperties") &&
+                     jce_library_symbol(lib, "vkEnumerateInstanceLayerProperties");
+        jce_library_close(lib);
+        if (ready) return true;
+    }
+    return false;
+}
+#endif
+
 int jce_renderer_caps_preferred_chain(enum JceRendererBackend *out, int max)
 {
     /* Single source of truth for per-platform preferred backend order.
-     * Ordered from PERFORMANCE → COMPATIBILITY: modern explicit APIs
-     * (D3D12 / Vulkan / Metal) come first because they have the lowest
-     * CPU overhead and the best driver paths on current hardware;
-     * older APIs (D3D11 / OpenGL / OpenGL ES) are listed last as
-     * broadly-compatible safety nets.  When every backend in this list
+     * Each platform prioritizes its preferred graphics API and supplies
+     * compatibility choices in order. Windows tries both Direct3D versions
+     * before its portable backends. When every backend in this list
      * fails to bgfx_init(), jce_renderer_create() returns NULL and the
      * engine drops to the SDL software renderer (the blue/orange
      * info-panel UI in jce_renderer_render_fallback_frame()).
@@ -785,40 +861,27 @@ int jce_renderer_caps_preferred_chain(enum JceRendererBackend *out, int max)
      * actually built on this platform):
      *
      *   Windows : dx11 spv glsl  → D3D12 D3D11 Vulkan OpenGL
-     *   macOS   : mtl  spv       → Metal Vulkan
-     *   iOS/tvOS: mtl  spv       → Metal Vulkan
+     *   macOS   : mtl  spv glsl  → Metal Vulkan OpenGL
+     *   iOS/tvOS: mtl  spv essl  → Metal Vulkan OpenGLES
      *   Linux   : spv  glsl      → Vulkan OpenGL
      *   Android : essl spv       → Vulkan OpenGLES
-     *   Web     : essl           → OpenGLES
+     *   Web     : [wgsl] essl    → [WebGPU] WebGL 2
      *
      * jce_renderer.c::get_platform_fallback_chain() also calls this
      * (then converts to bgfx_renderer_type_t) so runtime fallback,
      * UI dropdown and shader compilation all stay in lock-step. */
     static const enum JceRendererBackend chain[] = {
 #if JCE_PLATFORM_WINDOWS
-        /* D3D12 (lowest overhead, modern PSO model) →
-         * D3D11  (mature, broadest driver compatibility — the industry
-         *         first fallback: UE5 and Unity both fall from D3D12 to
-         *         D3D11, never to Vulkan, because on Windows a machine
-         *         that fails D3D12 almost always still has a solid D3D11
-         *         path while Vulkan driver quality varies wildly) →
-         * Vulkan (modern explicit API; on Windows it is the exotic
-         *         option — kept ahead of GL but behind both D3D tiers) →
-         * OpenGL (final compatibility fallback). */
         JCE_BACKEND_D3D12, JCE_BACKEND_D3D11, JCE_BACKEND_VULKAN, JCE_BACKEND_OPENGL,
-#elif JCE_PLATFORM_APPLE
-        /* Metal (native, best perf) → Vulkan via MoltenVK (compat).
-         * Apple deprecated desktop OpenGL; bgfx ships with
-         * BGFX_CONFIG_RENDERER_OPENGL=0 on macOS and never reports
-         * BGFX_RENDERER_TYPE_OPENGL.  Listing it here would only
-         * pollute the editor preference dropdown with an unsupported
-         * entry, so we omit GL on Apple platforms. */
-        JCE_BACKEND_METAL, JCE_BACKEND_VULKAN,
+#elif JCE_PLATFORM_MACOS
+        JCE_BACKEND_METAL, JCE_BACKEND_VULKAN, JCE_BACKEND_OPENGL,
+#elif JCE_PLATFORM_IOS || JCE_PLATFORM_TVOS
+        JCE_BACKEND_METAL, JCE_BACKEND_VULKAN, JCE_BACKEND_OPENGLES,
 #elif JCE_PLATFORM_ANDROID
         /* Vulkan (modern, perf) → OpenGL ES (universal compat). */
         JCE_BACKEND_VULKAN, JCE_BACKEND_OPENGLES,
 #elif JCE_PLATFORM_WEB
-        JCE_BACKEND_OPENGLES,
+        JCE_BACKEND_WEBGPU, JCE_BACKEND_OPENGLES,
 #elif JCE_PLATFORM_LINUX
         /* Vulkan (modern, perf) → OpenGL (compat). */
         JCE_BACKEND_VULKAN, JCE_BACKEND_OPENGL,
@@ -890,6 +953,12 @@ int jce_renderer_caps_list_backends(enum JceRendererBackend *out, int max)
             enum JceRendererBackend b = s_from_bgfx(supported[i]);
             if (b == JCE_BACKEND_AUTO) continue;
             if (b != pref[p]) continue;
+#if JCE_PLATFORM_APPLE
+            if (b == JCE_BACKEND_VULKAN && !jce_renderer_apple_vulkan_available()) continue;
+#endif
+#if JCE_PLATFORM_WEB
+            if (b == JCE_BACKEND_WEBGPU && !jce_web_has_gpu_api()) continue;
+#endif
 #if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
             if (!xp_backend_meets_host_requirements(supported[i])) continue;
 #endif

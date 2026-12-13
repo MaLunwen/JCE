@@ -1,12 +1,15 @@
 """CPU-only controls for v0.14.9 CI #61 compiler/build-output regressions.
 
 These exercise the real C boot wire using a host C99 compiler when available,
-and mock only the .NET invocation/output location. They do not claim full JCE
-builds, runtime C# loading, or native GUI execution.
+and mock only the .NET invocation/output location. Workflow controls load the
+actual YAML and execute its summary shell with explicit outcome inputs; they
+do not claim a hosted Actions run, full JCE build or native GUI execution.
 """
 from __future__ import annotations
 
 import importlib.util
+import copy
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
@@ -14,6 +17,11 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -167,6 +175,149 @@ class CiExitCodeControls(unittest.TestCase):
         self.assertIn("      - name: Build Java managed scripting artifacts\n"
                       "        run: python scripting/java/build_java.py", workflow)
         self.assertNotIn("      - name: Build managed scripting artifacts\n        run: |", workflow)
+
+
+class CiSourceGateControls(unittest.TestCase):
+    GATES = {
+        "full_lint": ("FULL_LINT_OUTCOME", "Full lint"),
+        "audit_units": ("AUDIT_UNITS_OUTCOME", "Audit tests"),
+        "arch_audit": ("ARCH_AUDIT_OUTCOME", "Architecture audit"),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        if yaml is None:
+            raise unittest.SkipTest("UNAVAILABLE: PyYAML required for actual CI workflow controls")
+        # BaseLoader keeps GitHub's `on` key and scalars literal; PyYAML's
+        # YAML 1.1 SafeLoader would turn that key into boolean True.
+        cls.workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(
+            encoding="utf-8"), Loader=yaml.BaseLoader)
+
+    def _steps(self, workflow):
+        steps = workflow["jobs"]["lint"]["steps"]
+        ids = [step["id"] for step in steps if "id" in step]
+        self.assertEqual(len(ids), len(set(ids)), "CI step IDs must remain unique")
+        return steps, {step["id"]: step for step in steps if "id" in step}
+
+    def _assert_admission(self, workflow):
+        self.assertEqual(set(workflow["on"]),
+                         {"push", "pull_request", "schedule", "workflow_dispatch"})
+        self.assertNotIn("if", workflow["jobs"]["lint"])
+        steps, named = self._steps(workflow)
+        prerequisites = [step for step in steps
+                         if step.get("name") == "Install lint test prerequisites"]
+        self.assertEqual(len(prerequisites), 1)
+        prerequisite = prerequisites[0]
+        self.assertNotIn("if", prerequisite)
+        self.assertIn('"PyYAML>=6,<7"', prerequisite["run"])
+        self.assertIn('"conan>=2.0,<3"', prerequisite["run"])
+        self.assertIn("conan profile detect --force", prerequisite["run"])
+        first_consumer = next(step for step in steps if
+            "test_ci_v0149_build_blockers.py" in step.get("run", ""))
+        self.assertLess(steps.index(prerequisite), steps.index(first_consumer))
+        for gate in self.GATES:
+            # This status function permits collection after earlier failures
+            # on every event, while respecting cancellation of obsolete runs.
+            self.assertEqual(named[gate].get("if"), "${{ !cancelled() }}")
+            self.assertEqual(named[gate].get("continue-on-error"), "true")
+            self.assertLess(steps.index(prerequisite), steps.index(named[gate]))
+
+    def _summary(self):
+        steps, named = self._steps(self.workflow)
+        summary = named["source_gate_summary"]
+        self.assertIs(summary, steps[-1])
+        self.assertEqual(summary["if"], "${{ always() }}")
+        self.assertEqual(summary["shell"], "bash")
+        self.assertNotIn("continue-on-error", summary)
+        for gate, (variable, _) in self.GATES.items():
+            self.assertEqual(summary["env"][variable], "${{ steps." + gate + ".outcome }}")
+            self.assertLess(steps.index(named[gate]), steps.index(summary))
+        return summary
+
+    def _run_summary(self, summary, outcomes):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("UNAVAILABLE: bash required to execute the actual CI summary shell")
+        base = ROOT / "build/tests/ci-source-gate-controls"
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as temporary:
+            directory = Path(temporary)
+            script = directory / "summary.sh"
+            script.write_text(summary["run"], encoding="utf-8", newline="\n")
+            output = directory / "summary.md"
+            environment = os.environ.copy()
+            environment["GITHUB_STEP_SUMMARY"] = str(output)
+            for gate, (variable, _) in self.GATES.items():
+                self.assertEqual(summary["env"][variable], "${{ steps." + gate + ".outcome }}")
+                environment.pop(variable, None)
+                if gate in outcomes:
+                    environment[variable] = outcomes[gate]
+            result = subprocess.run([bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
+                cwd=directory, env=environment, capture_output=True, text=True)
+            self.assertTrue(output.is_file(), result.stdout + result.stderr)
+            return result, output.read_text(encoding="utf-8")
+
+    def _assert_summary_result(self, result, text, outcomes, expected):
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        for gate, (_, label) in self.GATES.items():
+            self.assertIn(label + ": " + (outcomes.get(gate) or "missing"), text)
+        if expected:
+            self.assertIn("::error title=JCE source gates::", result.stdout)
+        else:
+            self.assertNotIn("::error", result.stdout + result.stderr)
+
+    def test_full_source_gates_and_prerequisites_are_admitted_on_every_event(self):
+        self._assert_admission(self.workflow)
+
+    def test_former_nightly_only_gate_is_rejected(self):
+        for gate in self.GATES:
+            with self.subTest(gate=gate):
+                mutant = copy.deepcopy(self.workflow)
+                _, named = self._steps(mutant)
+                named[gate]["if"] = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+                with self.assertRaises(AssertionError):
+                    self._assert_admission(mutant)
+
+    def test_actual_summary_accepts_only_all_successful_outcomes(self):
+        outcomes = dict.fromkeys(self.GATES, "success")
+        result, text = self._run_summary(self._summary(), outcomes)
+        self._assert_summary_result(result, text, outcomes, 0)
+
+    def test_actual_summary_rejects_failure_skipped_cancelled_empty_and_missing(self):
+        summary = self._summary()
+        for gate in self.GATES:
+            for outcome in ("failure", "skipped", "cancelled", "", "unknown", None):
+                with self.subTest(gate=gate, outcome=outcome):
+                    outcomes = dict.fromkeys(self.GATES, "success")
+                    if outcome is None:
+                        del outcomes[gate]
+                    else:
+                        outcomes[gate] = outcome
+                    result, text = self._run_summary(summary, outcomes)
+                    self._assert_summary_result(result, text, outcomes, 1)
+        result, text = self._run_summary(summary, {})
+        self._assert_summary_result(result, text, {}, 1)
+
+    def test_warning_only_summary_cannot_pass_the_failure_control(self):
+        mutant = copy.deepcopy(self._summary())
+        self.assertEqual(mutant["run"].count("exit 1"), 1)
+        mutant["run"] = mutant["run"].replace("exit 1", ":", 1).replace(
+            "::error title=JCE source gates::", "::warning title=JCE source gates::", 1)
+        outcomes = dict.fromkeys(self.GATES, "success")
+        outcomes["full_lint"] = "failure"
+        result, text = self._run_summary(mutant, outcomes)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning title=JCE source gates::", result.stdout)
+        with self.assertRaises(AssertionError):
+            self._assert_summary_result(result, text, outcomes, 1)
+
+    def test_native_jobs_remain_independent_and_scheduled_runs_do_not_cancel_pushes(self):
+        for name in ("build", "sdk-consumer", "unit-tests"):
+            needs = self.workflow["jobs"][name]["needs"]
+            self.assertEqual(needs, "changes" if name == "sdk-consumer" else ["changes"])
+        group = self.workflow["concurrency"]["group"]
+        self.assertIn("github.event_name == 'schedule' && 'nightly' || 'interactive'", group)
+        self.assertEqual(self.workflow["concurrency"]["cancel-in-progress"], "true")
 
 
 if __name__ == "__main__":

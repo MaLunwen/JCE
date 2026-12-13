@@ -6,10 +6,38 @@
   "source": "https://github.com/lxgw/LxgwWenKai/releases/download/v1.522/LXGWWenKai-Regular.ttf",
   "source_sha256": "39ad71264b588165b469e35e6afb162a378dacd1f95348160240ba9038ac3009",
   "license": "OFL-1.1",
-  "bytes": 2684844,
-  "sha256": "72ec3c0f59ff4ace2daaf9a8aa091094ed10029932fbf82be7f3a37316af5fc7",
-  "codepoints": 6869,
-  "glyphs": 6975,
+  "bytes": 2687692,
+  "sha256": "97bc34956e3dc5eb57cb22c31762e9503b123d727db9ccdbbc8a482ce2eea663",
+  "codepoints": 6878,
+  "glyphs": 6984,
   "coverage": "Editor translations, GB2312 level one and selected UI symbols",
-  "modified": true
+  "modified": true,
+  "extension": {
+    "base_sha256": "72ec3c0f59ff4ace2daaf9a8aa091094ed10029932fbf82be7f3a37316af5fc7",
+    "source": "https://github.com/notofonts/noto-cjk",
+    "source_file": "NotoSansCJK-Regular.ttc",
+    "source_version": "2.004",
+    "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+    "source_faces": {
+      "NotoSansCJKjp-Regular": [
+        "U+8B1B"
+      ],
+      "NotoSansCJKkr-Regular": [
+        "U+BBFC",
+        "U+D004",
+        "U+C695",
+        "U+C232"
+      ],
+      "NotoSansCJKtc-Regular": [
+        "U+9472",
+        "U+64F1",
+        "U+79AE",
+        "U+9928"
+      ]
+    },
+    "license": "OFL-1.1",
+    "tool": "tools/assets/extend_stock_cjk.py",
+    "fonttools_version": "4.61.1",
+    "conversion": "CFF to unhinted quadratic TrueType; maximum approximation error 1 design unit before integer rounding"
+  }
 }

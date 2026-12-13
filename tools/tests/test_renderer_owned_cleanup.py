@@ -23,7 +23,9 @@ class RendererCleanupTests(unittest.TestCase):
         required = {"program_text_sdf", "u_sdf_params", "u_sdf_outline", "u_sdf_shadow_offset", "u_sdf_shadow_color"}
         owned = (ROOT / "engine/src/renderer/jce_shader_set_owned_internal.h").read_text(encoding="utf-8")
         members = set(re.findall(r"X\(\w+, (\w+)\)", owned))
-        fields = sorted(set(re.findall(r"r->(\w+)", cleanup)) | required | members)
+        uniform_banks = ("custom_model", "fixed_point_overflow")
+        fields = sorted((set(re.findall(r"r->(\w+)", cleanup)) | required | members)
+                        - set(uniform_banks))
         snapshot_start = source.index("static JceShaderSet renderer_owned_shader_set(")
         snapshot_end = source.index("\nbool jce_renderer_reload_shaders_fs", snapshot_start)
         snapshot = source[snapshot_start:snapshot_end]
@@ -33,18 +35,27 @@ class RendererCleanupTests(unittest.TestCase):
             '#include "renderer/jce_shader_set_owned_internal.h"',
             "typedef JceShaderHandle bgfx_uniform_handle_t;",
             "typedef struct {" + "".join("JceShaderHandle " + f + ";" for f in fields) +
+            "".join(f"struct {{JceShaderHandle uniform;bool allocated;}} {bank};"
+                    for bank in uniform_banks) +
             "JceShaderHandle program_variant[JCE_SHADER_VARIANT_COUNT][JCE_SHADER_KEY_COUNT];} JceRenderer;",
-            "static bool s_dbg_text_enabled;static unsigned programs,uniforms;",
+            "static bool s_dbg_text_enabled;static unsigned programs,uniforms,overflow_uniforms;",
             "void jce_shader_program_destroy(JceShaderHandle p){assert(p.idx==42||p.idx==47||p.idx==0);programs++;}",
             snapshot,
-            "static void bgfx_destroy_uniform(bgfx_uniform_handle_t u){assert(u.idx>=43&&u.idx<=46);uniforms++;}",
+            "static void bgfx_destroy_uniform(bgfx_uniform_handle_t u){"
+            "assert(u.idx==0||(u.idx>=43&&u.idx<=46)||u.idx==48);"
+            "uniforms++;if(u.idx==48)overflow_uniforms++;}",
             "static void cleanup(JceRenderer *r){" + cleanup + "}",
             "int main(void){JceRenderer r;memset(&r,255,sizeof r);r.program_text_sdf.idx=42;",
             "r.u_sdf_params.idx=43;r.u_sdf_outline.idx=44;r.u_sdf_shadow_offset.idx=45;r.u_sdf_shadow_color.idx=46;",
             "r.program_variant[0][0].idx=42;r.program_variant[1][0].idx=47;",
             "r.program_variant[1][1].idx=47;r.program.idx=0;",
-            "cleanup(&r);assert(programs==3&&uniforms==4);memset(&r,255,sizeof r);",
-            "cleanup(&r);assert(programs==3&&uniforms==4);puts(\"Renderer owned cleanup PASS\");return 0;}"
+            "r.custom_model.allocated=true;r.custom_model.uniform.idx=0;",
+            "r.fixed_point_overflow.allocated=true;r.fixed_point_overflow.uniform.idx=48;",
+            "cleanup(&r);assert(programs==3&&uniforms==6&&overflow_uniforms==1);",
+            "memset(&r,255,sizeof r);",
+            "r.custom_model.allocated=false;r.fixed_point_overflow.allocated=false;",
+            "cleanup(&r);assert(programs==3&&uniforms==6&&overflow_uniforms==1);"
+            "puts(\"Renderer owned cleanup PASS\");return 0;}"
         ])
         base = ROOT / "build/tests/renderer-cleanup-tests"
         base.mkdir(parents=True, exist_ok=True)

@@ -48,6 +48,7 @@
 #include <jce/middleware/scene/jce_scene.h>
 
 #include "unity.h"
+#include <flecs.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -368,6 +369,81 @@ static void test_solving_writes_nothing(void)
     jce_scene_destroy(s);
 }
 
+static void test_local_scale_invalidates_only_for_a_changed_value(void)
+{
+    JceScene *s = jce_scene_create();
+    TEST_ASSERT_NOT_NULL(s);
+    JceEntity parent = spawn(s, "parent", trs(1, 0, 0, ident_q(), 1));
+    JceEntity child = spawn(s, "child", trs(2, 0, 0, ident_q(), 1));
+    jce_scene_set_parent(s, child, parent);
+    uint64_t generation = jce_scene_get_xform_counter(s);
+    jce_scene_set_local_scale(s, parent, jce_v3(1, 1, 1));
+    TEST_ASSERT_EQUAL_UINT64(generation, jce_scene_get_xform_counter(s));
+    jce_scene_set_local_scale(s, parent, jce_v3(-3, 4, 2));
+    TEST_ASSERT_TRUE(generation != jce_scene_get_xform_counter(s));
+    jce_mat4 world = jce_scene_get_world_matrix(s, child);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, -5.0f, world.col[3].x);
+    jce_scene_set_local_scale(s, parent, jce_v3(0, 4, 2));
+    generation = jce_scene_get_xform_counter(s);
+    const uint32_t negative_zero_bits = 0x80000000u;
+    jce_vec3 signed_scale = jce_v3(0, 4, 2);
+    memcpy(&signed_scale.x, &negative_zero_bits, sizeof(float));
+    jce_scene_set_local_scale(s, parent, signed_scale);
+    TEST_ASSERT_TRUE(generation != jce_scene_get_xform_counter(s));
+    TEST_ASSERT_EQUAL_MEMORY(&negative_zero_bits, &jce_scene_get_transform(s, parent)->scale.x, sizeof(float));
+    jce_scene_remove_transform(s, parent);
+    generation = jce_scene_get_xform_counter(s);
+    jce_scene_set_local_scale(s, parent, signed_scale);
+    TEST_ASSERT_FALSE(jce_scene_has_transform(s, parent));
+    TEST_ASSERT_EQUAL_UINT64(generation, jce_scene_get_xform_counter(s));
+    jce_scene_destroy(s);
+}
+
+static void test_local_transform_updates_only_changed_snapshots(void)
+{
+    JceScene *s = jce_scene_create();
+    JceTransform pose = trs(0, 0, 0, ident_q(), 1);
+    JceEntity parent = spawn(s, "parent", pose);
+    JceEntity child = spawn(s, "child", trs(2, 0, 0, ident_q(), 1));
+    jce_scene_set_parent(s, child, parent);
+    uint64_t before = jce_scene_get_xform_counter(s);
+    TEST_ASSERT_TRUE(jce_scene_update_local_transform(s, parent, &pose));
+    TEST_ASSERT_EQUAL_UINT64(before, jce_scene_get_xform_counter(s));
+    const uint32_t negative_zero = UINT32_C(0x80000000);
+    memcpy(&pose.position.y, &negative_zero, sizeof(float));
+    TEST_ASSERT_TRUE(jce_scene_update_local_transform(s, parent, &pose));
+    TEST_ASSERT_TRUE(before != jce_scene_get_xform_counter(s));
+    pose.scale.x = -2;
+    pose.position.x = 1;
+    TEST_ASSERT_TRUE(jce_scene_update_local_transform(s, parent, &pose));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, -3, jce_scene_get_world_matrix(s, child).col[3].x);
+    JceTransform *stored = jce_scene_get_transform(s, parent);
+    stored->position.x = 5;
+    TEST_ASSERT_TRUE(jce_scene_update_local_transform(s, parent, stored));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 1, jce_scene_get_world_matrix(s, child).col[3].x);
+    jce_scene_remove_transform(s, parent);
+    TEST_ASSERT_FALSE(jce_scene_update_local_transform(s, parent, &pose));
+    TEST_ASSERT_FALSE(jce_scene_has_transform(s, parent));
+    jce_scene_destroy(s);
+}
+
+static void test_deferred_local_transform_restores_the_prior_value(void)
+{
+    JceScene *s = jce_scene_create();
+    JceTransform original = trs(1, 0, 0, ident_q(), 1);
+    JceTransform changed = original;
+    changed.position.x = 17;
+    JceEntity entity = spawn(s, "queued", original);
+    ecs_world_t *world = jce_scene_get_world(s);
+    ecs_defer_begin(world);
+    bool first = jce_scene_update_local_transform(s, entity, &changed);
+    bool second = jce_scene_update_local_transform(s, entity, &original);
+    ecs_defer_end(world);
+    TEST_ASSERT_TRUE(first && second);
+    TEST_ASSERT_EQUAL_MEMORY(&original, jce_scene_get_transform(s, entity), sizeof original);
+    jce_scene_destroy(s);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -378,5 +454,8 @@ int main(void)
     RUN_TEST(test_a_zero_scaled_parent_yields_a_finite_pose);
     RUN_TEST(test_set_does_not_touch_scale);
     RUN_TEST(test_solving_writes_nothing);
+    RUN_TEST(test_local_scale_invalidates_only_for_a_changed_value);
+    RUN_TEST(test_local_transform_updates_only_changed_snapshots);
+    RUN_TEST(test_deferred_local_transform_restores_the_prior_value);
     return UNITY_END();
 }

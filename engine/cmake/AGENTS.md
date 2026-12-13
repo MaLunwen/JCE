@@ -5,6 +5,11 @@ installed consumer contracts belong to cmake/ and follow cmake/AGENTS.md.
 Original third-party packages and cached sources remain immutable; acquisition
 uses the existing verified vendor owner rather than copied source patches.
 
+FDK-AAC stays in the merged archive. Its upstream subdirectory must be
+EXCLUDE_FROM_ALL so standalone codec files never enter the SDK install.
+Preserve independently installed files in shared prefixes. The isolated
+controls in tools/tests/test_sdk_codec_install.py exercise both cases.
+
 Archive target metadata is emitted by cmake/JCESDKTarget.cmake from the actual
 compiler and owned library properties. Publish it beside the selected
 lib/<CONFIG> archives after the generated CRT/schema check. Additive installs

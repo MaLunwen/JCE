@@ -3,6 +3,9 @@
 These invoke the existing dependency gate, not a compiler, packer or GPU.
 """
 import copy
+import io
+import json
+from contextlib import redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
@@ -77,6 +80,97 @@ class HostPakDependencyOwnership(unittest.TestCase):
                 violations = gate.check_includes(self.rules)
         self.assertEqual({item['dep'] for item in violations}, {'sdl_image', 'cjson'})
         self.assertTrue(all(item['file'] == 'tools/bypass.c' for item in violations))
+
+
+    def _scan_json_fixture(self, sources, missing_matrix=False):
+        # Keep new gate workspaces with the other generated test products.
+        directory_root = ROOT / 'build/tests'
+        directory_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='json-parser-owner-',
+                                         dir=directory_root) as directory:
+            root = Path(directory)
+            for relative, source in sources.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding='utf-8')
+            matrix = root / 'contracts/absent.yml' if missing_matrix else gate.OWNERSHIP_FILE
+            output = io.StringIO()
+            with patch.object(gate, 'REPO_ROOT', root), \
+                    patch.object(gate, 'SCAN_ROOTS', ['engine/src']), \
+                    patch.object(gate, 'CMAKE_FILES', []), \
+                    patch.object(gate, 'OWNERSHIP_FILE', matrix), \
+                    patch.object(sys, 'argv', ['dependency-boundaries', '--json']), \
+                    redirect_stdout(output):
+                status = gate.main()
+            report = json.loads(output.getvalue())
+            return status, report.get('violations', []) if isinstance(report, dict) else report
+
+    def test_json_parser_owner_accepts_core_and_existing_node_bridge(self):
+        calls = ('cJSON_Parse(text);\ncJSON_ParseWithOpts(text, &end, 0);\n'
+                 'cJSON_ParseWithLength(text, size);\n'
+                 'cJSON_ParseWithLengthOpts(text, size, &end, 0);\n')
+        bridge = ('#include <cjson/cJSON.h>\n'
+                  'cJSON *copy = cJSON_Duplicate(node, 1);\n'
+                  'cJSON_ReplaceItemInObjectCaseSensitive(root, "value", copy);\n')
+        status, violations = self._scan_json_fixture({
+            'engine/src/os/core/jce_json.c': calls,
+            'engine/src/resource/jce_bundle_loader.c': bridge,
+        })
+        self.assertEqual(status, 0, violations)
+        self.assertEqual(violations, [])
+
+    def test_json_parser_owner_rejects_include_whitelisted_raw_parsing(self):
+        bridge = ('#include <cjson/cJSON.h>\n'
+                  'cJSON *a = cJSON_Parse(text);\n'
+                  'cJSON *b = cJSON_ParseWithOpts(text, &end, 0);\n'
+                  'cJSON *c = cJSON_ParseWithLength(text, size);\n'
+                  'cJSON *d = cJSON_ParseWithLengthOpts(text, size, &end, 0);\n')
+        status, violations = self._scan_json_fixture({
+            'engine/src/resource/jce_bundle_loader.c': bridge,
+        })
+        self.assertEqual(status, 1, violations)
+        self.assertEqual(len(violations), 4, violations)
+        self.assertTrue(all(item['kind'] == 'json-parse' and
+                            item['dep'] == 'cjson' and
+                            item['file'] == 'engine/src/resource/jce_bundle_loader.c'
+                            for item in violations), violations)
+        self.assertEqual([item['line'] for item in violations], [2, 3, 4, 5])
+
+    def test_json_parser_owner_ignores_prose_and_keeps_real_call_line(self):
+        lines = [
+            '#include <cjson/cJSON.h>',
+            '// cJSON_Parse(comment);',
+            '/* cJSON_ParseWithOpts(block, &end, 0);',
+            '   cJSON_ParseWithLength(block, size); */',
+            'const char *ordinary = "cJSON_Parse(quoted)";',
+            "const char escaped = '\\\'';",
+            'const char *raw = u8R"note(cJSON_Parse(raw);',
+            'cJSON_ParseWithLengthOpts(raw, size, &end, 0);)note";',
+            'cJSON *actual = cJSON_ParseWithLength /* explanation */ (text, size);',
+        ]
+        status, violations = self._scan_json_fixture({
+            'engine/src/resource/jce_bundle_loader.c': '\n'.join(lines) + '\n',
+        })
+        self.assertEqual(status, 1, violations)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertEqual(violations[0]['kind'], 'json-parse')
+        self.assertEqual(violations[0]['line'], len(lines))
+
+    def test_json_parser_owner_is_exact_file_not_same_basename(self):
+        status, violations = self._scan_json_fixture({
+            'engine/src/resource/jce_json.c': 'cJSON_Parse(text);\n',
+        })
+        self.assertEqual(status, 1, violations)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertEqual(violations[0]['kind'], 'json-parse')
+
+    def test_json_parser_owner_remains_active_without_optional_matrix(self):
+        status, violations = self._scan_json_fixture({
+            'engine/src/resource/jce_bundle_loader.c': 'cJSON_Parse(text);\n',
+        }, missing_matrix=True)
+        self.assertEqual(status, 1, violations)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertEqual(violations[0]['kind'], 'json-parse')
 
 
 if __name__ == '__main__':

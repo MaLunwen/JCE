@@ -7,8 +7,11 @@
 #include "core/jce_editor_config.h"
 #include "core/jce_editor_renderer_startup.h"
 #include "core/jce_editor_viewport_work.h"
+#include <cmath>
 #include "core/jce_editor_game_input_bridge.h"
+#include "core/jce_editor_game_ui_diag.h"
 #include "core/jce_editor_play_input_owner.h"
+#include "core/jce_editor_gameplay_input.h"
 #include "core/jce_editor_i18n.h"
 #include "core/jce_editor_kpi_game_capture.h"
 #include "core/jce_editor_project_state.h"
@@ -119,34 +122,11 @@ static float gv_pad_value(const JceInputActions *map, const char *name)
     return jce_action_value_device(map, id, JCE_DEVICE_GAMEPAD);
 }
 
-/* The keyboard a Play SCRIPT may read, which is not the same question as the
- * keyboard the editor's own camera may read.
- *
- * The capture gate is right for a person: without it a Play script would read
- * keys the user is typing into another panel.  It is wrong for a REPLAYED
- * session, and for exactly the reason this file already gives one paragraph
- * down about gamepads -- "a pad has no cursor and cannot click into
- * anything".  Neither does a .jirc file.  With JCE_INPUT_REPLAY set there is
- * no user, no other panel, and nothing to protect; gating on capture there
- * means the shipped runtime replays an input file and the editor silently
- * does not, from the same scene and the same file.
- *
- * And the thing the gate protects against cannot happen during a replay:
- * jce_input_replay_tick() OVERWRITES the engine's input with the file's frame
- * every tick (jce_engine.c:1984), so what Play reads is the recording, not
- * whatever the user is typing into the Inspector.  The keys that worried the
- * gate are not in that object to be read.
- *
- * Measured before it was written: editor Play drove the snake straight into
- * the wall while the shipped runtime turned, on the same 1800-frame input. */
+/* Physical keyboard borrow only. Current replay is sampled by the Play
+ * precommit owner; a requested replay path never grants Inspector input. */
 static struct JceInput *gv_script_keyboard(bool kb)
 {
-    static int s_replay = -1;
-    if (s_replay < 0) {
-        const char *e = getenv("JCE_INPUT_REPLAY");
-        s_replay = (e && e[0]) ? 1 : 0;
-    }
-    struct JceInput *in = (kb || s_replay) ? jce_editor_engine_input() : NULL;
+    struct JceInput *in = kb ? jce_editor_engine_input() : NULL;
     /* Said once, because "the runtime was handed no keyboard" and "this code
      * never ran" produce the same silence downstream -- and this function was
      * added to fix exactly that class of bug. */
@@ -154,8 +134,8 @@ static struct JceInput *gv_script_keyboard(bool kb)
     if (!s_said) {
         s_said = 1;
         LOG_INFO("editor.play",
-                 "script keyboard: capture=%d replay=%d -> %s",
-                 kb ? 1 : 0, s_replay, in ? "engine input" : "NULL");
+                 "physical script keyboard: capture=%d -> %s; replay is sampled before Runtime commit",
+                 kb ? 1 : 0, in ? "engine input" : "NULL");
     }
     return in;
 }
@@ -648,7 +628,8 @@ void jce_editor_panel_game_view_content(void)
     /* ── Embedded game viewport ──────────────────────────────────── */
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    if (avail.x <= 0.0f || avail.y <= 0.0f) {
+    if (!std::isfinite(avail.x) || !std::isfinite(avail.y) ||
+        avail.x <= 0.0f || avail.y <= 0.0f) {
         jce_editor_game_render_observation_policy(
             static_cast<uint32_t>(JceEditorViewportPolicyReason::InvalidLayout));
         jce_editor_viewport_policy_trace("editor.game.policy", JceEditorViewportPolicyReason::InvalidLayout);
@@ -703,9 +684,10 @@ void jce_editor_panel_game_view_content(void)
         render_vh = qa_height;
     }
 
-    const bool viewport_work = jce_editor_viewport_wants_render(region_start, view_size,
-        jce_editor_viewport_capture_requested(jce_editor_kpi_game_capture_global_forces_render()),
-        "editor.game.policy");
+    const auto viewport_policy = jce_editor_viewport_render_policy(region_start, view_size,
+        jce_editor_viewport_capture_requested(jce_editor_kpi_game_capture_global_forces_render()));
+    jce_editor_viewport_policy_trace("editor.game.policy", viewport_policy);
+    const bool viewport_work = jce_editor_viewport_policy_admits(viewport_policy);
     /* Suppress GPU work, while still running the existing input/focus/Stop
      * lifecycle below: a clipped panel must release previous held inputs. */
 
@@ -737,7 +719,8 @@ void jce_editor_panel_game_view_content(void)
         bool fps = jce_editor_game_render_is_mouse_captured();
         float lx = io.MousePos.x - region_start.x;
         float ly = io.MousePos.y - region_start.y;
-        const bool native_inside = viewport_work && playing && !fps && view_size.x > 0 && view_size.y > 0 &&
+        const bool native_inside = viewport_work && !io.AppFocusLost && playing && !fps &&
+                      view_size.x > 0 && view_size.y > 0 &&
                       lx >= 0 && ly >= 0 &&
                       lx < view_size.x && ly < view_size.y;
         bool inside = native_inside;
@@ -772,11 +755,8 @@ void jce_editor_panel_game_view_content(void)
     }
 
     jce_editor_game_render_observation_request(canvas_w, canvas_h);
-    if (!viewport_work) {
-        const auto reason = ImGui::GetIO().AppFocusLost
-            ? JceEditorViewportPolicyReason::FocusLost : JceEditorViewportPolicyReason::Clipped;
-        jce_editor_game_render_observation_policy(static_cast<uint32_t>(reason));
-    }
+    if (!viewport_work)
+        jce_editor_game_render_observation_policy(static_cast<uint32_t>(viewport_policy));
     if (viewport_work) jce_editor_game_render_frame(canvas_w, canvas_h);
 
     uint16_t tex_idx = viewport_work ? jce_editor_game_render_get_texture() : UINT16_MAX;
@@ -810,7 +790,7 @@ void jce_editor_panel_game_view_content(void)
         ImGui::Dummy(view_size);
     }
 
-    bool   hovered   = ImGui::IsItemHovered();
+    const bool hovered = !ImGui::GetIO().AppFocusLost && ImGui::IsItemHovered();
     ImVec2 image_min = region_start;
     ImVec2 image_max = ImVec2(region_start.x + view_size.x,
                               region_start.y + view_size.y);
@@ -993,23 +973,7 @@ void jce_editor_panel_game_view_content(void)
         static int s_qa_drives = -1;
         if (s_qa_drives < 0)
             s_qa_drives = (getenv("JCE_DBG_AUTOLOOK") ||
-                           getenv("JCE_DBG_AUTOWALK") ||
-                           /* JCE_INPUT_REPLAY is the third QA driver of this
-                            * view and was missing from this list.  A replayed
-                            * session cannot click into the viewport, so
-                            * effective_capture is false and pad_drives is
-                            * false, and the whole block below -- including
-                            * the only call that hands the Play runtime a
-                            * keyboard -- was skipped.  The engine dutifully
-                            * replayed all 1800 frames into an input object
-                            * that Play never read.
-                            *
-                            * Which is the paragraph above, again: a hook
-                            * gated behind a condition it cannot satisfy is
-                            * worse than a missing hook.  Measured: the
-                            * shipped runtime turned on this file and editor
-                            * Play drove straight into the wall. */
-                           getenv("JCE_INPUT_REPLAY")) ? 1 : 0;
+                           getenv("JCE_DBG_AUTOWALK")) ? 1 : 0;
 
         if (!document_input && (game_keyboard || pad_drives || s_qa_drives)) {
             /* V toggles first/third-person follow camera (Play mode). */
@@ -1091,14 +1055,6 @@ void jce_editor_panel_game_view_content(void)
                 /* Drive the scene's CharacterController.  Walk direction
                  * is computed from the camera's current forward / right
                  * so look direction defines move direction (FPS feel). */
-                jce_vec3 fwd   = jce_camera_get_forward(cam);
-                jce_vec3 right = jce_camera_get_right(cam);
-                fwd.y = 0.0f; right.y = 0.0f;
-                float fl = sqrtf(fwd.x*fwd.x + fwd.z*fwd.z);
-                float rl = sqrtf(right.x*right.x + right.z*right.z);
-                if (fl > 0.0001f) { fwd.x   /= fl; fwd.z   /= fl; }
-                if (rl > 0.0001f) { right.x /= rl; right.z /= rl; }
-
                 /* Input Manager actions drive movement (live panel state,
                  * rebinds apply instantly); the hardcoded key is only the
                  * fallback when an action is missing or has no key bind.
@@ -1106,70 +1062,18 @@ void jce_editor_panel_game_view_content(void)
                  * `kb` is what keeps WASD from leaking out of an unfocused
                  * Game View when the pad is what engaged this block. */
                 const bool kb = effective_capture;
-                auto act_down = [kb](const char *name, ImGuiKey fallback) {
-                    if (!kb) return false;
-                    int keys[4];
-                    int n = jce_editor_input_action_keys(name, keys, 4);
-                    if (n <= 0) return ImGui::IsKeyDown(fallback);
-                    for (int i = 0; i < n; i++)
-                        if (ImGui::IsKeyDown((ImGuiKey)keys[i])) return true;
-                    return false;
-                };
-                auto act_pressed = [kb](const char *name, ImGuiKey fallback) {
-                    if (!kb) return false;
-                    int keys[4];
-                    int n = jce_editor_input_action_keys(name, keys, 4);
-                    if (n <= 0) return ImGui::IsKeyPressed(fallback, false);
-                    for (int i = 0; i < n; i++)
-                        if (ImGui::IsKeyPressed((ImGuiKey)keys[i], false)) return true;
-                    return false;
-                };
-
-                /* Keyboard is a digital ±1 per axis; the pad is the signed
-                 * analog value.  They ADD, so either device alone drives and
-                 * both together simply agree or cancel — no mode, no toggle. */
-                float fwd_amt   = (act_down("move_forward", ImGuiKey_W) ? 1.0f : 0.0f)
-                                - (act_down("move_back",    ImGuiKey_S) ? 1.0f : 0.0f)
-                                + pad_fwd;
-                float right_amt = (act_down("move_right",   ImGuiKey_D) ? 1.0f : 0.0f)
-                                - (act_down("move_left",    ImGuiKey_A) ? 1.0f : 0.0f)
-                                + pad_right;
-
-                float wx = fwd.x * fwd_amt + right.x * right_amt;
-                float wz = fwd.z * fwd_amt + right.z * right_amt;
-                /* CLAMP to unit, do not normalize TO unit: a half-deflected
-                 * stick must stay half length so rt_drive_character walks at
-                 * half speed (it scales by the vector length and only clamps
-                 * above 1).  Keyboard is unaffected — its vectors are already
-                 * length 1 (one key) or √2 (two keys, clamped to 1 exactly as
-                 * the old normalize did). */
-                float wlen = sqrtf(wx*wx + wz*wz);
-                if (wlen > 1.0f) { wx /= wlen; wz /= wlen; }
-
-                bool jump      = act_pressed("jump", ImGuiKey_Space) || pad_jump_pressed;
-                bool jump_held = act_down("jump", ImGuiKey_Space)    || pad_jump;
-                /* Hold sprint (Input Manager action; Ctrl fallback) — the
-                 * authored CharacterController sprint_mult raises the speed
-                 * so the locomotion blend tree / SM crosses into Run. */
-                bool sprint =
-                    act_down("sprint", ImGuiKey_LeftCtrl) ||
-                    (effective_capture && ImGui::IsKeyDown(ImGuiKey_RightCtrl)) ||
-                    pad_sprint;
-                /* Melee/attack — fed as HELD (not edge): the player input is
-                 * gathered here but consumed by the runtime step on the next
-                 * tick, so a 1-frame edge would be missed.  The script's own
-                 * cooldown gates the swing rate.  (J action; left-mouse too.)
-                 *
-                 * Left-mouse comes from the captured-button tracker, NOT
-                 * ImGui::IsKeyDown(ImGuiKey_MouseLeft): during FPS capture the
-                 * editor stops forwarding mouse buttons to ImGui, so ImGui's
-                 * MouseLeft sticks DOWN forever (the capture-acquire click's
-                 * release is swallowed) — which froze attack_pressed true and
-                 * let the Lua rising-edge fire exactly once per Play session. */
-                bool attack = act_down("attack", ImGuiKey_J) ||
-                              (effective_capture &&
-                               jce_editor_game_render_mouse_button(0)) ||
-                              pad_attack;
+                auto keys = jce_editor_gameplay_keys(nullptr,kb);
+                keys.forward += pad_fwd; keys.right += pad_right;
+                keys.jump_pressed = keys.jump_pressed || pad_jump_pressed;
+                keys.jump_held = keys.jump_held || pad_jump;
+                keys.sprint = keys.sprint || pad_sprint;
+                keys.attack = keys.attack || (effective_capture &&
+                    jce_editor_game_render_mouse_button(0)) || pad_attack;
+                const auto mapped = jce_editor_gameplay_sample(keys,
+                    jce_camera_get_forward(cam),jce_camera_get_right(cam),nullptr);
+                float wx = mapped.walk_x, wz = mapped.walk_z;
+                const bool jump = mapped.jump_pressed, jump_held = mapped.jump_held;
+                const bool sprint = mapped.sprint, attack = mapped.attack_pressed;
                 /* Direction AND magnitude — move_speed/jump arc still come
                  * from the scene's CharacterController component, but a
                  * part-deflected stick now arrives as a shorter vector. */
@@ -1353,6 +1257,11 @@ void jce_editor_panel_game_view_content(void)
     const ImGuiIO &pointer_io = ImGui::GetIO();
     input_viewport.focused = !pointer_io.AppFocusLost &&
         (s_user_wants_capture || hovered || input_viewport.captured);
+    /* Modal keyboard focus belongs to this dock and its own children, not
+     * the image hover or the entire dockspace hierarchy. Pointer admission
+     * below retains its separate existing policy. */
+    input_viewport.keyboard_focused = !pointer_io.AppFocusLost &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     input_viewport.pointer_valid = hovered && input_viewport.focused &&
         !input_viewport.captured;
     input_viewport.pointer_x = pointer_io.MousePos.x;
@@ -1365,6 +1274,22 @@ void jce_editor_panel_game_view_content(void)
         ? JCE_EDITOR_GAME_INPUT_RUNTIME : JCE_EDITOR_GAME_INPUT_NONE;
     jce_editor_game_input_bridge_publish(
         jce_editor_game_input_bridge_shared(), &input_viewport);
+
+    auto &ui_diag = jce_editor_game_ui_diag_state();
+    if (jce_editor_game_ui_diag_sample_take(ui_diag,jce_editor_game_ui_diag_enabled(),
+            true,ImGui::GetFrameCount())) {
+        jce_log_write(JCE_LOG_LEVEL_INFO,"editor-input",__FILE__,__LINE__,
+            "game_ui_diag publish seq=%u frame=%d app_lost=%d window_focus=%d child_focus=%d any_focus=%d docked=%d visible=%d keyboard=%d pointer_focus=%d hovered=%d captured=%d wants_capture=%d document=%d owner=%d imgui_esc=%d",
+            ui_diag.sequence,ImGui::GetFrameCount(),pointer_io.AppFocusLost ? 1 : 0,
+            ImGui::IsWindowFocused() ? 1 : 0,
+            ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ? 1 : 0,
+            ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow) ? 1 : 0,
+            ImGui::IsWindowDocked() ? 1 : 0,input_viewport.visible ? 1 : 0,
+            input_viewport.keyboard_focused ? 1 : 0,input_viewport.focused ? 1 : 0,
+            hovered ? 1 : 0,input_viewport.captured ? 1 : 0,s_user_wants_capture ? 1 : 0,
+            document_input ? 1 : 0,(int)input_viewport.owner,
+            ImGui::IsKeyPressed(ImGuiKey_Escape,false) ? 1 : 0);
+    }
 
     /* HUD overlay: capture state + hint. */
     ImDrawList *dl = ImGui::GetWindowDrawList();

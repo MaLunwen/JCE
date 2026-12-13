@@ -20,6 +20,7 @@
 #include <jce/resource/jce_archive_writer.h>
 #include <jce/resource/jce_archive_loader.h>
 #include <jce/os/core/jce_alloc.h>
+#include <jce/os/core/jce_allocator.h>
 
 #include "resource/jce_archive_crypto.h"
 
@@ -313,6 +314,14 @@ static void test_debug_paths(void) {
     }
     TEST_ASSERT_TRUE(seen_one && seen_two);
 
+    jce_archive_close(ar);
+    /* The optional table ends at EOF. A missing byte drops the entire
+       table while the validated index and payload remain usable. */
+    ar = jce_archive_open(buf, sz - 1);
+    TEST_ASSERT_NOT_NULL(ar);
+    TEST_ASSERT_NULL(jce_archive_debug_path(ar, 0));
+    TEST_ASSERT_NULL(jce_archive_debug_path(ar, 1));
+    TEST_ASSERT_NOT_NULL(jce_archive_find(ar, "assets/two.txt"));
     jce_archive_close(ar);
     jce_free(buf);
 }
@@ -660,6 +669,15 @@ static void test_secure_archive_roundtrip_and_keyed_index(void) {
     const JceArchiveEntry *beta  = jce_archive_find(ar, inputs[1].vpath);
     TEST_ASSERT_NOT_NULL(alpha);
     TEST_ASSERT_NOT_NULL(beta);
+    /* The same secure key must resolve after normalizing a path larger
+     * than the reader's local buffer. */
+    char long_alias[600];
+    for (size_t i = 0; i < 520; i += 2) {
+        long_alias[i] = '.';
+        long_alias[i + 1] = '/';
+    }
+    strcpy(long_alias + 520, inputs[0].vpath);
+    TEST_ASSERT_EQUAL_PTR(alpha, jce_archive_find(ar, long_alias));
     TEST_ASSERT_NOT_EQUAL_UINT64(jce_archive_hash_path(inputs[0].vpath),
                                  alpha->path_hash);
     TEST_ASSERT_TRUE(alpha->entry_flags & JCE_ARCHIVE_ENTRY_ENCRYPTED);
@@ -1447,7 +1465,9 @@ static void test_content_dedup(void) {
 static void test_verify_on_open(void) {
     uint8_t comp[1024];
     memset(comp, 'V', sizeof(comp));
-    JceArchiveWriter *w = jce_archive_writer_create(NULL);
+    JceArchiveWriterConfig cfg = {0};
+    cfg.emit_debug_paths = true;
+    JceArchiveWriter *w = jce_archive_writer_create(&cfg);
     jce_archive_writer_add(w, "x.dat", comp, sizeof(comp));
     void *buf = NULL; size_t sz = 0;
     TEST_ASSERT_TRUE(jce_archive_writer_finish(w, &buf, &sz));
@@ -1466,7 +1486,14 @@ static void test_verify_on_open(void) {
 
     /* Opt-in: open must reject the tampered/corrupted archive. */
     jce_archive_set_verify_on_open(true);
+    JceAllocTrack before, after;
+    bool tracking = jce_alloc_track_snapshot(&before);
     TEST_ASSERT_NULL(jce_archive_open(bytes, sz));
+    if (tracking) {
+        TEST_ASSERT_TRUE(jce_alloc_track_snapshot(&after));
+        TEST_ASSERT_TRUE(before.live_count == after.live_count);
+        TEST_ASSERT_TRUE(before.live_bytes == after.live_bytes);
+    }
 
     /* A pristine archive still opens with verify on. */
     bytes[64] ^= 0xFF; /* restore */

@@ -146,6 +146,16 @@ static void parallel_port(JceThreadPool *pool, const char *name, uint32_t count,
 #define jce_space_reset reset_port
 #define jce_space_insert insert_port
 #define jce_scene_has_comp has_comp_port
+static unsigned bounds_allocations;
+static bool reject_bounds_growth;
+static void *bounds_calloc_port(size_t count, size_t size)
+{
+    ++bounds_allocations;
+    return reject_bounds_growth ? NULL : JCE_CALLOC(count, size);
+}
+#pragma push_macro("JCE_CALLOC")
+#undef JCE_CALLOC
+#define JCE_CALLOC bounds_calloc_port
 #include JCE_TEST_SHADOW_WORLD_OWNER
 #include JCE_TEST_SHADOW_PARTICIPATION_OWNER
 #include JCE_TEST_SHADOW_ECULL_OWNER
@@ -158,6 +168,7 @@ static void parallel_port(JceThreadPool *pool, const char *name, uint32_t count,
 #define sr_focus_aabb_maybe_prune fixture_focus_aabb_maybe_prune
 #define sr_focus_aabb_remove fixture_focus_aabb_remove
 #include JCE_TEST_SHADOW_FOCUS_OWNER
+#pragma pop_macro("JCE_CALLOC")
 #include JCE_TEST_SHADOW_MODE_OWNER
 #include JCE_TEST_SHADOW_GRID_OWNER
 
@@ -607,6 +618,13 @@ static void test_legacy_non_geometry_rows_do_not_enter_shadow_population(void)
     TEST_ASSERT_EQUAL_UINT32(1, renderer.shadow_dyn_count); /* original real mover only */
     const uint64_t key = renderer.shadow_caster_key;
     const unsigned queries = opaque_queries, builds = full_builds;
+    const JceComponentPresenceIndex *probes = jce_component_presence_index();
+    /* Every inert role needs the shadow walk. Only the Transform-only row
+     * needs a second walk after the legacy no-draw mask check. */
+    TEST_ASSERT_EQUAL_UINT(16u * (unsigned)probes->opaque_count +
+                           (unsigned)probes->zero_count, queries);
+    printf("Inert fixture: %d full row checks -> %u indexed probes, %d registry rows\n",
+           17 * jce_component_count(), queries, jce_component_count());
     frame(false);
     TEST_ASSERT_EQUAL_UINT(queries, opaque_queries);
     move_entity(inert[7], 333.0f);
@@ -665,6 +683,71 @@ static void test_zero_and_aliased_legacy_custom_rows_remain_conservative(void)
     mesh_entity(e, true, "");
     TEST_ASSERT_TRUE(fixture_entity_casts_shadow(scene, e));
 }
+static unsigned presence_trace;
+static JceEntity probe_entity;
+static JceComponentDesc pending_probe;
+
+static bool append_during_presence(const JceScene *s, JceEntity e)
+{
+    if (s != scene || e != probe_entity) return false;
+    presence_trace = presence_trace * 10 + 1;
+    if (pending_probe.name) {
+        const int id = jce_component_register(&pending_probe);
+        pending_probe.name = NULL;
+        if (id == JCE_COMP_ID_INVALID) presence_trace = 9;
+    }
+    return false;
+}
+static bool multibit_presence(const JceScene *s, JceEntity e)
+{
+    if (s == scene && e == probe_entity) presence_trace = presence_trace * 10 + 2;
+    return false;
+}
+static bool shadow_tail_presence(const JceScene *s, JceEntity e)
+{
+    if (s == scene && e == probe_entity) presence_trace = presence_trace * 10 + 3;
+    return false;
+}
+static bool draw_tail_presence(const JceScene *s, JceEntity e)
+{
+    if (s != scene || e != probe_entity) return false;
+    presence_trace = presence_trace * 10 + 4;
+    return true;
+}
+
+static void test_registry_growth_preserves_each_presence_walk(void)
+{
+    probe_entity = jce_scene_create_entity(scene, "append-during-has");
+    JceComponentDesc row = {0};
+    row.name = "PresenceHead";
+    row.has = append_during_presence;
+    row.remove = opaque_remove;
+    TEST_ASSERT_TRUE(jce_component_register(&row) >= 0);
+    row.name = "PresenceMultibit";
+    row.has = multibit_presence;
+    row.legacy_flag = JCE_COMP_FLAG_CAMERA | JCE_COMP_FLAG_LAYER;
+    TEST_ASSERT_TRUE(jce_component_register(&row) >= 0);
+
+    /* Shadow takes a snapshot and fails open, then sees the tail next time. */
+    pending_probe.name = "PresenceShadowTail";
+    pending_probe.has = shadow_tail_presence;
+    pending_probe.remove = opaque_remove;
+    presence_trace = 0;
+    TEST_ASSERT_TRUE(fixture_entity_casts_shadow(scene, probe_entity));
+    TEST_ASSERT_EQUAL_UINT(12, presence_trace);
+    presence_trace = 0;
+    TEST_ASSERT_FALSE(fixture_entity_casts_shadow(scene, probe_entity));
+    TEST_ASSERT_EQUAL_UINT(123, presence_trace);
+
+    /* No-draw follows the growing zero-flag list and skips the multibit row. */
+    pending_probe.name = "PresenceDrawTail";
+    pending_probe.has = draw_tail_presence;
+    presence_trace = 0;
+    TEST_ASSERT_FALSE(sr_entity_has_no_draw(scene, probe_entity));
+    TEST_ASSERT_EQUAL_UINT(134, presence_trace);
+    probe_entity = JCE_ENTITY_INVALID;
+}
+
 static void test_disabled_incremental_uses_complete_key_rebuild(void)
 {
     frame(false);
@@ -765,6 +848,63 @@ static void test_world_cache_distinguishes_reused_entity_slots(void)
     TEST_ASSERT_EQUAL_FLOAT(2.0f, new_entry->wmin.x);
 }
 
+static void test_bounds_refresh_only_grows_on_new_keys(void)
+{
+    const jce_mat4 world = {0};
+    SrEntityCull row = {0};
+    renderer.wcache_cap = renderer.focus_aabb_cap = 8;
+    renderer.wcache = JCE_CALLOC(8, sizeof *renderer.wcache);
+    renderer.focus_aabb = JCE_CALLOC(8, sizeof *renderer.focus_aabb);
+    TEST_ASSERT_NOT_NULL(renderer.wcache);
+    TEST_ASSERT_NOT_NULL(renderer.focus_aabb);
+
+    /* Generations share a home bucket. Refresh at half capacity and one below. */
+    bounds_allocations = 0;
+    for (unsigned count = 3; count <= 4; ++count) {
+        for (unsigned pass = 0; pass < 100; ++pass) {
+            for (unsigned i = 1; i <= count; ++i) {
+                const JceEntity entity = ((uint64_t)i << 32) | 7;
+                row.wmin.x = (float)(pass * 10 + i);
+                fixture_wcache_store(&renderer, entity, &row, &world, 4, pass);
+                fixture_focus_aabb_store(&renderer, entity, row.wmin, row.wmax);
+            }
+        }
+        TEST_ASSERT_EQUAL_UINT(count, renderer.wcache_count);
+        TEST_ASSERT_EQUAL_UINT(count, renderer.focus_aabb_count);
+        TEST_ASSERT_EQUAL_UINT(0, bounds_allocations);
+    }
+    const JceEntity fresh = UINT64_C(0x500000007);
+    const JceEntity existing = UINT64_C(0x200000007);
+    reject_bounds_growth = true;
+    fixture_wcache_store(&renderer, fresh, &row, &world, 4, 100);
+    fixture_focus_aabb_store(&renderer, fresh, row.wmin, row.wmax);
+    row.wmin.x = 1234.0f;
+    fixture_wcache_store(&renderer, existing, &row, &world, 5, 101);
+    fixture_focus_aabb_store(&renderer, existing, row.wmin, row.wmax);
+    reject_bounds_growth = false;
+    TEST_ASSERT_EQUAL_UINT(2, bounds_allocations);
+    TEST_ASSERT_NULL(fixture_wcache_find(&renderer, fresh, 4, 100));
+    TEST_ASSERT_NULL(fixture_focus_aabb_find(&renderer, fresh));
+    fixture_wcache_store(&renderer, fresh, &row, &world, 4, 100);
+    fixture_focus_aabb_store(&renderer, fresh, row.wmin, row.wmax);
+    TEST_ASSERT_EQUAL_UINT(4, bounds_allocations);
+    TEST_ASSERT_EQUAL_UINT(16, renderer.wcache_cap);
+    TEST_ASSERT_EQUAL_UINT(16, renderer.focus_aabb_cap);
+    TEST_ASSERT_EQUAL_UINT(5, renderer.wcache_count);
+    TEST_ASSERT_EQUAL_UINT(5, renderer.focus_aabb_count);
+    for (unsigned i = 1; i <= 5; ++i) {
+        const JceEntity entity = ((uint64_t)i << 32) | 7;
+        const unsigned gen = i == 2 ? 101 : (i == 5 ? 100 : 99);
+        const int value = i == 2 || i == 5 ? 1234 : 990 + (int)i;
+        SrWorldCacheEntry *w = fixture_wcache_find(&renderer, entity, i == 2 ? 5 : 4, gen);
+        struct SrFocusAabbEntry *f = fixture_focus_aabb_find(&renderer, entity);
+        TEST_ASSERT_NOT_NULL(w);
+        TEST_ASSERT_NOT_NULL(f);
+        TEST_ASSERT_EQUAL_INT(value, (int)w->wmin.x);
+        TEST_ASSERT_EQUAL_INT(value, (int)f->wmin.x);
+    }
+}
+
 static void test_bounds_prune_preserves_wrapped_collision_survivors(void)
 {
     const jce_mat4 world = {0};
@@ -829,6 +969,7 @@ int main(void)
         RUN_TEST(test_disabled_incremental_uses_complete_key_rebuild);
     } else {
         RUN_TEST(test_world_cache_distinguishes_reused_entity_slots);
+        RUN_TEST(test_bounds_refresh_only_grows_on_new_keys);
         RUN_TEST(test_bounds_prune_preserves_wrapped_collision_survivors);
         RUN_TEST(test_serial_and_two_chunk_mixed_keys_match_real_misses);
         RUN_TEST(test_noncaster_motion_keeps_grid_and_static_cascade);
@@ -849,6 +990,7 @@ int main(void)
         RUN_TEST(test_wind_cluster_time_invalidates_csm_on_every_ecull_route);
         RUN_TEST(test_nonanimated_cluster_states_do_not_age_with_time);
         RUN_TEST(test_cluster_geometry_and_alpha_changes_invalidate_without_transform);
+        RUN_TEST(test_registry_growth_preserves_each_presence_walk);
     }
     printf("Shadow owner CPU ports: sizeof(ecull)=%zu sizeof(renderer)=%zu; no GPU/timing claim\n",
         sizeof(SrEntityCull), sizeof(JceSceneRenderer));

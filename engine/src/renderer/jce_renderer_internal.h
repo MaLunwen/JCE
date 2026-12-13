@@ -109,6 +109,9 @@ bool jce_draw_text_sdf_quads_view_xf(const JceRenderer *r, uint16_t view_id,
 bgfx_uniform_handle_t       jce_renderer_get_light_dir_uniform(const JceRenderer *r);
 bgfx_uniform_handle_t       jce_renderer_get_light_color_uniform(const JceRenderer *r);
 
+void jce_renderer_bind_custom_model_params(const JceRenderer *r);
+void jce_renderer_bind_custom_frame_params(const JceRenderer *r, uint16_t program);
+
 /* PBR shader programs (bgfx handles). */
 bgfx_program_handle_t jce_renderer_get_bgfx_program_pbr(const JceRenderer *r);
 bgfx_program_handle_t jce_renderer_get_bgfx_program_pbr_skinned(const JceRenderer *r);

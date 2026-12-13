@@ -35,6 +35,7 @@
 #define JCE_LINE_COLORS_OWNER "middleware/scene/jce_scene_line_colors_internal.h"
 #endif
 #include JCE_LINE_COLORS_OWNER
+#include "middleware/scene/jce_scene_mesh_colors_internal.h"
 #include <cjson/cJSON.h>
 #include <flecs.h>
 
@@ -50,7 +51,7 @@ typedef enum PatchFailure {
     PATCH_LEAF, PATCH_REPLACE, PATCH_ADD, PATCH_NESTED_ARRAY
 } PatchFailure;
 static struct {
-    bool active, armed, generic_line;
+    bool active, armed, generic_line, generic_mesh;
     size_t arrays, line_fast_paths;
     PatchFailure failure;
     size_t attempts, allocations, frees, fail_at, failures, whole_duplicates;
@@ -99,10 +100,10 @@ static void patch_begin(PatchFailure failure)
     patch_probe.failure = failure;
 }
 
-static cJSON *patch_parse(const char *json)
+static JceJson *patch_parse(const char *json, size_t len)
 {
     patch_arm(PATCH_PARSE, 1);
-    return cJSON_Parse(json);
+    return jce_json_parse(json, len);
 }
 
 static cJSON *patch_array(void)
@@ -149,6 +150,11 @@ static bool patch_line_colors(JceScene *scene, JceEntity entity, const cJSON *pa
     return handled;
 }
 
+static bool patch_mesh_colors(JceScene *scene, JceEntity entity, const cJSON *patch, const char *json)
+{
+    return !patch_probe.generic_mesh && scene_mesh_try_color_patch(scene, entity, patch, json);
+}
+
 /* The complete private production component/merge owner, with only typed
  * allocation-operation observation ports. Registry, serializers, typed parse,
  * ECS data and cJSON remain real. Renaming avoids defining engine ABI twice. */
@@ -157,7 +163,8 @@ static bool patch_line_colors(JceScene *scene, JceEntity entity, const cJSON *pa
 #endif
 #define jce_scene_component_apply_json patch_apply_component
 #define scene_line_try_color_patch patch_line_colors
-#define cJSON_Parse patch_parse
+#define jce_json_parse patch_parse
+#define scene_mesh_try_color_patch patch_mesh_colors
 #define cJSON_CreateArray patch_array
 #define cJSON_Duplicate patch_duplicate
 #define cJSON_ReplaceItemInObjectCaseSensitive patch_replace
@@ -167,7 +174,8 @@ static bool patch_line_colors(JceScene *scene, JceEntity entity, const cJSON *pa
 #undef cJSON_ReplaceItemInObjectCaseSensitive
 #undef cJSON_Duplicate
 #undef cJSON_CreateArray
-#undef cJSON_Parse
+#undef jce_json_parse
+#undef scene_mesh_try_color_patch
 #undef scene_line_try_color_patch
 #undef jce_scene_component_apply_json
 
@@ -474,6 +482,11 @@ static void test_cloud_shape_patch_keeps_other_fields_and_round_trips(void)
     JceScene *restored = jce_scene_create();
     TEST_ASSERT_NOT_NULL(scene);
     TEST_ASSERT_NOT_NULL(restored);
+    /* Fresh scenes have no authored rendering block. Exercise the same
+     * absence contract as test_jce_scene_component_epochs before editing. */
+    TEST_ASSERT_NULL(jce_scene_rendering_to_json(scene));
+    TEST_ASSERT_NOT_NULL(jce_scene_get_rendering_settings_mut(scene));
+    TEST_ASSERT_NOT_NULL(jce_scene_get_rendering_settings_mut(restored));
     TEST_ASSERT_NULL(jce_scene_get_cloud_shape_settings(scene));
     TEST_ASSERT_EQUAL_FLOAT(0.45f, jce_scene_cloud_shape_default().detail_erosion);
     TEST_ASSERT_TRUE(jce_scene_rendering_apply_json(scene,
@@ -508,6 +521,11 @@ static void test_terrain_snow_look_merge_reset_and_validation(void)
     JceScene *restored = jce_scene_create();
     TEST_ASSERT_NOT_NULL(scene);
     TEST_ASSERT_NOT_NULL(restored);
+    /* Fresh scenes have no authored rendering block. Exercise the same
+     * absence contract as test_jce_scene_component_epochs before editing. */
+    TEST_ASSERT_NULL(jce_scene_rendering_to_json(scene));
+    TEST_ASSERT_NOT_NULL(jce_scene_get_rendering_settings_mut(scene));
+    TEST_ASSERT_NOT_NULL(jce_scene_get_rendering_settings_mut(restored));
     char *json = jce_scene_rendering_to_json(scene);
     TEST_ASSERT_NOT_NULL(json);
     TEST_ASSERT_NULL(strstr(json, "\"snowLook\""));
@@ -821,29 +839,174 @@ static void patch_assert_line_discarded_storage(const JceLineRendererComponent *
             TEST_ASSERT_EQUAL_MEMORY(&zero, &value->positions[i][axis], sizeof zero);
 }
 
-typedef struct LinePatchObservation {
+typedef struct PatchSetObservation {
     JceEntity entity;
     unsigned sets;
-} LinePatchObservation;
+} PatchSetObservation;
 
-static void patch_line_on_set(ecs_iter_t *it)
+static void patch_component_on_set(ecs_iter_t *it)
 {
-    LinePatchObservation *out = it->ctx;
+    PatchSetObservation *out = it->ctx;
     for (int i = 0; i < it->count; ++i)
         if (it->entities[i] == out->entity) ++out->sets;
 }
 
-static void patch_observe_line_set(JceScene *scene, LinePatchObservation *out)
+static void patch_observe_set(JceScene *scene, PatchSetObservation *out, const char *name)
 {
     ecs_world_t *world = jce_scene_get_world(scene);
-    ecs_entity_t component = ecs_lookup(world, "JceLineRendererComponent");
+    ecs_entity_t component = ecs_lookup(world, name);
     TEST_ASSERT_NOT_EQUAL_UINT64(0, component);
     ecs_observer_desc_t descriptor = {0};
     descriptor.query.terms[0].id = component;
     descriptor.events[0] = EcsOnSet;
-    descriptor.callback = patch_line_on_set;
+    descriptor.callback = patch_component_on_set;
     descriptor.ctx = out;
     TEST_ASSERT_NOT_EQUAL_UINT64(0, ecs_observer_init(world, &descriptor));
+}
+
+static size_t patch_mesh_cost(JceScene *scene, JceEntity entity, const char *json,
+                              bool generic, bool expect_fast)
+{
+    const size_t live = patch_json_live;
+    patch_begin(PATCH_OK);
+    patch_probe.generic_mesh = generic;
+    bool ok = patch_apply_component(scene, entity, "MeshRenderer", json);
+    patch_probe.active = false;
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_EQUAL_UINT64(live, patch_json_live);
+    TEST_ASSERT_EQUAL_UINT64(patch_probe.allocations, patch_probe.frees);
+    TEST_ASSERT_EQUAL_UINT64(expect_fast ? 0 : 1, patch_probe.arrays);
+    return patch_probe.allocations;
+}
+
+static void test_mesh_colors_use_only_patch_json_and_keep_typed_writes(void)
+{
+    JceScene *scene = jce_scene_create();
+    TEST_ASSERT_NOT_NULL(scene);
+    JceEntity entity = jce_scene_create_entity(scene, "color");
+    JceEntity reference = jce_scene_create_entity(scene, "reference-color");
+    JceEntity linked = jce_scene_create_entity(scene, "linked-color");
+    const char *initial = "{\"meshPath\":\"models/character.glb\",\"shadowOnly\":true,"
+        "\"visible\":false,\"baseColorA\":0.25,\"materialOverrides\":3,"
+        "\"roughness\":0.4,\"renderPriority\":-3,\"albedoTex\":\"diffuse.png\"}";
+    const char *json = "{\"emissiveR\":0.8,\"emissiveG\":0.4,\"emissiveB\":0.25}";
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, entity, "MeshRenderer", initial));
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, reference, "MeshRenderer", initial));
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, linked, "MeshRenderer", initial));
+    PatchSetObservation obs = {entity, 0};
+    patch_observe_set(scene, &obs, "JceMeshRenderer");
+    patch_begin(PATCH_OK);
+    cJSON *parsed = jce_json_parse(json, 0);
+    cJSON_Delete(parsed);
+    patch_probe.active = false;
+    const size_t parse = patch_probe.allocations;
+    const uint64_t metadata = jce_scene_internal_metadata_gen(scene);
+    const uint64_t data = jce_scene_get_cull_data_gen(scene);
+    size_t fast = patch_mesh_cost(scene, entity, json, false, true);
+    TEST_ASSERT_EQUAL_UINT64(metadata, jce_scene_internal_metadata_gen(scene));
+    TEST_ASSERT_EQUAL_UINT64(data + 1, jce_scene_get_cull_data_gen(scene));
+    size_t generic = patch_mesh_cost(scene, reference, json, true, false);
+    TEST_ASSERT_EQUAL_UINT64(parse, fast);
+    TEST_ASSERT_TRUE(fast < generic);
+    TEST_ASSERT_EQUAL_UINT(1, obs.sets);
+    TEST_ASSERT_EQUAL_UINT64(0, patch_mesh_cost(scene, entity, json, false, true));
+    TEST_ASSERT_EQUAL_UINT(2, obs.sets);
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, linked, "MeshRenderer", json));
+    printf("COMP_PATCH_MESH_ALLOC fast=%zu generic=%zu parse=%zu sets=%u\n",
+           fast, generic, parse, obs.sets);
+
+    const char *keys[] = {"baseColorR","baseColorG","baseColorB","baseColorA",
+                          "emissiveR","emissiveG","emissiveB"};
+    for (unsigned i = 0; i < 7; ++i) {
+        char text[100];
+        snprintf(text, sizeof text, "{\"properties\":{\"%s\":-0.0}}", keys[i]);
+        const uint64_t before = jce_scene_internal_metadata_gen(scene);
+        patch_mesh_cost(scene, entity, text, false, true);
+        TEST_ASSERT_EQUAL_UINT64(before + (i == 3), jce_scene_internal_metadata_gen(scene));
+        patch_mesh_cost(scene, reference, text, true, false);
+        TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, linked, "MeshRenderer", text));
+        const JceMeshRenderer *actual = jce_scene_get_mesh_renderer_const(scene, entity);
+        const JceMeshRenderer *expected = jce_scene_get_mesh_renderer_const(scene, reference);
+        const JceMeshRenderer *production = jce_scene_get_mesh_renderer_const(scene, linked);
+        TEST_ASSERT_EQUAL_MEMORY(expected->base_color, actual->base_color, sizeof actual->base_color);
+        TEST_ASSERT_EQUAL_MEMORY(expected->emissive, actual->emissive, sizeof actual->emissive);
+        TEST_ASSERT_EQUAL_MEMORY(expected->base_color, production->base_color, sizeof actual->base_color);
+        TEST_ASSERT_EQUAL_MEMORY(expected->emissive, production->emissive, sizeof actual->emissive);
+        TEST_ASSERT_EQUAL_STRING("diffuse.png", actual->albedo_tex);
+        TEST_ASSERT_FALSE(actual->visible);
+        TEST_ASSERT_TRUE(jce_scene_mesh_renderer_shadow_only(scene, entity));
+        TEST_ASSERT_TRUE(jce_scene_mesh_renderer_shadow_only(scene, linked));
+        char *a = jce_scene_component_to_json(scene, entity, "MeshRenderer");
+        char *b = jce_scene_component_to_json(scene, reference, "MeshRenderer");
+        TEST_ASSERT_NOT_NULL(a);
+        TEST_ASSERT_EQUAL_STRING(a, b);
+        jce_scene_json_free(a);
+        jce_scene_json_free(b);
+    }
+    TEST_ASSERT_EQUAL_UINT(9, obs.sets);
+    jce_scene_destroy(scene);
+}
+
+static void test_repeated_mesh_colors_recheck_target_and_bound_keys(void)
+{
+    JceScene *scene = jce_scene_create();
+    TEST_ASSERT_NOT_NULL(scene);
+    JceEntity a = jce_scene_create_entity(scene, "a");
+    JceEntity b = jce_scene_create_entity(scene, "b");
+    const char *type = "MeshRenderer";
+    const char *rgb = "{\"emissiveR\":0.125}";
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, a, type, "{\"baseColorG\":0.25}"));
+    TEST_ASSERT_TRUE(patch_mesh_cost(scene, a, rgb, false, true) > 0);
+    /* A hit on the text cannot bypass missing-component defaults. */
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, b, type, rgb));
+    TEST_ASSERT_EQUAL_FLOAT(1, jce_scene_get_mesh_renderer_const(scene, b)->base_color[1]);
+    TEST_ASSERT_EQUAL_UINT64(0, patch_mesh_cost(scene, b, rgb, false, true));
+    TEST_ASSERT_EQUAL_FLOAT(0.25f, jce_scene_get_mesh_renderer_const(scene, a)->base_color[1]);
+    JceMeshRenderer copy = *jce_scene_get_mesh_renderer_const(scene, b);
+    copy.stencil_read_mask = 0;
+    jce_scene_set_mesh_renderer(scene, b, &copy);
+    patch_mesh_cost(scene, b, rgb, false, false);
+    char text[183];
+    memset(text, ' ', sizeof text);
+    memcpy(text + 160, rgb, strlen(rgb) + 1);
+    TEST_ASSERT_TRUE(patch_mesh_cost(scene, a, text, false, true) > 0);
+    TEST_ASSERT_TRUE(patch_mesh_cost(scene, a, text, false, true) > 0);
+    const char tail[] = "{\"emissiveR\":0.75}";
+    memcpy(text + 160, tail, sizeof tail);
+    TEST_ASSERT_TRUE(patch_mesh_cost(scene, a, text, false, true) > 0);
+    TEST_ASSERT_EQUAL_FLOAT(0.75f, jce_scene_get_mesh_renderer_const(scene, a)->emissive[0]);
+    jce_scene_destroy(scene);
+}
+
+static void test_mesh_colors_ambiguous_or_noncanonical_use_generic_merge(void)
+{
+    JceScene *scene = jce_scene_create();
+    JceEntity e = jce_scene_create_entity(scene, "fallback");
+    const char *json = "{\"baseColorR\":0.25}";
+    TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, e, "MeshRenderer", json));
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, jce_scene_get_mesh_renderer(scene, e)->base_color[1]);
+    const char *unknown[] = {"{}", "{\"baseColorR\":1,\"baseColorR\":2}",
+        "{\"baseColorR\":null}", "{\"EmissiveR\":0}", "{\"emissiveB\":true}",
+        "{\"baseColorG\":0.7,\"visible\":false}", "{\"emissiveR\":1e40}"};
+    for (unsigned i = 0; i < sizeof unknown / sizeof *unknown; ++i)
+        patch_mesh_cost(scene, e, unknown[i], false, false);
+    TEST_ASSERT_FALSE(jce_scene_get_mesh_renderer(scene, e)->visible);
+    JceMeshRenderer m = *jce_scene_get_mesh_renderer(scene, e);
+    m.emissive[0] = 0;
+    m.stencil_read_mask = 0;
+    jce_scene_set_mesh_renderer(scene, e, &m);
+    patch_mesh_cost(scene, e, json, false, false);
+    TEST_ASSERT_EQUAL_INT(255, jce_scene_get_mesh_renderer(scene, e)->stencil_read_mask);
+    m = *jce_scene_get_mesh_renderer(scene, e);
+    m.has_custom_program = true;
+    jce_scene_set_mesh_renderer(scene, e, &m);
+    patch_mesh_cost(scene, e, json, false, false);
+    TEST_ASSERT_FALSE(jce_scene_get_mesh_renderer(scene, e)->has_custom_program);
+    m.has_custom_program = false;
+    m.material_path = jce_scene_intern(scene, "materials/missing-test.mat");
+    jce_scene_set_mesh_renderer(scene, e, &m);
+    patch_mesh_cost(scene, e, json, false, false);
+    jce_scene_destroy(scene);
 }
 
 typedef struct LinePatchResult {
@@ -925,8 +1088,8 @@ static void test_line_colors_avoid_point_json_and_keep_real_typed_writes(void)
     jce_scene_set_line_renderer(scene, entity, &before);
     jce_scene_set_line_renderer(scene, reference, &before);
     jce_scene_set_line_renderer(scene, linked, &before);
-    LinePatchObservation observation = {entity, 0};
-    patch_observe_line_set(scene, &observation);
+    PatchSetObservation observation = {entity, 0};
+    patch_observe_set(scene, &observation, "JceLineRendererComponent");
     LinePatchResult fast = patch_apply_line(scene, entity, "LineRenderer", json, false);
     LinePatchResult generic = patch_apply_line(scene, reference, "LineRenderer", json, true);
     TEST_ASSERT_TRUE(jce_scene_component_apply_json(scene, linked, "LineRenderer", json));
@@ -1174,11 +1337,45 @@ static void test_nested_patch_adds_absent_water_motion_with_defaults(void)
     jce_scene_destroy(scene);
 }
 
+static void test_light_data_changes_keep_membership_and_refresh_shadow_inputs(void)
+{
+    JceScene *scene = jce_scene_create();
+    TEST_ASSERT_NOT_NULL(scene);
+    JceEntity e = jce_scene_create_entity(scene, "light");
+    JceSpotLight light = {0};
+    uint64_t before = jce_scene_internal_metadata_gen(scene);
+    jce_scene_set_spot_light(scene, e, &light);
+    TEST_ASSERT_EQUAL_UINT64(before + 1, jce_scene_internal_metadata_gen(scene));
+    before = jce_scene_internal_metadata_gen(scene);
+    uint64_t data = jce_scene_get_cull_data_gen(scene);
+    light.intensity = 0.75f;
+    light.casts_shadow = true;
+    light.radius = 7.0f;
+    jce_scene_set_spot_light(scene, e, &light);
+    TEST_ASSERT_EQUAL_UINT64(before, jce_scene_internal_metadata_gen(scene));
+    TEST_ASSERT_EQUAL_UINT64(data + 1, jce_scene_get_cull_data_gen(scene));
+    TEST_ASSERT_TRUE(jce_scene_get_spot_light(scene, e)->casts_shadow);
+    TEST_ASSERT_EQUAL_FLOAT(7.0f, jce_scene_get_spot_light(scene, e)->radius);
+    JcePointLight point = {0};
+    jce_scene_set_point_light(scene, e, &point);
+    before = jce_scene_internal_metadata_gen(scene);
+    data = jce_scene_get_cull_data_gen(scene);
+    point.position.x = 3.0f;
+    jce_scene_set_point_light(scene, e, &point);
+    TEST_ASSERT_EQUAL_UINT64(before, jce_scene_internal_metadata_gen(scene));
+    TEST_ASSERT_EQUAL_UINT64(data + 1, jce_scene_get_cull_data_gen(scene));
+    const uint64_t structure = jce_scene_get_structural_epoch(scene);
+    jce_scene_remove_spot_light(scene, e);
+    TEST_ASSERT_TRUE(jce_scene_get_structural_epoch(scene) != structure);
+    jce_scene_destroy(scene);
+}
+
 int main(void)
 {
     cJSON_Hooks hooks = { patch_malloc, patch_free };
     cJSON_InitHooks(&hooks);
     UNITY_BEGIN();
+    RUN_TEST(test_light_data_changes_keep_membership_and_refresh_shadow_inputs);
     RUN_TEST(test_a_one_key_patch_leaves_the_rest_of_the_component_alone);
     RUN_TEST(test_a_patch_does_not_blank_an_unmentioned_string);
     RUN_TEST(test_comp_set_on_an_absent_component_still_adds_it);
@@ -1195,6 +1392,9 @@ int main(void)
     RUN_TEST(test_equal_prefix_then_failed_changed_leaf_cannot_reach_typed_set);
     RUN_TEST(test_all_equal_primitives_elide_but_nested_arrays_still_copy);
     RUN_TEST(test_scalar_precision_sign_type_and_string_changes_are_not_elided);
+    RUN_TEST(test_mesh_colors_use_only_patch_json_and_keep_typed_writes);
+    RUN_TEST(test_repeated_mesh_colors_recheck_target_and_bound_keys);
+    RUN_TEST(test_mesh_colors_ambiguous_or_noncanonical_use_generic_merge);
     RUN_TEST(test_line_full_json_roundtrip_uses_shared_color_parser);
     RUN_TEST(test_line_colors_avoid_point_json_and_keep_real_typed_writes);
     RUN_TEST(test_each_partial_line_color_preserves_other_fields_and_alias);

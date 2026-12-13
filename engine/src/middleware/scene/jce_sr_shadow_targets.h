@@ -26,6 +26,15 @@ SrShadowTargetAdmission sr_shadow_dynamic_target_admit(bool dual_requested,
     uint16_t *texture, uint16_t *frame_buffer, uint16_t size, uint16_t format,
     const JceSrDepthTargetProvider *provider);
 
+/* The adaptive range is deliberately bounded to the medium cube atlas.
+ * 800k scene pixels is half the integrated renderer's 1.6 Mpx fill budget. */
+static inline uint16_t sr_local_atlas_quality_size(uint16_t base_size,
+    uint32_t max_texture_size, uint32_t width, uint32_t height)
+{
+    return (base_size == 1024u && max_texture_size >= 2048u && width && height &&
+            (uint64_t)width * height <= 800000u) ? 2048u : base_size;
+}
+
 bool sr_shadow_depth_target_ensure(uint16_t *texture, uint16_t *frame_buffer,
     uint16_t size, uint16_t format, const JceSrDepthTargetProvider *provider);
 void sr_shadow_depth_target_destroy(uint16_t *texture, uint16_t *frame_buffer,

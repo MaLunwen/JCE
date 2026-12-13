@@ -50,6 +50,7 @@
 #ifndef JCE_AUDIO_IMPORT_SETTINGS_H
 #define JCE_AUDIO_IMPORT_SETTINGS_H
 
+#include <jce/os/core/jce_json.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -92,6 +93,16 @@ void jce_audio_import_settings_default(JceAudioImportSettings *out);
  * that has none, not like one whose options are all off. */
 bool jce_audio_import_settings_load(const char *audio_path,
                                     JceAudioImportSettings *out);
+
+/* Borrow the parsed sidecar already resolved by the Bundle packer. */
+bool jce_audio_import_settings_from_json(const JceJson *root, JceAudioImportSettings *out);
+
+/* Score size measures events, not playback time. Keep original MIDI unless
+ * an explicit render or conversion is requested by the author. */
+bool jce_audio_import_render_midi(const JceAudioImportSettings *s);
+/* Zero preserves an authored score's cache key. A rendered score follows
+ * the PCM producer revision under the same import policy as the cooker. */
+uint32_t jce_audio_import_midi_pcm_revision(const uint8_t *sidecar, size_t size);
 
 /* Should this clip be decoded into the PAK?
  *

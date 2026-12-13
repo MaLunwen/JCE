@@ -41,8 +41,11 @@ foreach(_collect_layout_bypass IN ITEMS collect-off metadata-off)
     set(_collect_layout_test "test_jce_collect_layout_${_collect_layout_bypass}")
     add_test(NAME ${_collect_layout_test}
         COMMAND test_jce_collect_layout_current "${_collect_layout_bypass}")
+    jce_set_test_kind(${_collect_layout_test} unit)
     set_tests_properties(${_collect_layout_test} PROPERTIES
         LABELS "unit;scene;cpu" TIMEOUT 60 ENVIRONMENT "${JCE_TEST_ENVIRONMENT}")
+    jce_set_test_kind(${_collect_layout_test} unit)
+    set_property(GLOBAL APPEND PROPERTY JCE_TESTS_WITH_ENV ${_collect_layout_test})
 endforeach()
 foreach(_collect_layout_variable IN ITEMS build runner result error variant target kind bypass test)
     unset(_collect_layout_${_collect_layout_variable})

@@ -27,8 +27,11 @@
 extern "C" {
 #endif
 
+/* The file viewer, resident decoder and streaming voices share this configuration. */
+ma_decoder_config jce_audio_decoder_config(ma_format output);
+
 /*
- * Decode WAV / OGG / MP3 / FLAC / M4A / AAC from memory into a standalone s16
+ * Decode MIDI / WAV / OGG / MP3 / FLAC / M4A / AAC from memory into a standalone s16
  * PCM buffer.  Touches no JceAudio state, so it is safe to call from any
  * thread -- which is what the worker-decode path relies on.
  *

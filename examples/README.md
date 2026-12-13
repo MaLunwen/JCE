@@ -1,26 +1,29 @@
-# Single-file Bundle catalogs
+# JCE example catalogs
 
-`examples/` publishes single-file content Bundles with source links, licenses,
-terms and provenance. Authoring source, project policy and dedicated regression
-tools live under `tests/consumers/`; reusable build tools remain under `tools/`.
+The two GitHub adaptations below use JCE. Their authoring projects live
+under `tests/consumers/`. Each catalog describes its dependencies and license.
+Reusable build tools remain under `tools/`.
 
 | Catalog | Published content | Authoring source / terms |
 |---|---|---|
-| [Elemental Serenity](elemental_serenity/README.md) | `elemental_serenity.jbundle`, portable Lua variant | [consumer](../tests/consumers/elemental_serenity/), [terms](elemental_serenity/SOURCE_AND_TERMS.md) |
-| [Minesweeper](minesweeper/README.md) | `minesweeper.jbundle`, portable Lua variant | [consumer](../tests/consumers/minesweeper/), [terms](minesweeper/SOURCE_AND_TERMS.md) |
-| [Snake Seven](snake_seven/README.md) | `snake.jbundle`, portable Lua variant | [consumer](../tests/consumers/snake_seven/), [terms](snake_seven/SOURCE_AND_TERMS.md) |
-| [Tower Defense](td_lab/README.md) | `tower-defense.jbundle`, contextual content; native `TdController`/`td_module` required | [consumer](../tests/consumers/td_lab/), [terms](td_lab/SOURCE_AND_TERMS.md), [Bundle provenance](td_lab/BUNDLE_PROVENANCE.md) |
-| [Caged Kingdom](caged_kingdom/README.md) | Owned game scaffold; implementation currently absent | [project charter](caged_kingdom/AGENTS.md) |
+| [Cinderwatch](cinderwatch/README.md) | [Open the local JCE project](cinderwatch/open_project.cmd), JS and native host | [Original](https://github.com/kevintngo/cinderwatch), [MIT](cinderwatch/LICENSE) |
+| [Elemental Serenity](elemental_serenity/README.md) | [Portable Lua Bundle](elemental_serenity/elemental_serenity.jbundle), [Windows launcher](elemental_serenity/open_project.cmd) | [Original](https://github.com/SahilK-027/Elemental-Serenity), [terms](elemental_serenity/SOURCE_AND_TERMS.md) |
 
-CK is retained as the owned production project. All its frozen/reference/AI
-materials under `caged_kingdom/way/` are temporarily local and untracked by owner
-instruction. Scaffold metadata is not runnable-game evidence.
+For either adaptation, use [open_project.py](open_project.py) from the
+repository root. Pass `--check` to verify the entry without launching an
+editor, or `--editor` with the path to a trusted JCE Editor executable.
+The Windows launchers use Python 3 on PATH and the local x64 editor in
+`dist/editor/`. These commands leave the source assets in place.
 
-Open the published `.jbundle` directly in the editor. A content archive does not
-imply native code or optional external VMs are embedded; each catalog states its
-actual driver and requirements. TD currently needs its native authoring module
-for contextual Editor Play; independent single-EXE/HTML application verification
-is separate from portable content publication.
+```powershell
+python -I examples/open_project.py cinderwatch
+python -I examples/open_project.py elemental_serenity
+python -I examples/open_project.py elemental_serenity --source
+```
+
+The Elemental Serenity Bundle opens directly in the editor. Running
+Cinderwatch requires its local authoring project and native host. See the
+project descriptions above for build instructions and license coverage.
 
 Consumers develop through public API/SDK entry points and `scripts/jce.py` with
 explicit project inputs. Original external repositories stay outside Git and

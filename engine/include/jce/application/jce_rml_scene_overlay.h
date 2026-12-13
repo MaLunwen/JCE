@@ -75,6 +75,8 @@ static float jce_rml_scene_overlay_dp_ratio(uint32_t w, uint32_t h)
 static void jce_rml_scene_overlay_help(JceRmlSceneOverlay *o, bool visible)
 {
     if (!o || !o->ui) return;
+    /* Legacy controls are optional in manifest-driven documents. */
+    visible = visible && jce_ui_elem_valid(o->help_panel);
     o->help_visible = visible;
     if (jce_ui_elem_valid(o->help_panel))
         jce_ui_elem_set_property(o->ui, o->help_panel, "display", visible ? "block" : "none");
@@ -83,6 +85,9 @@ static void jce_rml_scene_overlay_help(JceRmlSceneOverlay *o, bool visible)
 static void jce_rml_scene_overlay_page(JceRmlSceneOverlay *o, int page)
 {
     if (!o || !o->ui) return;
+    /* A missing legacy page must never own invisible modal input. */
+    if (page < 0 || page > 3 ||
+        (page && !jce_ui_elem_valid(o->pages[page - 1]))) page = 0;
     o->open_page = page;
     if (jce_ui_elem_valid(o->menu))
         jce_ui_elem_set_property(o->ui, o->menu, "display", page ? "block" : "none");
@@ -317,8 +322,9 @@ static void jce_rml_scene_overlay_close(JceRmlSceneOverlay *o)
  * Visible/modal read UIToggle.is_on without replacing element children.
  * Commands write their button id to a UIText mailbox; the consumer clears it.
  * Validates all rows before publishing the overlay. No CK identifiers here. */
-static bool jce_rml_scene_overlay_open(JceRmlSceneOverlay *o,
-    JceRenderer *renderer, JcePakArchive *pak, const char *markup,
+static bool jce_rml_scene_overlay_open_content(JceRmlSceneOverlay *o,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *content_fs,
+    uint32_t content_policy, const char *host_root, const char *markup,
     size_t markup_bytes, const char *bindings, size_t bindings_bytes,
     uint32_t width, uint32_t height)
 {
@@ -389,13 +395,19 @@ static bool jce_rml_scene_overlay_open(JceRmlSceneOverlay *o,
     if (parsed_count <= 0) return false;
     JceUIContextDesc d; memset(&d, 0, sizeof d);
     d.width = width; d.height = height; d.renderer = renderer; d.pak = pak;
-    o->ui = jce_ui_create(&d, jce_allocator_default());
+    o->ui = host_root ? jce_ui_create_with_host_root(&d, host_root,
+        jce_allocator_default()) : content_fs ? jce_ui_create_with_fs(&d,
+        content_fs, content_policy, jce_allocator_default()) :
+        jce_ui_create(&d, jce_allocator_default());
     if (!o->ui) return false;
     o->width = width; o->height = height;
     /* Explicit pixel ratio. CSS px is a device pixel in the Game View target;
      * do not silently scale it to 0.6 at 720p. */
     jce_ui_set_dpi_scale(o->ui, jce_rml_scene_overlay_dp_ratio(width,height));
-    o->document = jce_ui_doc_load(o->ui, "scene-hud", markup, (uint32_t)markup_bytes);
+    /* Keep the admitted memory bytes and give dependencies their asset-relative
+     * base in both legacy PAK and explicitly bound filesystem contexts. */
+    o->document = jce_ui_doc_load_with_url(o->ui, "scene-hud", markup,
+        (uint32_t)markup_bytes, "ui/hud.rml");
     if (!jce_ui_doc_valid(o->document)) { jce_rml_scene_overlay_close(o); return false; }
     /* Parse element ids again: this avoids a second copy in our fixed POD. */
     p = 0; int idx = 0;
@@ -456,6 +468,52 @@ static bool jce_rml_scene_overlay_open(JceRmlSceneOverlay *o,
     jce_rml_scene_overlay_help(o,false);
     jce_ui_doc_show(o->ui,o->document);
     return true;
+}
+
+/* Existing explicit-FS parser entry retains its source-compatible signature. */
+static bool jce_rml_scene_overlay_open_source(JceRmlSceneOverlay *o,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *content_fs,
+    uint32_t content_policy, const char *markup, size_t markup_bytes,
+    const char *bindings, size_t bindings_bytes, uint32_t width, uint32_t height)
+{
+    return jce_rml_scene_overlay_open_content(o, renderer, pak, content_fs,
+        content_policy, NULL, markup, markup_bytes, bindings, bindings_bytes,
+        width, height);
+}
+
+/* Legacy source-compatible entry: content comes from the descriptor PAK. */
+static bool jce_rml_scene_overlay_open(JceRmlSceneOverlay *o,
+    JceRenderer *renderer, JcePakArchive *pak, const char *markup,
+    size_t markup_bytes, const char *bindings, size_t bindings_bytes,
+    uint32_t width, uint32_t height)
+{
+    return jce_rml_scene_overlay_open_source(o, renderer, pak, NULL, 0u, markup,
+        markup_bytes, bindings, bindings_bytes, width, height);
+}
+
+/* Explicit content source is borrowed until close returns. The renderer/shader
+ * PAK remains separate. A missing FS never falls back to the legacy source. */
+static bool jce_rml_scene_overlay_open_with_fs(JceRmlSceneOverlay *o,
+    JceRenderer *renderer, JcePakArchive *pak, const JceFileSystem *content_fs,
+    uint32_t content_policy, const char *markup, size_t markup_bytes,
+    const char *bindings, size_t bindings_bytes, uint32_t width, uint32_t height)
+{
+    if (!content_fs) return false;
+    return jce_rml_scene_overlay_open_source(o, renderer, pak, content_fs,
+        content_policy, markup, markup_bytes, bindings, bindings_bytes, width, height);
+}
+
+/* Host asset root is copied by the UI context; no global mount or CWD lookup.
+ * An invalid requested root refuses creation rather than selecting legacy PAK. */
+static bool jce_rml_scene_overlay_open_with_host_root(JceRmlSceneOverlay *o,
+    JceRenderer *renderer, JcePakArchive *pak, const char *absolute_asset_root,
+    const char *markup, size_t markup_bytes, const char *bindings,
+    size_t bindings_bytes, uint32_t width, uint32_t height)
+{
+    if (!absolute_asset_root || !absolute_asset_root[0]) return false;
+    return jce_rml_scene_overlay_open_content(o, renderer, pak, NULL, 0u,
+        absolute_asset_root, markup, markup_bytes, bindings, bindings_bytes,
+        width, height);
 }
 
 static void jce_rml_scene_overlay_sync(JceRmlSceneOverlay *o, JceScene *scene)

@@ -1,0 +1,219 @@
+--- a/renderer_webgpu.h
++++ b/renderer_webgpu.h
+@@ -526,6 +526,8 @@
+ 
+ 		const Memory* m_code;
+ 		WGPUShaderModule m_module;
++		uint16_t jceFade = UINT16_MAX;
++		uint16_t jceAlpha = UINT16_MAX;
+ 		UniformBuffer* m_constantBuffer;
+ 
+ 		PredefinedUniform m_predefined[PredefinedUniform::Count];
+@@ -583,10 +585,14 @@
+ 		{
+ 			wgpuRelease(bindGroupLayout);
+ 			wgpuRelease(pipeline);
++			wgpuRelease(prime);
++			wgpuRelease(shade);
+ 		}
+ 
+ 		WGPUBindGroupLayout bindGroupLayout;
+ 		WGPURenderPipeline  pipeline;
++		WGPURenderPipeline  prime;
++		WGPURenderPipeline  shade;
+ 	};
+ 
+ 	inline void release(RenderPipeline& _renderPipeline)
+@@ -607,6 +613,8 @@
+ 
+ 		const ShaderWGPU* m_vsh;
+ 		const ShaderWGPU* m_fsh;
++		uint16_t jceDepthSource = UINT16_MAX;
++		bool jceDepthProvider = false;
+ 
+ 		PredefinedUniform m_predefined[PredefinedUniform::Count * 2];
+ 		uint8_t m_numPredefined;
+--- a/renderer_webgpu.cpp
++++ b/renderer_webgpu.cpp
+@@ -1566,6 +1566,14 @@
+ 
+ 		void destroyProgram(ProgramHandle _handle) override
+ 		{
++			// Program slots are recycled. Drop both ends of a priming hint.
++			if (m_program[_handle.idx].jceDepthProvider)
++			{
++				for (auto& entry : m_program)
++					if (entry.jceDepthSource == _handle.idx) entry.jceDepthSource = UINT16_MAX;
++			}
++			m_program[_handle.idx].jceDepthSource = UINT16_MAX;
++			m_program[_handle.idx].jceDepthProvider = false;
+ 			m_program[_handle.idx].destroy();
+ 		}
+ 
+@@ -2667,6 +2675,10 @@
+ 			murmur.add(_state);
+ 			murmur.add(!!(BGFX_STATE_BLEND_INDEPENDENT & _state) ? _rgba : 0);
+ 			murmur.add(_stencil);
++			const ShaderWGPU* primeFs = program.jceDepthSource == UINT16_MAX
++				? NULL : m_program[program.jceDepthSource].m_fsh;
++			if (primeFs && !primeFs->m_numUniforms) murmur.add(primeFs->m_hash);
++			else primeFs = NULL;
+ 			murmur.add(&_renderBind.m_bind, sizeof(_renderBind.m_bind) );
+ 			murmur.add(program.m_vsh->m_hash);
+ 			murmur.add(program.m_vsh->m_attrMask, sizeof(program.m_vsh->m_attrMask) );
+@@ -2921,6 +2933,34 @@
+ 				}
+ 				, 0
+ 				);
++			// Reuse exactly the colour vertex stage, layout and dynamic offsets.
++			// Only a strictly nearer fragment can set the scratch bit. Consume
++			// it once so coplanar triangles keep the original first winner.
++			if (primeFs && program.m_fsh && program.m_fsh->jceFade != UINT16_MAX
++			&&  program.m_fsh->jceAlpha != UINT16_MAX && !_stencil && _msaaCount == 1
++			&&  targetCount == 1 && !(_state & (BGFX_STATE_BLEND_MASK|BGFX_STATE_BLEND_ALPHA_TO_COVERAGE))
++			&&  (_state & BGFX_STATE_WRITE_Z) && (_state & BGFX_STATE_WRITE_RGB)
++			&&  depthStencilState.format == WGPUTextureFormat_Depth24PlusStencil8
++			&&  depthStencilState.depthCompare == WGPUCompareFunction_Less
++			&&  renderPipelineDesc.primitive.topology == WGPUPrimitiveTopology_TriangleList)
++			{
++				const auto mask = colorTragetState[0].writeMask;
++				colorTragetState[0].writeMask = WGPUColorWriteMask(0);
++				fragmentState.module = primeFs->m_module;
++				depthStencilState.stencilReadMask = depthStencilState.stencilWriteMask = 0x80;
++				depthStencilState.stencilFront = depthStencilState.stencilBack = {
++					WGPUCompareFunction_Always, WGPUStencilOperation_Keep,
++					WGPUStencilOperation_Keep, WGPUStencilOperation_Replace };
++				renderPipeline->prime = wgpuDeviceCreateRenderPipeline(m_device, &renderPipelineDesc);
++				colorTragetState[0].writeMask = mask;
++				fragmentState.module = program.m_fsh->m_module;
++				depthStencilState.depthWriteEnabled = WGPUOptionalBool(false);
++				depthStencilState.depthCompare = WGPUCompareFunction_Equal;
++				depthStencilState.stencilFront = depthStencilState.stencilBack = {
++					WGPUCompareFunction_Equal, WGPUStencilOperation_Keep,
++					WGPUStencilOperation_Keep, WGPUStencilOperation_Zero };
++				renderPipeline->shade = wgpuDeviceCreateRenderPipeline(m_device, &renderPipelineDesc);
++			}
+ 			wgpuRelease(pipelineLayout);
+ 
+ 			m_cmd.m_creatingPipelines = true;
+@@ -3452,6 +3492,7 @@
+ 
+ 		m_numPredefined = 0;
+ 		m_numUniforms   = count;
++		jceFade = jceAlpha = UINT16_MAX;
+ 		m_numTextures   = 0;
+ 
+ 		BX_TRACE("%s Shader consts %d"
+@@ -3613,6 +3654,11 @@
+ 
+ 							kind = "user";
+ 							m_constantBuffer->writeUniformHandle(type|fragmentBit, regIndex, info->m_handle, regCount);
++						if (fragment && regCount == 1 && (~kUniformMask & type) == UniformType::Vec4)
++						{
++							if (0 == bx::strCmp(name, "u_lodFade")) jceFade = regIndex;
++							if (0 == bx::strCmp(name, "u_emissiveFactor")) jceAlpha = regIndex;
++						}
+ 						}
+ 					}
+ 				}
+@@ -3719,6 +3765,20 @@
+ 		}
+ 
+ 		wgpuRelease(m_module);
++	}
++
++	// Browser bgfx is single threaded. The API thread can register a newly
++	// allocated handle before its create command is consumed by submit().
++	extern "C" int jce_browser_prime_program(uint16_t color, uint16_t depth)
++	{
++		if (!s_renderWGPU || color >= BGFX_CONFIG_MAX_PROGRAMS || color == depth) return 0;
++		if (depth != UINT16_MAX)
++		{
++			if (depth >= BGFX_CONFIG_MAX_PROGRAMS) return 0;
++			s_renderWGPU->m_program[depth].jceDepthProvider = true;
++		}
++		s_renderWGPU->m_program[color].jceDepthSource = depth;
++		return 1;
+ 	}
+ 
+ 	void ProgramWGPU::create(const ShaderWGPU* _vsh, const ShaderWGPU* _fsh)
+@@ -5642,6 +5702,7 @@
+ 
+ 		WGPURenderPassEncoder  renderPassEncoder  = NULL;
+ 		WGPURenderPipeline     boundRenderPipeline = NULL;
++		bool cleanStencil = false;
+ 		WGPUComputePassEncoder computePassEncoder = NULL;
+ 
+ 		WGPUBindGroupLayout bindGroupLayout = NULL;
+@@ -5880,6 +5941,8 @@
+ 					// Upload those ranges before submitting the ordered passes at frame end.
+ 					renderPassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginRenderPass(m_cmd.m_commandEncoder, &renderPassDesc) );
+ 					boundRenderPipeline = NULL;
++					cleanStencil = depthStencilAttachement.stencilLoadOp == WGPULoadOp_Clear
++						&& 0 == (depthStencilAttachement.stencilClearValue & 0x80);
+ 
+ 					wgpuRenderPassEncoderSetViewport(
+ 						  renderPassEncoder
+@@ -6037,6 +6100,7 @@
+ 				}
+ 
+ 				const uint64_t newStencil = draw.m_stencil;
++				if (newStencil) cleanStencil = false;
+ 				uint64_t changedStencil = currentState.m_stencil ^ draw.m_stencil;
+ 				currentState.m_stencil = newStencil;
+ 
+@@ -6107,6 +6171,36 @@
+ 				const uint32_t vsSize = program.m_vsh->m_size;
+ 				const uint32_t fsSize = NULL != program.m_fsh ? program.m_fsh->m_size : 0;
+ 				m_uniformScratchBuffer.write(sbo, m_vsScratch, vsSize, m_fsScratch, fsSize);
++				const auto indexed = [&](uint32_t n, uint32_t start)
++				{
++					const auto emit = [&]() {
++						WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, n, draw.m_numInstances, start, 0, 0) );
++					};
++					if (!cleanStencil || !renderPipeline.prime || !renderPipeline.shade
++					||  hasOcclusionQuery || draw.m_numInstances != 1 || n < 768
++					||  program.jceDepthSource == UINT16_MAX
++					||  uint32_t(program.m_fsh->jceFade) + 16 > fsSize
++					||  uint32_t(program.m_fsh->jceAlpha) + 16 > fsSize)
++					{
++						emit();
++						return;
++					}
++					float fade[4], mode;
++					bx::memCopy(fade, &m_fsScratch[program.m_fsh->jceFade], sizeof(fade));
++					bx::memCopy(&mode, &m_fsScratch[program.m_fsh->jceAlpha + 12], sizeof(mode));
++					if (!(fade[3] <= 0.5f) || mode != 0.0f)
++					{
++						emit();
++						return;
++					}
++					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0x80) );
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.prime) );
++					emit();
++					WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline.shade) );
++					emit();
++					WGPU_CHECK(wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0) );
++					boundRenderPipeline = renderPipeline.shade;
++				};
+ 
+ 				bx::HashMurmur3 murmur;
+ 				murmur.begin(0x44524157);
+@@ -6379,7 +6473,7 @@
+ 								numInstances      = draw.m_numInstances;
+ 								numPrimsRendered  = numPrimsSubmitted*draw.m_numInstances;
+ 
+-								WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, numIndices, draw.m_numInstances, 0, 0, 0) );
++								indexed(numIndices, 0);
+ 							}
+ 							else if (prim.m_min <= draw.m_numIndices)
+ 							{
+@@ -6388,7 +6482,7 @@
+ 								numInstances      = draw.m_numInstances;
+ 								numPrimsRendered  = numPrimsSubmitted*draw.m_numInstances;
+ 
+-								WGPU_CHECK(wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, numIndices, draw.m_numInstances, draw.m_startIndex, 0, 0) );
++								indexed(numIndices, draw.m_startIndex);
+ 							}
+ 						}
+ 						else

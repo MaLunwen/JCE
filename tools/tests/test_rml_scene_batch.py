@@ -54,6 +54,28 @@ def prepare(root: Path, tag_owner: Path, build: Path) -> dict:
     old_sync = sync.replace(scans, "").replace(lookup,
         "        JceEntity e = jce_scene_find_with_tag(scene,b->tag);\n")
     variants = {"current": source, "per_binding": source[:sync_start] + old_sync + source[sync_end:]}
+    source_controls = {
+        "old_memory_url": (
+            '    o->document = jce_ui_doc_load_with_url(o->ui, "scene-hud", markup,\n'
+            '        (uint32_t)markup_bytes, "ui/hud.rml");',
+            '    o->document = jce_ui_doc_load(o->ui, "scene-hud", markup, (uint32_t)markup_bytes);'),
+        "missing_fs_source": (
+            'content_fs ? jce_ui_create_with_fs(&d,\n'
+            '        content_fs, content_policy, jce_allocator_default()) :',
+            'content_fs ? jce_ui_create(&d, jce_allocator_default()) :'),
+        "missing_host_source": (
+            'host_root ? jce_ui_create_with_host_root(&d, host_root,\n'
+            '        jce_allocator_default()) : content_fs ?',
+            'content_fs ?'),
+        "missing_host_refusal": (
+            '    if (!absolute_asset_root || !absolute_asset_root[0]) return false;',
+            '    /* omitted missing-host-root refusal */'),
+        "missing_fs_refusal": ('    if (!content_fs) return false;', '    /* omitted missing-source refusal */'),
+    }
+    for variant, (before, after) in source_controls.items():
+        if source.count(before) != 1:
+            raise RuntimeError("source control requires one actual owner wire: " + variant)
+        variants[variant] = source.replace(before, after)
     headers = re.findall(r"^#include <(jce/[^>]+)>$", source, re.M)
     for variant, content in variants.items():
         ports = build / variant / "ports"
@@ -90,7 +112,8 @@ def main() -> None:
     if args.prepare_only:
         print(json.dumps(receipt));return
     source = root / "tests/application/test_jce_rml_scene_batch.c"
-    variants = ["current", "per_binding"]
+    variants = ["current", "per_binding", "old_memory_url", "missing_fs_source", "missing_fs_refusal",
+                "missing_host_source", "missing_host_refusal"]
     if args.legacy_header:
         shutil.copytree(build / "current/ports", build / "legacy/ports", dirs_exist_ok=True)
         shutil.copyfile(args.legacy_header, build / "legacy/ports/jce/application/jce_rml_scene_overlay.h")
@@ -108,7 +131,9 @@ def main() -> None:
             compile_result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
             if compile_result.returncode:
                 raise RuntimeError("compile failed: " + variant + "\n" + compile_result.stdout + compile_result.stderr)
-            run = [str(binary)] + ([] if variant == "current" else ["--budget-only"])
+            run = [str(binary)] + ([] if variant == "current" else
+                ["--budget-only" if variant in ("per_binding", "legacy") else
+                 "--host-source-only" if variant.startswith("missing_host_") else "--source-only"])
             result = subprocess.run(run, text=True, capture_output=True, timeout=30)
             expected = 0 if variant == "current" else 1
             admitted = result.returncode == expected and (variant == "current" or "FAIL " in result.stderr)

@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
+include(identity_host_controls.cmake)
+
 # ----------------------------------------------------------------------- #
 #  Editor C++17 unit tests (doctest, vendored).                           #
 #                                                                         #
@@ -12,10 +14,18 @@ cmake_minimum_required(VERSION 3.20)
 #                            LINK jce_core [other engine libs])           #
 # ----------------------------------------------------------------------- #
 
+include(external_files_controls.cmake)
+
 # Pure header-only quaternion <-> Euler helpers.
 jce_add_cxx_test(test_jce_editor_quat
     SOURCES test_jce_editor_quat.cpp
     LINK    jce_core)
+
+# Native argv ownership, cold queue and existing-instance document handoff.
+jce_add_cxx_test(test_jce_editor_document_launch
+    SOURCES test_jce_editor_document_launch.cpp
+            "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_document_launch.cpp"
+    LINK jce_core jce_application)
 
 # Pure path-relativization (extern "C" function in the editor).  We compile
 # the editor .cpp into the test exe directly so the helper stays decoupled
@@ -699,6 +709,11 @@ jce_add_cxx_test(test_jce_hierarchy_capacity
 # Stable history identity is tested without editor initialization.
 jce_add_cxx_test(test_jce_history_identity
     SOURCES test_jce_history_identity.cpp)
+
+jce_add_cxx_test(test_jce_fv_image_rotation
+    SOURCES test_jce_fv_image_rotation.cpp
+            "${CMAKE_SOURCE_DIR}/editor/src/viewers/jce_fv_zoomable.cpp"
+    LINK jce_core jce_tools_imgui)
 
 jce_add_cxx_test(test_jce_fv_video_policy
     SOURCES test_jce_fv_video_policy.cpp
@@ -1503,7 +1518,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_cadence.h"
     "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_frame_rate.h")
 file(READ "${_editor_cadence_main}" _editor_cadence_main_source)
-string(REGEX MATCHALL "jce_editor_play_host_tick[(]state[.]cadence_rates[.]idle, state[.]cadence_rates[.]play_background, state[.]cadence_rates[.]play[)]"
+string(REGEX MATCHALL "jce_editor_play_host_tick[(]state[.]cadence_rates[.]idle, state[.]cadence_rates[.]background, state[.]cadence_rates[.]play[)]"
     _editor_cadence_main_calls "${_editor_cadence_main_source}")
 list(LENGTH _editor_cadence_main_calls _editor_cadence_main_count)
 if(NOT _editor_cadence_main_count EQUAL 1)
@@ -1553,7 +1568,7 @@ string(SUBSTRING "${_editor_cadence_play_source}" ${_editor_cadence_begin_start}
     _editor_cadence_initial_expression)
 set(_editor_cadence_initial_begin "return ${_editor_cadence_initial_expression};\n")
 set(_editor_cadence_pause_wire "jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.idle)")
-set(_editor_cadence_background_wire "jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.play_background)")
+set(_editor_cadence_background_wire "jce_editor_play_preview_fps(s_play_host.presentation.running_target_fps, cadence_rates.background)")
 _jce_editor_cadence_replace_once("${_editor_cadence_initial_expression}"
     "${_editor_cadence_pause_wire}" "30" _editor_cadence_old_initial_expression)
 _jce_editor_cadence_replace_once("${_editor_cadence_old_initial_expression}"
@@ -1593,7 +1608,7 @@ _jce_editor_cadence_replace_once("${_editor_cadence_old_pause}"
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation")
 set(_editor_cadence_receiver_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_play_host_tick.inc.h")
 set(_editor_cadence_host_call "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_cadence_main_play.inc.h")
-set(_editor_cadence_old_host_call "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_cadence_main_old_shared.inc.h")
+set(_editor_cadence_old_host_call "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_cadence_main_wrong_background.inc.h")
 set(_editor_cadence_preview_host_call "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_cadence_main_missing_preview.inc.h")
 set(_editor_cadence_initial_begin_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_play_policy_begin.inc.h")
 set(_editor_cadence_old_initial_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_play_policy_begin_old_caps.inc.h")
@@ -1601,9 +1616,9 @@ set(_editor_cadence_old_temporary_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-muta
 set(_editor_cadence_pause_body_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_play_pause.inc.h")
 set(_editor_cadence_old_pause_path "${CMAKE_CURRENT_BINARY_DIR}/cadence-mutation/jce_editor_play_pause_old_caps.inc.h")
 set(_editor_cadence_actual_call "${_editor_cadence_main_calls};\n")
-string(REPLACE ".play_background" ".background" _editor_cadence_old_call "${_editor_cadence_actual_call}")
+string(REPLACE ".background" ".idle" _editor_cadence_old_call "${_editor_cadence_actual_call}")
 if(_editor_cadence_actual_call STREQUAL _editor_cadence_old_call)
-    message(FATAL_ERROR "Cadence shared-background mutation did not change the actual call")
+    message(FATAL_ERROR "Cadence background-argument mutation did not change the actual call")
 endif()
 string(REPLACE ", state.cadence_rates.play)" ", 0)" _editor_cadence_preview_call "${_editor_cadence_actual_call}")
 if(_editor_cadence_actual_call STREQUAL _editor_cadence_preview_call)
@@ -1691,8 +1706,8 @@ target_include_directories(test_jce_editor_cadence_old_apply PRIVATE "${CMAKE_SO
 target_compile_definitions(test_jce_editor_cadence_old_apply PRIVATE
     JCE_TEST_EDITOR_CADENCE_HEADER="${_editor_cadence_old_header}")
 set_tests_properties(test_jce_editor_cadence_old_apply PROPERTIES WILL_FAIL TRUE)
-_jce_editor_cadence_fixture(test_jce_editor_cadence_old_shared_background contract "${_editor_cadence_old_host_call}")
-set_tests_properties(test_jce_editor_cadence_old_shared_background PROPERTIES WILL_FAIL TRUE)
+_jce_editor_cadence_fixture(test_jce_editor_cadence_wrong_background contract "${_editor_cadence_old_host_call}")
+set_tests_properties(test_jce_editor_cadence_wrong_background PROPERTIES WILL_FAIL TRUE)
 _jce_editor_cadence_fixture(test_jce_editor_cadence_missing_preview_cap contract "${_editor_cadence_preview_host_call}")
 set_tests_properties(test_jce_editor_cadence_missing_preview_cap PROPERTIES WILL_FAIL TRUE)
 _jce_editor_cadence_fixture(test_jce_editor_cadence_old_temporary_caps contract
@@ -1789,13 +1804,13 @@ function(_jce_editor_viewport_work_fixture target kind)
 endfunction()
 _jce_editor_viewport_work_fixture(test_jce_editor_viewport_work unit)
 file(READ "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_viewport_work.h" _editor_viewport_work_owner)
-string(REGEX MATCHALL "return !ImGui::GetIO[(][)].AppFocusLost &&" _editor_viewport_work_guards "${_editor_viewport_work_owner}")
+string(REGEX MATCHALL "ImGui::IsRectVisible[(]start, end[)]" _editor_viewport_work_guards "${_editor_viewport_work_owner}")
 list(LENGTH _editor_viewport_work_guards _editor_viewport_work_guard_count)
 if(NOT _editor_viewport_work_guard_count EQUAL 1)
-    message(FATAL_ERROR "Viewport work mutation requires its actual focus/clip gate")
+    message(FATAL_ERROR "Viewport work mutation requires its actual clip gate")
 endif()
-string(REPLACE "!ImGui::GetIO().AppFocusLost &&\n        ImGui::IsRectVisible(start, ImVec2(start.x + size.x, start.y + size.y))"
-    "true" _editor_viewport_work_old "${_editor_viewport_work_owner}")
+string(REPLACE "ImGui::IsRectVisible(start, end)"
+    "(!ImGui::GetIO().AppFocusLost && ImGui::IsRectVisible(start, end))" _editor_viewport_work_old "${_editor_viewport_work_owner}")
 if(_editor_viewport_work_old STREQUAL _editor_viewport_work_owner)
     message(FATAL_ERROR "Viewport work mutation did not change its actual owner")
 endif()
@@ -2714,10 +2729,12 @@ unset(_trace_display_var)
 # Cameras/matrices are real public CPU owners; GPU/runtime/history ports are counted.
 set(_game_camera_owner "${CMAKE_SOURCE_DIR}/editor/src/scene/jce_editor_game_render.cpp")
 set(_game_camera_play_owner "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_play.cpp")
+set(_game_camera_history_owner "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_history.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${_game_camera_owner}" "${_game_camera_play_owner}")
+    "${_game_camera_owner}" "${_game_camera_play_owner}" "${_game_camera_history_owner}")
 file(READ "${_game_camera_owner}" _game_camera_source)
 file(READ "${_game_camera_play_owner}" _game_camera_play_source)
+file(READ "${_game_camera_history_owner}" _game_camera_history_source)
 function(_jce_game_camera_unique source needle output)
     string(FIND "${source}" "${needle}" first)
     string(FIND "${source}" "${needle}" last REVERSE)
@@ -2736,6 +2753,8 @@ function(_jce_game_camera_extract source start_marker end_marker output)
     string(SUBSTRING "${source}" ${first} ${length} content)
     set(${output} "${content}" PARENT_SCOPE)
 endfunction()
+_jce_game_camera_extract("${_game_camera_history_source}" "uint64_t jce_state_history_identity_epoch(void)"
+    "void jce_state_history_clear(void)" _game_camera_epoch)
 _jce_game_camera_extract("${_game_camera_source}" "struct GameRenderState {"
     "/* Use a view ID well above" _game_camera_state)
 set(_game_camera_base "constexpr uint16_t GAME_VIEW_BASE = JCE_EDITOR_GAME_VIEW_BASE;\n")
@@ -2775,7 +2794,7 @@ _jce_game_camera_unique("${_game_camera_source}" "${_game_camera_taa}" _game_cam
 _jce_game_camera_unique("${_game_camera_source}" "${_game_camera_apply}" _game_camera_apply_pos)
 set(_game_camera_dir "${CMAKE_CURRENT_BINARY_DIR}/game-camera")
 file(MAKE_DIRECTORY "${_game_camera_dir}")
-foreach(_game_camera_variant IN ITEMS current old_selection missing_release missing_admission missing_cut old_default_seed)
+foreach(_game_camera_variant IN ITEMS current old_selection missing_release missing_admission missing_cut old_default_seed missing_preview_seed repeated_preview_seed missing_preview_loading)
     set(_game_camera_content "${_game_camera_actual}")
     set(_game_camera_create_content "${_game_camera_create}")
     set(_game_camera_taa_content "${_game_camera_taa}")
@@ -2797,13 +2816,28 @@ foreach(_game_camera_variant IN ITEMS current old_selection missing_release miss
         set(_game_camera_needle "g.camera_cut_pending ? 0.0f : taa_fb")
         _jce_game_camera_unique("${_game_camera_taa_content}" "${_game_camera_needle}" _game_camera_first)
         string(REPLACE "${_game_camera_needle}" "taa_fb" _game_camera_taa_content "${_game_camera_taa_content}")
+    elseif(_game_camera_variant STREQUAL "missing_preview_seed")
+        set(_game_camera_needle "jce_scene_camera_apply_primary(scene, g.camera, nullptr)")
+        _jce_game_camera_unique("${_game_camera_content}" "${_game_camera_needle}" _game_camera_first)
+        string(REPLACE "${_game_camera_needle}" "JCE_SCENE_CAMERA_RESOLVE_NOT_FOUND"
+            _game_camera_content "${_game_camera_content}")
+    elseif(_game_camera_variant STREQUAL "missing_preview_loading")
+        set(_game_camera_needle " || jce_state_is_scene_loading()")
+        _jce_game_camera_unique("${_game_camera_content}" "${_game_camera_needle}" _game_camera_first)
+        string(REPLACE "${_game_camera_needle}" ""
+            _game_camera_content "${_game_camera_content}")
+    elseif(_game_camera_variant STREQUAL "repeated_preview_seed")
+        set(_game_camera_needle " || g.preview_scene_epoch == epoch")
+        _jce_game_camera_unique("${_game_camera_content}" "${_game_camera_needle}" _game_camera_first)
+        string(REPLACE "${_game_camera_needle}" ""
+            _game_camera_content "${_game_camera_content}")
     elseif(_game_camera_variant STREQUAL "old_default_seed")
         set(_game_camera_needle "    JceCamera *camera = g.camera ? jce_camera_clone(g.camera)\n                                 : jce_camera_create(&desc);")
         _jce_game_camera_unique("${_game_camera_content}" "${_game_camera_needle}" _game_camera_first)
         string(REPLACE "${_game_camera_needle}" "    JceCamera *camera = jce_camera_create(&desc);"
             _game_camera_content "${_game_camera_content}")
     endif()
-    foreach(_game_camera_part IN ITEMS content create_content stop retry taa_content apply)
+    foreach(_game_camera_part IN ITEMS content create_content stop retry taa_content apply epoch)
         set(_game_camera_path "${_game_camera_dir}/${_game_camera_variant}_${_game_camera_part}.inc.h")
         unset(_game_camera_previous)
         if(EXISTS "${_game_camera_path}")
@@ -2825,6 +2859,7 @@ foreach(_game_camera_variant IN ITEMS current old_selection missing_release miss
     target_compile_features(${_game_camera_target} PRIVATE cxx_std_20)
     target_compile_definitions(${_game_camera_target} PRIVATE
         JCE_EDITOR_GAME_CAMERA_OWNER="${_game_camera_dir}/${_game_camera_variant}_content.inc.h"
+        JCE_EDITOR_GAME_CAMERA_EPOCH_WIRE="${_game_camera_dir}/${_game_camera_variant}_epoch.inc.h"
         JCE_EDITOR_GAME_CAMERA_CREATE_WIRE="${_game_camera_dir}/${_game_camera_variant}_create_content.inc.h"
         JCE_EDITOR_GAME_CAMERA_STOP_WIRE="${_game_camera_dir}/${_game_camera_variant}_stop.inc.h"
         JCE_EDITOR_GAME_CAMERA_RETRY_WIRE="${_game_camera_dir}/${_game_camera_variant}_retry.inc.h"
@@ -2834,7 +2869,7 @@ foreach(_game_camera_variant IN ITEMS current old_selection missing_release miss
         set_tests_properties(${_game_camera_target} PROPERTIES WILL_FAIL TRUE)
     endif()
 endforeach()
-foreach(_game_camera_var IN ITEMS owner play_owner source play_source state base base_pos helpers init shutdown lifecycle attach get frame frame_trace actual create stop retry retry_pos taa apply taa_pos apply_pos dir variant content create_content taa_content needle first part path previous target kind)
+foreach(_game_camera_var IN ITEMS owner play_owner history_owner source play_source history_source epoch state base base_pos helpers init shutdown lifecycle attach get frame frame_trace actual create stop retry retry_pos taa apply taa_pos apply_pos dir variant content create_content taa_content needle first part path previous target kind)
     unset(_game_camera_${_game_camera_var})
 endforeach()
 unset(_game_camera_var)
@@ -2907,3 +2942,22 @@ jce_add_cxx_test(test_jce_physics_overlay
 include(asset_caption_controls.cmake)
 
 include(asset_directory_controls.cmake)
+
+# UI keyboard focus stays independent from pointer hover/capture.
+include("${CMAKE_CURRENT_LIST_DIR}/game_ui_keyboard_controls.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/game_document_controls.cmake")
+
+set(JCE_SCENE_PATH_REPAIR_CORE jce_core)
+include(scene_path_repair_controls.cmake)
+
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(test_desktop_peer_process
+        test_desktop_peer_process.cpp
+        "${CMAKE_SOURCE_DIR}/editor/src/core/jce_editor_peer.cpp")
+    target_compile_features(test_desktop_peer_process PRIVATE cxx_std_20)
+    target_include_directories(test_desktop_peer_process PRIVATE "${CMAKE_SOURCE_DIR}/editor/src/core")
+    target_link_libraries(test_desktop_peer_process PRIVATE jce_platform jce_core)
+    add_test(NAME desktop_peer_process COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_desktop_peer_process.py" "$<TARGET_FILE:test_desktop_peer_process>")
+endif()

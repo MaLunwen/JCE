@@ -33,7 +33,8 @@
  * what frees the stage -- this engine has all sixteen spoken for otherwise.
  * Declared here rather than per-consumer because sample_csm_shadow below is
  * what reads it. */
-SAMPLER2D(s_shadowMap, 5);
+#include "shadow_sampler.sh"
+JCE_SHADOW_SAMPLER2D(s_shadowMap, 5);
 
 /* {tiles, 1/atlas_size, enabled, 0}. `enabled` is 0 on any frame without a
  * live dynamic atlas, which makes the whole block below a no-op and keeps a

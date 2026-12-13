@@ -88,4 +88,17 @@ void jce_script_register_binding(lua_State *L, JceScript *s,
  * jce.json_null holds and what asset_read_json pushes for a JSON null. */
 extern char jce_script_json_null_token;
 
+/* VM strings may contain NUL; host C strings cannot. These preserve Lua's
+ * existing string/number coercions and optional-argument defaults. */
+const char *jce_script_check_cstring(lua_State *L, int arg);
+const char *jce_script_opt_cstring(lua_State *L, int arg, const char *fallback);
+const char *jce_script_nullable_cstring(lua_State *L, int arg);
+
+/* Reserve BEFORE acquiring a host-owned value. The copy owns bytes on entry,
+ * releases them exactly once after the protected Lua operation, and rethrows
+ * the original Lua error only after release. No public ABI or output cap. */
+void jce_script_reserve_owned_operation(lua_State *L);
+int jce_script_push_owned_text(lua_State *L, char *bytes, size_t size,
+                              void (*release)(void *, char *), void *user);
+
 #endif /* JCE_SCRIPT_INTERNAL_H */

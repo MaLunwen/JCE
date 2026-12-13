@@ -4,6 +4,7 @@
  * jce_bundle_loader.h for the public contract.
  */
 
+#include <jce/os/core/jce_json.h>
 #include <jce/resource/jce_bundle_loader.h>
 #include <jce/jce_version.h>
 #include <jce/resource/jce_archive.h>
@@ -40,6 +41,8 @@ typedef struct BundleEntry {
 
     JcePakArchive  *pak;           /* non-null while mounted                         */
     uint32_t        refcount;
+    JceProjectIdentityStatus project_identity_status;
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY];
 } BundleEntry;
 
 struct JceBundleCatalog {
@@ -53,7 +56,7 @@ struct JceBundleCatalog {
 };
 
 static bool catalog_bundle_manifest_valid(const JcePakArchive *pak,
-                                          const BundleEntry *entry,
+                                          BundleEntry *entry,
                                           const char *source_label);
 
 /* ================================================================== */
@@ -369,7 +372,7 @@ JCE_API JceBundleCatalog *jce_bundle_catalog_open(JceFileSystem *fs,
         return NULL;
     }
 
-    cJSON *root = cJSON_ParseWithLength(txt, txt_len);
+    cJSON *root = txt_len ? jce_json_parse(txt, txt_len) : NULL;
     JCE_FREE(txt);
     if (!root || !cJSON_IsObject(root)) {
         LOG_ERROR("jce_bundle", "catalog JSON parse failed: %s",
@@ -682,7 +685,7 @@ invalid:
 }
 
 static JcePakArchive *load_verified_bundle(const JceBundleCatalog *cat,
-                                           const BundleEntry *entry)
+                                           BundleEntry *entry)
 {
     char path[1024];
     int written = snprintf(path, sizeof(path), "%s/%s",
@@ -812,6 +815,8 @@ JCE_API bool jce_bundle_unmount(JceBundleCatalog *cat, const char *bundle_id) {
         if (cat->fs) jce_fs_unmount_pak_named(cat->fs, entry->id);
         jce_pak_close(entry->pak);
         entry->pak = NULL;
+        entry->project_identity_status = JCE_PROJECT_IDENTITY_ABSENT;
+        entry->project_id[0] = '\0';
         LOG_INFO("jce_bundle", "unmounted '%s'", entry->id);
     }
     JCE_FREE(closure);
@@ -854,6 +859,8 @@ struct JceBundleFile {
     char          *id;            /* from __bundle__/manifest.json       */
     char          *scene_path;    /* from manifest (nullable)            */
     char          *kind;          /* from manifest (nullable)            */
+    JceProjectIdentityStatus project_identity_status;
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY];
 };
 
 static bool verify_standalone_sidecar(const char *bundle_path,
@@ -868,7 +875,7 @@ static bool verify_standalone_sidecar(const char *bundle_path,
     size_t json_size = 0;
     char *json = read_text(sidecar_path, &json_size);
     if (!json) return false;
-    cJSON *root = cJSON_ParseWithLength(json, json_size);
+    cJSON *root = json_size ? jce_json_parse(json, json_size) : NULL;
     JCE_FREE(json);
     if (!root || !cJSON_IsObject(root)) {
         if (root) cJSON_Delete(root);
@@ -1117,7 +1124,7 @@ static bool manifest_assets_valid(const JcePakArchive *pak,
 }
 
 static bool catalog_bundle_manifest_valid(const JcePakArchive *pak,
-                                          const BundleEntry *entry,
+                                          BundleEntry *entry,
                                           const char *source_label)
 {
     const JcePakAsset *manifest_asset = jce_pak_find(
@@ -1139,7 +1146,10 @@ static bool catalog_bundle_manifest_valid(const JcePakArchive *pak,
         return false;
     }
     text[manifest_size] = '\0';
-    cJSON *root = cJSON_ParseWithLength(text, manifest_size);
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY] = {0};
+    JceProjectIdentityStatus project_identity_status = jce_project_identity_parse_json(
+        text, manifest_size, project_id, sizeof project_id);
+    cJSON *root = manifest_size ? jce_json_parse(text, manifest_size) : NULL;
     JCE_FREE(text);
     if (!root || !cJSON_IsObject(root)) {
         if (root) cJSON_Delete(root);
@@ -1216,6 +1226,10 @@ static bool catalog_bundle_manifest_valid(const JcePakArchive *pak,
                   "catalog/manifest contract mismatch for '%s' in %s",
                   entry->id, source_label);
     }
+    if (valid) {
+        entry->project_identity_status = project_identity_status;
+        memcpy(entry->project_id, project_id, sizeof entry->project_id);
+    }
     return valid;
 }
 
@@ -1253,7 +1267,10 @@ static JceBundleFile *bundle_file_open_pak(JceFileSystem *fs,
         return NULL;
     }
     buf[need] = '\0';
-    cJSON *root = cJSON_ParseWithLength(buf, need);
+    char project_id[JCE_PROJECT_IDENTITY_CAPACITY] = {0};
+    JceProjectIdentityStatus project_identity_status = jce_project_identity_parse_json(
+        buf, need, project_id, sizeof project_id);
+    cJSON *root = need ? jce_json_parse(buf, need) : NULL;
     JCE_FREE(buf);
     if (!root || !cJSON_IsObject(root)) {
         if (root) cJSON_Delete(root);
@@ -1361,6 +1378,8 @@ static JceBundleFile *bundle_file_open_pak(JceFileSystem *fs,
     bf->id         = id_str    ? id_str    : dup_str(mname);
     bf->scene_path = scene_str;
     bf->kind       = kind_str;
+    bf->project_identity_status = project_identity_status;
+    memcpy(bf->project_id, project_id, sizeof bf->project_id);
     LOG_INFO("jce_bundle", "%s standalone '%s' from %s",
              fs ? "mounted" : "validated", bf->mount_name,
              source_label ? source_label : "(memory)");
@@ -1471,4 +1490,29 @@ JCE_API const char *jce_bundle_file_kind(const JceBundleFile *bf) {
 }
 JCE_API JcePakArchive *jce_bundle_file_pak(const JceBundleFile *bf) {
     return bf ? bf->pak : NULL;
+}
+
+JceProjectIdentityStatus JCE_CALL jce_bundle_file_project_identity(
+    const JceBundleFile *bundle, char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY || !bundle)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    if (bundle->project_identity_status == JCE_PROJECT_IDENTITY_VALID)
+        memcpy(out, bundle->project_id, JCE_PROJECT_IDENTITY_CAPACITY);
+    return bundle->project_identity_status;
+}
+
+JceProjectIdentityStatus JCE_CALL jce_bundle_catalog_project_identity(
+    const JceBundleCatalog *catalog, const char *bundle_id,
+    char *out, size_t capacity)
+{
+    if (out && capacity) out[0] = '\0';
+    const BundleEntry *entry = find_entry(catalog, bundle_id);
+    if (!out || capacity < JCE_PROJECT_IDENTITY_CAPACITY || !entry ||
+        !entry->pak || !entry->refcount)
+        return JCE_PROJECT_IDENTITY_INVALID;
+    if (entry->project_identity_status == JCE_PROJECT_IDENTITY_VALID)
+        memcpy(out, entry->project_id, JCE_PROJECT_IDENTITY_CAPACITY);
+    return entry->project_identity_status;
 }

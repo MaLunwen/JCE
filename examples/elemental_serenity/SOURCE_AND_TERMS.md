@@ -8,12 +8,13 @@ Verified 2026-09-28.
 | Original demonstration | [elemental-serenity.vercel.app](https://elemental-serenity.vercel.app/) |
 | Upstream license | [MIT, copyright 2026 Sahil K](https://github.com/SahilK-027/Elemental-Serenity/blob/main/LICENSE); [preserved notice](UPSTREAM_NOTICE.md) |
 | JCE adaptation | [MaLunwen/JCE](https://github.com/MaLunwen/JCE), this examples directory; repository source terms: [MPL-2.0](../../LICENSE) |
-| Previous local consumer | Preserved original consumer; moved into this examples project |
+| Local JCE authoring source | `tests/consumers/elemental_serenity/` |
 | Supplied reference snapshot | Original revision and Git metadata unavailable; byte-level asset matches are recorded separately |
 
-This directory contains JCE scene data, lifecycle code and product policy. It
-is not the original Three.js source tree. A build does not establish visual
-parity. External source and dependencies are neither edited nor tracked here.
+This directory publishes the JCE content Bundle, provenance and launch
+instructions. The local authoring tree holds JCE scene data, lifecycle code
+and product policy. A successful build alone cannot establish visual parity.
+The original Three.js source and dependencies remain separate.
 
 Keep the MIT copyright and permission notice with distributions containing
 upstream material. Asset-specific notices take precedence. Do not infer rights

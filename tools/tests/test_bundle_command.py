@@ -77,7 +77,8 @@ class BundleControls(unittest.TestCase):
     def test_sdk_missing_and_pack_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             driver = SimpleNamespace(HOST="windows", ROOT=ROOT,
-                ensure_host_tools=Mock(), run=Mock())
+                ensure_host_tools=Mock(), run=Mock(),
+                shader_stock_root=Mock(return_value=Path(temporary)/"share/jce/shaders"))
             args = arguments(project=temporary, sdk=temporary)
             with self.assertRaisesRegex(ValueError, "SDK bundle tool unavailable"):
                 bundle.execute(args, driver)
@@ -88,6 +89,9 @@ class BundleControls(unittest.TestCase):
                 bundle.execute(args, driver)
             driver.ensure_host_tools.assert_not_called()
             self.assertEqual(driver.run.call_args.args[0][0], str(exe.resolve()))
+            driver.shader_stock_root.assert_called_once_with(Path(temporary).resolve())
+            self.assertEqual(driver.run.call_args.args[0][-2:],
+                ["--shader-root", str(Path(temporary)/"share/jce/shaders")])
 
     def test_host_cache_and_parser(self):
         driver = SimpleNamespace(HOST="linux", ROOT=ROOT,

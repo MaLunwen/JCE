@@ -67,7 +67,7 @@ extern "C" {
 
 /* Entry points that are a manifest entry; the library exports these plus
  * the 3 meta entry points below. */
-#define JCE_SCRIPT_API_ENTRY_COUNT 109
+#define JCE_SCRIPT_API_ENTRY_COUNT 117
 
 /* Opaque: the library owns the host copy, the caller owns nothing. */
 typedef struct JceScriptApi JceScriptApi;
@@ -108,21 +108,24 @@ JCE_SCRIPT_API void jce_script_api_close(JceScriptApi *api);
  *        by walking the object's child list (jce_scene_components_render.c
  *        parse_line_renderer)
  *    log
- *        no-host fallback: the LOG_INFO else-branch at jce_script.c:63 is the
- *        only one among the 78
+ *        no-host fallback: the LOG_INFO else-branch at jce_script.c:155 is
+ *        the only one among the hand-written bindings; VM C-string input
+ *        rejects NUL before delivery
  *    asset_read_text
- *        policy, not glue: script_virtual_asset_path_valid (:67, called
- *        :103), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap
- *        (jce_script.h:114), jce_free on every exit path. A generated
- *        read_file template is a sandbox escape (P0-2)
+ *        policy, not glue: script_virtual_asset_path_valid (:159, called
+ *        :197), the 1 MiB JCE_SCRIPT_TEXT_ASSET_MAX_BYTES cap
+ *        (jce_script.h:114), explicit-length protected Lua copy and jce_free
+ *        on every exit path. A generated read_file template is a sandbox
+ *        escape (P0-2)
  *    asset_read_json
  *        all of asset_read_text (the same script_virtual_asset_path_valid at
- *        :220) plus a depth- and node-capped JSON walk, non-finite rejection,
- *        the json_null sentinel and distinct string error codes (P0-2)
+ *        :345) plus a depth- and node-capped protected JSON walk, guaranteed
+ *        tree retirement on Lua allocation failure, non-finite rejection, the
+ *        json_null sentinel and distinct string error codes (P0-2)
  *    play_sound
- *        arity dispatch across two members: lua_gettop at :264 routes to
- *        play_sound_spatial (:287) or play_sound (:290); its own comment at
- *        :281 concedes top == 3 is ambiguous
+ *        arity dispatch across two members: lua_gettop at :392 routes to
+ *        play_sound_spatial (:415) or play_sound (:418); its own comment at
+ *        :409 concedes top == 3 is ambiguous
  *    start_coroutine
  *        Lua VM machinery: lua_newthread / lua_xmove / luaL_ref / lua_resume;
  *        owns s->coros[]
@@ -894,6 +897,83 @@ JCE_SCRIPT_API bool jce_script_api_stat_flush(JceScriptApi *api);
  */
 JCE_SCRIPT_API void jce_script_api_get_viewport_size(JceScriptApi *api,
                                                      float out_wh[2]);
+
+/* jce_script_api_save_available -- shape: value_return, since 1
+ */
+JCE_SCRIPT_API bool jce_script_api_save_available(JceScriptApi *api);
+
+/* jce_script_api_save_read -- shape: owned_string_release, since 1
+ * Copies at most out_cap-1 bytes plus a NUL into `out`, releases
+ * the host's string through `save_text_free`, and returns the full
+ * length (which may exceed out_cap-1) or -1 when absent.  Call
+ * with out=NULL, out_cap=0 to ask for the length.
+ */
+JCE_SCRIPT_API int jce_script_api_save_read(JceScriptApi *api,
+                                            const char * key, char *out,
+                                            int out_cap);
+
+/* jce_script_api_save_write -- shape: owned_string_release, since 1
+ * Asynchronous UTF8 text write. Explicit create_new boolean chooses refusal
+ * on existing key versus atomic replacement; accepted is not committed.
+ * Copies at most out_cap-1 bytes plus a NUL into `out`, releases
+ * the host's string through `save_text_free`, and returns the full
+ * length (which may exceed out_cap-1) or -1 when absent.  Call
+ * with out=NULL, out_cap=0 to ask for the length.
+ */
+JCE_SCRIPT_API int jce_script_api_save_write(JceScriptApi *api,
+                                             const char * key,
+                                             const char * text,
+                                             bool create_new, char *out,
+                                             int out_cap);
+
+/* jce_script_api_save_poll -- shape: owned_string_release, since 1
+ * Nonblocking JSON envelope for a fixed16lowerhex request token;
+ * pending/completed/cancelled/invalid. Completed includes actual Core result
+ * and optional text; poll never consumes. Encoded JSON may exceed raw1MiB
+ * text size.
+ * Copies at most out_cap-1 bytes plus a NUL into `out`, releases
+ * the host's string through `save_text_free`, and returns the full
+ * length (which may exceed out_cap-1) or -1 when absent.  Call
+ * with out=NULL, out_cap=0 to ask for the length.
+ */
+JCE_SCRIPT_API int jce_script_api_save_poll(JceScriptApi *api,
+                                            const char * request, char *out,
+                                            int out_cap);
+
+/* jce_script_api_save_cancel -- shape: value_return, since 1
+ */
+JCE_SCRIPT_API bool jce_script_api_save_cancel(JceScriptApi *api,
+                                               const char * request);
+
+/* jce_script_api_save_release -- shape: value_return, since 1
+ */
+JCE_SCRIPT_API bool jce_script_api_save_release(JceScriptApi *api,
+                                                const char * request);
+
+/* jce_script_api_set_local_trs -- shape: value_return, since 1
+ * Set local position, degree Euler rotation, and scale with one transform
+ * write. Returns false when the entity has no transform or the host lacks
+ * this operation.
+ */
+JCE_SCRIPT_API bool jce_script_api_set_local_trs(JceScriptApi *api,
+                                                 JceScriptEntity e, float px,
+                                                 float py, float pz, float rx,
+                                                 float ry, float rz, float sx,
+                                                 float sy, float sz);
+
+/* jce_script_api_set_local_affine -- shape: value_return, since 1
+ * Set a local TRS transform from its X, Y, Z basis columns and translation.
+ * Preserves reflections. Returns false without changing the entity for shear,
+ * non-finite or singular inputs, missing transforms, or unavailable hosts.
+ */
+JCE_SCRIPT_API bool jce_script_api_set_local_affine(JceScriptApi *api,
+                                                    JceScriptEntity e,
+                                                    float xx, float xy,
+                                                    float xz, float yx,
+                                                    float yy, float yz,
+                                                    float zx, float zy,
+                                                    float zz, float px,
+                                                    float py, float pz);
 
 #ifdef __cplusplus
 }

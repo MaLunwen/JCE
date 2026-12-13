@@ -223,11 +223,43 @@ static void compatibility_unanswered_vertex_fetch_is_not_a_hardware_yes(void)
     TEST_ASSERT_EQUAL_INT(JCE_GPU_VFETCH_UNANSWERED, jce_gpu_vertex_fetch_state(JCE_GPU_VFETCH_FMT_R32F));
     TEST_ASSERT_EQUAL_INT(guaranteed, jce_gpu_vertex_fetch_usable(JCE_GPU_VFETCH_FMT_R32F));
 }
+static void device_observations_are_scoped_to_one_successful_attempt(void)
+{
+    jce_renderer_caps_api_begin_attempt(JCE_BACKEND_D3D12);
+    jce_renderer_caps_record_device("d3d11 fl=11.1");
+    TEST_ASSERT_EQUAL_STRING("", jce_renderer_caps_device_description());
+    jce_renderer_caps_record_device("d3d12 fl=12.2");
+    TEST_ASSERT_EQUAL_STRING("D3D12 FL 12_2", jce_renderer_running_backend_name());
+    TEST_ASSERT_FALSE(jce_renderer_get_api_info().runtime_version_verified);
+    jce_renderer_caps_api_begin_attempt(JCE_BACKEND_D3D11);
+    TEST_ASSERT_EQUAL_STRING("", jce_renderer_caps_device_description());
+    jce_renderer_caps_record_device("d3d11 fl=11.1");
+    TEST_ASSERT_EQUAL_STRING("D3D11 FL 11_1", jce_renderer_running_backend_name());
+    fixture_backend = BGFX_RENDERER_TYPE_VULKAN;
+    jce_renderer_caps_api_begin_attempt(JCE_BACKEND_VULKAN);
+    jce_renderer_caps_record_device("vulkan device=1.3.280 instance=1.4.304");
+    JceRendererApiInfo api = jce_renderer_get_api_info();
+    TEST_ASSERT_TRUE(api.runtime_version_verified);
+    TEST_ASSERT_EQUAL_UINT16(1, api.runtime_version.major);
+    TEST_ASSERT_EQUAL_UINT16(3, api.runtime_version.minor);
+    TEST_ASSERT_EQUAL_UINT16(280, api.runtime_version.patch);
+    TEST_ASSERT_EQUAL_INT(expected_build_tier != JCE_GRAPHICS_API_TIER_CURRENT,
+                          jce_renderer_caps_api_accept_active_backend());
+    jce_renderer_caps_api_begin_attempt(JCE_BACKEND_VULKAN);
+    TEST_ASSERT_FALSE(jce_renderer_get_api_info().runtime_version_verified);
+    jce_renderer_caps_api_publish_probe(JCE_BACKEND_OPENGL, "4.6", "4.60");
+    jce_renderer_caps_api_publish_probe(JCE_BACKEND_OPENGL, NULL, NULL);
+    api = jce_renderer_get_api_info();
+    TEST_ASSERT_FALSE(api.runtime_version_verified);
+    TEST_ASSERT_FALSE(api.shader_language_version_verified);
+}
+
 int main(void)
 {
     initial_build_tier = jce_renderer_get_api_info().build_tier;
     UNITY_BEGIN();
     RUN_TEST(append_only_tier_identity_and_minima);
+    RUN_TEST(device_observations_are_scoped_to_one_successful_attempt);
     RUN_TEST(each_build_rejects_below_and_accepts_its_exact_floor);
     RUN_TEST(compatibility_query_cannot_lower_the_compiled_policy);
     RUN_TEST(backend_switch_cannot_carry_a_different_drivers_observation);

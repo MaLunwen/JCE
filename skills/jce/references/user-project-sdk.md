@@ -49,6 +49,23 @@ configure requests can be retried. A request stamp is not native runtime proof.
 
 For a project, use supported cook/app/package/accept subcommands with an explicit project directory. Keep its CMake, manifest, icons and dedicated tooling with the project. Read each subcommand's --help before choosing options.
 
+For an embedded native host Release, opt into selected authored assets explicitly:
+
+```bash
+python scripts/jce.py app path/to/project --arch x64 --variant release --sdk path/to/sdk --asset-closure
+```
+
+This reuses the existing consumer cache and public typed Bundle/PAK owners. It
+selects the startup scene's dependency graph, authenticates and embeds that
+selection, without `--cook-assets`: no new model conversion, block encoding or
+texture resizing is requested. Project stock assets remain a separately reported
+safe superset. Omission retains the ordinary Release SDK packing path; Dist keeps
+its existing cooked closure. The flag does not select a Dist SDK, GUI subsystem
+or Dist certification. Debug, authoring, Web and cross-target requests with this
+flag are refused before SDK probes or cache ownership. It belongs to `app`, not
+the separate editor `build-project` pipeline. Native pixels, relocation and
+runtime parity still require actual verification.
+
 Public-header changes require refreshing the requested SDKs and rebuilding their consumers. Installed headers are build output: never repair them manually. Match the library, headers, scripting adapters, graphics tier and variant from one configuration.
 
 An installed SDK and an editor that launches without extra runtimes do not provide a zero-environment compiler. See [current toolchain discovery and complete payload requirements](toolchain-reference.md); target/CRT admission does not certify bundled build tools.
@@ -92,6 +109,20 @@ the produced EXE and Bundle, reopen the Bundle in the editor, and exercise the
 relocated application. Configuration declarations and CPU controls cannot certify
 executed render/input behavior or current release acceptance.
 
+Embedded selected-app loose admission now passes the project root to the
+existing public Bundle packer. The admitted graph owns the RP bytes; final PAK
+staging must not reread a host or cooked RP and shadow that selected policy.
+For declared-Bundle-only requests, the existing boot owner snapshots
+`Settings/RenderPipeline.rp.json` once, with source canonical
+`<source_assets>/settings/render_pipeline.rp.json` retained as the compatible
+canonical-only fallback. It never reads a cooked RP as authored data. A present
+unreadable, invalid-JSON or non-object policy fails. Same-address Bundle/project
+conflicts continue to fail in the existing PAK owner; no files are mirrored,
+migrated or silently overwritten. Editor Dist/prepared-adapter RP authority is
+still a separate open integration gap, so the preceding adapter rules do not
+certify cross-entry RP parity. These command-port controls do not certify native
+archives, pixels, quality or delivery.
+
 DIST engine stock shader PAK generation strips its debug path table with
 `--strip-debug-paths` while keeping hash addressing. The stock archive remains
 public; stripping names does not encrypt its payload or imply a minimal closure.
@@ -134,11 +165,28 @@ shipment requires an actual receipt from the relocated executable. Web builds
 record `build/native-registry-proof/web-request.json` and remain unadmitted until
 actual browser execution supplies the matching `--registry-proof` receipt.
 
-Tower Defense regression source and dedicated verification tools are maintained
-in `tests/consumers/td_lab`; `examples/td_lab` is its Bundle catalog with source
-license/provenance. Generated caches/cooked data remain ignored and final
-GUI EXE/single HTML live under `dist/apps/td_lab` separately. Migration never
-rewrites historical artifact/capture identities as final-source evidence.
+For the current GitHub adaptations, start with `examples/README.md`.
+Check these entries from the JCE root before launching the editor.
+
+```sh
+python -I examples/open_project.py cinderwatch --check
+python -I examples/open_project.py elemental_serenity --check
+python -I examples/open_project.py elemental_serenity --source --check
+```
+
+Cinderwatch requires its local JCE authoring tree under tests/consumers/cinderwatch.
+The application combines JavaScript with native audio, HUD and rendering code.
+Test gameplay with the built application. Elemental Serenity opens its existing
+portable Lua Bundle after checking size and SHA-256 against its provenance.
+Only its `--source` route requires tests/consumers/elemental_serenity.
+Both local projects need their own assets. The upstream Three.js checkouts
+serve as references and stay separate from JCE inputs.
+
+Omit `--check` to launch the local Windows x64 editor, or pass `--editor`
+with a trusted executable path. Consult `examples/cinderwatch/README.md` and
+`examples/elemental_serenity/README.md` for build commands and license notices.
+Keep generated artifacts local. Record editor Play, Bundle and application
+results separately for the exact inputs tested.
 
 Native build-project and compatibility package game both delegate to the editor
 headless build/package owner. Their default final layout is the project-owned
@@ -209,3 +257,94 @@ source configuration it contains. Verify reopened Bundle and relocated program
 consumption separately. Keep prior failures and distinguish manual exit from
 automatic test-guard exit. Authored clear policy and anti-aliasing changes are
 content decisions, not evidence of a same-quality performance gain.
+
+## Document UI content sources
+
+For source-project files, use `jce_ui_create_with_host_root(&desc,
+absolute_asset_root, alloc)`. It copies the normalized native absolute root;
+relative document/style/image/custom-font URLs use that single host source with
+the same byte/decode caps. There is no PAK/global-VFS/CWD fallback. The root must
+exist, and root plus content address must fit 1023 bytes. Native normalization
+belongs to `jce_path_normalize_host_absolute`; root-relative Windows paths do
+not identify a fixed drive. This lexical boundary is not a symlink sandbox.
+Destroy/recreate to change roots. Default OS font roles remain separate.
+
+The existing UI descriptor/create ABI is unchanged. Use
+`jce_ui_create_with_fs(&desc, fs, JCE_UI_CONTENT_PAK_ONLY, alloc)` for a borrowed
+Bundle/content FS. Its mounted PAKs (including declared dependencies) are the
+only project-resource source; a miss, decode failure or over-limit entry cannot
+fall through to host/global PhysFS. This does not enable CRC-on-read for every
+stored payload; retain actual deep Bundle inspection. VFS_COMPAT is an explicit
+loose-development policy; the legacy create retains its behavior.
+
+Load `ui/hud.rml` with `jce_ui_doc_load_file` to preserve relative RCSS/image URLs.
+For already admitted markup, use `jce_ui_doc_load_with_url(ctx, "scene-hud", markup,
+length, "ui/hud.rml")`: the explicit logical URL preserves those same relative
+resources without rereading or reinterpreting a legacy document label. This
+entry rejects empty/over-4-MiB markup and invalid URLs before loading, retaining
+previous documents on failure. Keep FS mount membership/order fixed as well as
+its lifetime until context destruction.
+Documents, styles, PNG/other admitted image bytes and explicit custom fonts use
+the same fixed source. Existing OS default-font roles are separate platform
+policy, not a fallback for missing custom-font paths. Destroy the UI before
+unmounting/closing the FS or its archives; source changes require a new context.
+No global active-FS switch or additional asynchronous framework is introduced.
+
+New content reads limit paths to 1023 bytes, documents/styles to 4 MiB, encoded
+images to 16 MiB and explicit font data to 64 MiB. Bounded image/texture memory
+decode probes raw metadata before large output allocation and checks cooked
+metadata before pixel decompression. Unprobeable raw formats refuse; legacy
+format support is unchanged. UI limits 16384 dimensions/16 Mi base pixels are
+absolute admission caps, not a low-end tier or a total 64 MiB peak guarantee.
+No admitted pixels are resized. CPU source/codec controls and compiled C99/C++
+bridges do not certify Rml layout, fonts, GPU rendering or an application shipment.
+SDK refresh, consumer relink and actual Editor/runtime/Bundle validation remain
+required after these additive public symbols.
+
+
+## Authored project identity metadata
+
+When the selected SDK provides them, `jce_project_identity_parse_json` and
+`jce_project_identity_compare` admit length-delimited metadata through
+`<jce/api_resource.h>`. Follow [the identity contract](../../../contracts/project-identity.md):
+32 lowercase nonzero hexadecimal bytes, 33-byte copied output and a 1 MiB JSON
+bound. Absence is not agreement or permission to infer an identity. The caller
+owns bounded reads and explicit carrier selection; names, CWD and copied Bundle
+filenames are not product identities. Parsing uses shared Core JSON
+serialization and requires frozen hook/locale configuration; the pure comparator does not.
+
+These byte-admission APIs do not generate IDs, migrate projects, propagate App
+or Bundle metadata, select user directories or expose durable script storage.
+Verify the actual installed header/archive and every carrier before relying on
+those capabilities. Do not represent Session export as a completed durable save.
+
+## JSON parser host retention
+
+The shared Core facade serializes vendor parsing. When the selected SDK provides
+`jce_json_parser_acquire` and `jce_json_parser_release`, a batch host may retain
+one opaque lease to reuse the mutex across calls. Acquire retains the parser
+service, not the parse lock; release clears the caller's unique slot. Other
+hosts and active parsers/waiters keep their own lifetime. Existing parsing needs
+no new initialization and safely uses temporary epochs without a lease. Engine
+and shipped JSON tools already own their host retention; do not add a second
+Editor-wide owner. Freeze parser hooks/locale and separately protect mutable
+document nodes. This does not remove the JSON tree allocator's own allocations.
+
+Owned script results require a matching releaser; input CString conversions
+reject embedded NUL using the VM length. Lua copy failure must retire the host
+string or asset tree before rethrow. These mechanisms do not certify every VM
+allocation path: the selected QuickJS dependency has an independently observed
+conversion-OOM residual. Actual installed SDK/VM controls remain necessary.
+
+## Offline native SDK tools
+
+Link a native authoring tool or unit test with its own `main` to the public
+`JCE::Core` CMake target. Link an application using the SDK bootstrap to
+`JCE::JCE`. Both inherit the SDK dependencies and CRT policy. Keep target
+selection in the consumer CMake project and reuse the matching build cache.
+
+For offline Python asset authoring, bound library thread pools as well as process
+counts. BLAS/OpenMP workers can exceed an otherwise small task's memory budget;
+set their thread limits in that task's environment and preserve any refused run.
+This is an authoring constraint, not a shipping runtime requirement or a claim
+that a compiler job limit bounds third-party worker threads.

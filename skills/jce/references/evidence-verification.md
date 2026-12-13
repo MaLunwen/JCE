@@ -142,6 +142,14 @@ Tracy csvexport -e/--self reports exclusive CPU zone time. Keep that label;
 a parent self total may be smaller than a child's. Cross-thread totals are CPU
 work attribution, not elapsed frame time, GPU time or presentation latency.
 
+Provider-owned containers can allocate on resize and call provider release even
+when destroyed empty. Inspect the public ownership contract, including implicit
+calls. Pin, load and initialize the provider before creating such containers;
+destroy all provider-owned containers before shutdown or unload. Use caller-owned
+storage for pre-admission bytes. Compilation and source review do not certify
+startup. Exercise actual ordinary refusal/failure paths and confirm cleanup;
+preserve crashes as failed diagnostic runs.
+
 Before optional RenderDoc image statistics, retain each completed state's full
 byte hashes, binding observations and repeat/restoration comparisons. A numeric
 comparison exhausting its observer budget must preserve these earlier facts and
@@ -425,6 +433,15 @@ Keep the delivered DIST and diagnostic RELEASE artifacts and their hashes separa
 For asynchronous model loading, wait for actual readiness within an explicit bounded timeout. Warm up for 120 fixed-dt frames or at least 3 seconds of actual continuous realtime frame intervals, then collect at least 600 measured frames for each declared repeat. A realtime frame count alone does not establish elapsed warmup; discard startup delays separately and rederive the bounded warmup and measured boundaries from raw CSV. Import/setup latency and timeout outcomes are separate from steady-state performance; preserve them instead of treating an early readiness probe or a missing performance line as success.
 
 Readiness of a cached model does not prove that the authored scene renders it. Validate actual scene membership, the selected mesh path and transform, and the active camera pose/projection through public SDK observations. Stock hosts expose owner-thread borrowed observations through jce_default_main_get_scene, jce_default_main_get_camera and jce_default_main_get_scene_renderer; never retain or destroy them across shutdown. jce_camera_get_fov returns degrees. Keep actual submitted topology and independent picture controls distinct from cache census.
+
+Compare authored and observed transforms in the same representation. Legacy
+rotX/rotY/rotZ may be Euler angles while a native observation uses quaternion
+x/y/z/w; never compare corresponding scalar fields. Reuse existing conversion
+with matching angle units, rotation order, coordinate frame and parent chain,
+then compare rotations or TRS matrices, including q/-q equivalence. Preserve raw
+fields, account explicitly for IEEE-754 binary32 conversion of position/scale,
+and declare any matrix tolerance. Representation differences alone do not prove
+scene motion or a failed restore.
 
 Modern recreation may intentionally replace frame-dependent source behavior. Distinguish legacy reference captures from normal time-based gameplay; measure accepted simulation time, dropped suspension time and remainder, and verify multiple presentation rates with the same inputs. Do not require unbounded wall-time catch-up after stalls.
 
@@ -1864,3 +1881,14 @@ the ring contains only Stop or editor frames. Keep a same-ETL Present match,
 per-process GPU Engine intervals, and an exact DWM token-to-schedule match
 as separate evidence. Cross-thread QPC overlap alone cannot attribute an
 application wait to Present or DWM.
+
+Full-scene restoration renames handles only through known typed references.
+`BoneAttachment.target` uses the same snapshot-local bijection as entity IDs;
+zero stays inactive, nonzero targets must resolve, and all other payload stays
+exact. A different valid target is still a restoration failure. Never normalize
+arbitrary numeric fields or invent a missing reference to pass a comparison.
+
+If the observer has a reference-normalization defect, preserve its failed receipt.
+After focused positive and negative controls, requalify the unchanged retained
+raw observations in a separate offline receipt; a new GPU run is unnecessary
+solely for that repair. This does not supply missing GPU, timing or image proof.

@@ -8,6 +8,7 @@
 #endif
 #include JCE_RML_OWNER_SOURCE
 #include <jce/resource/jce_archive_writer.h>
+#include <jce/middleware/ui/jce_ui.h>
 #include <jce/os/core/jce_path.h>
 #include <jce/os/core/jce_trace.h>
 #include <jce/renderer/jce_renderer.h>
@@ -50,6 +51,7 @@ struct RmlReleaseWitness final : Rml::Plugin {
 struct RmlFixture {
     JceRenderer *renderer = nullptr;
     JceRmlBackend *backend = nullptr;
+    JceUIContext *ui = nullptr;
     JcePakArchive *pak = nullptr;
     JceArchiveWriter *writer = nullptr;
     void *font = nullptr, *blob = nullptr, *scratch = nullptr;
@@ -66,6 +68,10 @@ struct RmlFixture {
     ~RmlFixture()
     {
         mark("cleanup:begin");
+        if (ui) {
+            jce_ui_destroy(ui);
+            ui = nullptr;
+        }
         if (backend) {
             mark("rml-destroy:begin");
             jce_rml_destroy(backend);
@@ -257,7 +263,11 @@ struct RmlFixture {
         const unsigned before_shutdown = release_witness.shutdown_calls;
         const unsigned before_context_destroy = release_witness.context_destroy_calls;
         mark("rml-destroy:begin");
-        jce_rml_destroy(backend); backend = nullptr;
+        if (ui) {
+            jce_ui_destroy(ui); ui = nullptr;
+        } else {
+            jce_rml_destroy(backend); backend = nullptr;
+        }
         mark("rml-destroy:end");
         CHECK(release_witness.shutdown_calls == before_shutdown + 1);
         CHECK(release_witness.context_destroy_calls == before_context_destroy + 1);
@@ -330,4 +340,221 @@ TEST_CASE("Rml duplicate owner rejection leaves first context alive and permits 
     f.backend = jce_rml_create(640, 480, f.renderer, f.pak); REQUIRE(f.backend);
     Rml::RegisterPlugin(&f.release_witness); /* prior Shutdown unregistered it */
     REQUIRE(f.backend->default_font_loaded); f.show_text("JCE-UI"); f.close_and_check();
+}
+
+/* Text-free markup makes one accepted image resource distinguishable from
+ * generated font-atlas textures in actual Noop resource statistics. */
+static const char host_markup[] =
+    "<rml><head><link type=\"text/rcss\" href=\"hud.rcss\"/></head>"
+    "<body><div id=\"styled\"></div><img id=\"map\" src=\"../images/map.png\"/></body></rml>";
+static const uint8_t host_png[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,
+    0,0,0,2,0,0,0,2,8,6,0,0,0,114,182,13,36,0,0,0,18,73,68,65,84,120,156,
+    99,248,207,192,240,31,12,129,52,24,0,0,73,200,9,247,249,171,182,13,
+    0,0,0,0,73,69,78,68,174,66,96,130};
+static void host_write(const char *root, const char *key, const void *data, size_t size)
+{
+    char path[1024];
+    REQUIRE(jce_path_join(path, sizeof path, root, key));
+    REQUIRE(jce_fs_host_write_all(path, data, size));
+}
+static void prepare_host_assets(RmlFixture &f, const char *leaf, unsigned width,
+                               char out[1024])
+{
+    REQUIRE(jce_path_join(out, 1024, f.root, leaf));
+    REQUIRE(jce_fs_host_create_directory(out));
+    char path[1024];
+    for (const char *directory : {"ui", "images"}) {
+        REQUIRE(jce_path_join(path, sizeof path, out, directory));
+        REQUIRE(jce_fs_host_create_directory(path));
+    }
+    char css[256];
+    const int size = std::snprintf(css, sizeof css,
+        "body{display:block;width:100%%;height:100%%;}#styled{display:block;width:%upx;height:19px;}img{display:block;}", width);
+    REQUIRE(size > 0); REQUIRE((size_t)size < sizeof css);
+    host_write(out, "ui/hud.rcss", css, (size_t)size);
+    host_write(out, "ui/hud.rml", host_markup, sizeof host_markup - 1);
+    host_write(out, "images/map.png", host_png, sizeof host_png);
+}
+/* The accepted external sheet must supply the actual authored properties;
+ * a nonzero box alone could otherwise hide a missing resource route. Rml does
+ * not install browser div defaults, so empty sized blocks author their display. */
+static void check_host_style(RmlFixture &f, Rml::Element *node,
+                             unsigned width, unsigned height)
+{
+    REQUIRE(node);
+    f.inspect_box("host-authored-style", node);
+    const Rml::Property *display = node->GetProperty("display");
+    const Rml::Property *authored_width = node->GetProperty("width");
+    const Rml::Property *authored_height = node->GetProperty("height");
+    REQUIRE(display); REQUIRE(authored_width); REQUIRE(authored_height);
+    CHECK(display->ToString() == "block");
+    CHECK(authored_width->ToString() == std::to_string(width) + "px");
+    CHECK(authored_height->ToString() == std::to_string(height) + "px");
+}
+static void check_backend_host_document(RmlFixture &f, unsigned styled_width)
+{
+    /* Natural image dimensions scale with dp-ratio; this fixture measures
+     * authored source pixels at an explicit ratio, independent of viewport. */
+    jce_rml_set_dp_ratio(f.backend, 1.0f);
+    const uint16_t before = f.textures();
+    const uint32_t doc = jce_rml_doc_load_file(f.backend, "ui/./hud.rml");
+    REQUIRE(doc != UINT32_MAX);
+    REQUIRE(doc < f.backend->documents.size());
+    CHECK(f.backend->documents[doc]->GetSourceURL() == "ui/hud.rml");
+    jce_rml_doc_show(f.backend, doc);
+    for (int i = 0; i < 3; ++i) {
+        jce_rml_update(f.backend, 0.0f);
+        jce_rml_render(f.backend);
+        f.frame();
+    }
+    const uint32_t styled = jce_rml_find_element(f.backend, doc, "styled");
+    const uint32_t image = jce_rml_find_element(f.backend, doc, "map");
+    REQUIRE(styled != UINT32_MAX); REQUIRE(image != UINT32_MAX);
+    check_host_style(f, f.backend->elements[styled], styled_width, 19);
+    float x = 0, y = 0, w = 0, h = 0;
+    REQUIRE(jce_rml_elem_get_bounds(f.backend, styled, &x, &y, &w, &h));
+    CHECK(w == (float)styled_width); CHECK(h == 19.0f);
+    REQUIRE(jce_rml_elem_get_bounds(f.backend, image, &x, &y, &w, &h));
+    CHECK(w == 2.0f); CHECK(h == 2.0f);
+    /* Real CPU decode and Noop texture admission, never physical GPU pixels. */
+    CHECK(f.textures() == before + 1);
+}
+struct UiFacadeAllocPort {
+    jce_allocator_t base = jce_allocator_default();
+    unsigned allocations = 0, releases = 0;
+    bool fail = false;
+    static void *allocate(size_t size, void *context)
+    {
+        auto &self = *static_cast<UiFacadeAllocPort *>(context);
+        ++self.allocations;
+        return self.fail ? nullptr : self.base.alloc(size, self.base.ctx);
+    }
+    static void *reallocate(void *data, size_t size, void *context)
+    {
+        auto &self = *static_cast<UiFacadeAllocPort *>(context);
+        return self.fail ? nullptr : self.base.realloc(data, size, self.base.ctx);
+    }
+    static void release(void *data, void *context)
+    {
+        auto &self = *static_cast<UiFacadeAllocPort *>(context);
+        ++self.releases;
+        self.base.free(data, self.base.ctx);
+    }
+    jce_allocator_t allocator() { return {allocate, reallocate, release, this}; }
+};
+TEST_CASE("Rml bound host reads relative stylesheet and PNG and retires before another root")
+{
+    RmlFixture f; f.prepare(true, 1, 0); f.close_and_check();
+    REQUIRE(jce_renderer_get_backend(f.renderer) == JCE_BACKEND_NOOP);
+    char a[1024], b[1024], supplied[1024];
+    prepare_host_assets(f, "assets-a", 37, a);
+    prepare_host_assets(f, "assets-b", 61, b);
+    const char escape_css[] = "#refused{width:99px;height:99px;}";
+    host_write(f.root, "escape.rcss", escape_css, sizeof escape_css - 1);
+    const char refused_markup[] =
+        "<rml><head><style>body{display:block;width:100%;height:100%;}#refused{display:block;width:7px;height:9px;}</style>"
+        "<link type=\"text/rcss\" href=\"../../escape.rcss\"/></head>"
+        "<body><div id=\"refused\"></div></body></rml>";
+    host_write(a, "ui/refused.rml", refused_markup, sizeof refused_markup - 1);
+    host_write(b, "images/only-b.png", host_png, sizeof host_png);
+    JceRmlBackend *refused_backend = jce_rml_create_with_host_root(640, 480,
+        f.renderer, f.pak, "relative/root");
+    const bool root_refused = refused_backend == nullptr;
+    jce_rml_destroy(refused_backend);
+    CHECK(root_refused);
+    CHECK_FALSE(s_rml_backend_owned);
+    std::memcpy(supplied, a, std::strlen(a) + 1);
+    f.backend = jce_rml_create_with_host_root(640, 480, f.renderer, f.pak, supplied);
+    REQUIRE(f.backend); Rml::RegisterPlugin(&f.release_witness);
+    std::memcpy(supplied, b, std::strlen(b) + 1);
+    check_backend_host_document(f, 37);
+    const size_t retained = f.backend->font_data_buffers.count;
+    /* The first file exists just outside assets-a; the second exists only in
+     * the legacy PAK. Neither is a custom-font fallback for this bound root. */
+    CHECK_FALSE(jce_rml_load_font(f.backend, "../source.ttf"));
+    CHECK_FALSE(jce_rml_load_font(f.backend, "fonts/ProjectFace.ttf"));
+    CHECK(f.backend->font_data_buffers.count == retained);
+    CHECK(f.backend->file_interface->Open("../escape.rcss") == 0);
+    const uint32_t refused_doc = jce_rml_doc_load_file(f.backend, "ui/refused.rml");
+    REQUIRE(refused_doc != UINT32_MAX); jce_rml_doc_show(f.backend, refused_doc);
+    jce_rml_update(f.backend, 0.0f); jce_rml_update(f.backend, 0.0f);
+    const uint32_t refused = jce_rml_find_element(f.backend, refused_doc, "refused");
+    REQUIRE(refused != UINT32_MAX);
+    check_host_style(f, f.backend->elements[refused], 7, 9);
+    float x = 0, y = 0, w = 0, h = 0;
+    REQUIRE(jce_rml_elem_get_bounds(f.backend, refused, &x, &y, &w, &h));
+    CHECK(w == 7.0f); CHECK(h == 9.0f);
+    const uint16_t textures_before_missing = f.textures();
+    Rml::Vector2i dimensions(-1, -1);
+    const Rml::TextureHandle missing = f.backend->render_interface->LoadTexture(dimensions, "images/only-b.png");
+    if (missing) f.backend->render_interface->ReleaseTexture(missing);
+    CHECK(missing == 0); CHECK(dimensions == Rml::Vector2i(-1, -1));
+    CHECK(f.textures() == textures_before_missing);
+    f.close_and_check();
+    f.backend = jce_rml_create_with_host_root(640, 480, f.renderer, f.pak, b);
+    REQUIRE(f.backend); Rml::RegisterPlugin(&f.release_witness);
+    check_backend_host_document(f, 61);
+    f.close_and_check();
+}
+TEST_CASE("Public UI host-root facade refuses failed creation and recreates relative content")
+{
+    UiFacadeAllocPort allocator;
+    RmlFixture f; f.prepare(true, 1, 0); f.close_and_check();
+    REQUIRE(jce_renderer_get_backend(f.renderer) == JCE_BACKEND_NOOP);
+    char a[1024], b[1024], supplied[1024];
+    prepare_host_assets(f, "public-a", 43, a);
+    prepare_host_assets(f, "public-b", 67, b);
+    const JceUIContextDesc desc = {640, 480, f.renderer, f.pak};
+    const jce_allocator_t observed = allocator.allocator();
+    auto expect_refusal = [&](const char *root) {
+        JceUIContext *refused = jce_ui_create_with_host_root(&desc, root, observed);
+        const bool denied = refused == nullptr;
+        jce_ui_destroy(refused);
+        CHECK(denied);
+    };
+    expect_refusal(nullptr);
+    CHECK(allocator.allocations == 0); CHECK(allocator.releases == 0);
+    expect_refusal("relative/root");
+    CHECK(allocator.allocations == 1); CHECK(allocator.releases == 1);
+    CHECK_FALSE(s_rml_backend_owned);
+    allocator.fail = true;
+    expect_refusal(a);
+    CHECK(allocator.allocations == 2); CHECK(allocator.releases == 1);
+    CHECK_FALSE(s_rml_backend_owned);
+    allocator.fail = false;
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+        const char *selected = cycle ? b : a;
+        const unsigned width = cycle ? 67 : 43;
+        std::memcpy(supplied, selected, std::strlen(selected) + 1);
+        f.ui = jce_ui_create_with_host_root(&desc, supplied, observed);
+        REQUIRE(f.ui); Rml::RegisterPlugin(&f.release_witness);
+        jce_ui_set_dpi_scale(f.ui, 1.0f);
+        /* Mutate caller storage before Rml requests its relative resources. */
+        std::memcpy(supplied, cycle ? a : b, std::strlen(cycle ? a : b) + 1);
+        const uint16_t before = f.textures();
+        const JceUIDocHandle doc = jce_ui_doc_load_with_url(f.ui, "host-facade", host_markup,
+            (uint32_t)(sizeof host_markup - 1), "ui/./hud.rml");
+        REQUIRE(jce_ui_doc_valid(doc));
+        auto *context = Rml::GetContext("jce_ui"); REQUIRE(context);
+        auto *document = context->GetDocument((int)doc.idx); REQUIRE(document);
+        CHECK(document->GetSourceURL() == "ui/hud.rml");
+        jce_ui_doc_show(f.ui, doc);
+        for (int i = 0; i < 3; ++i) {
+            jce_ui_update(f.ui, 0.0f); jce_ui_render(f.ui); f.frame();
+        }
+        const JceUIElementHandle styled = jce_ui_find_element(f.ui, doc, "styled");
+        const JceUIElementHandle image = jce_ui_find_element(f.ui, doc, "map");
+        REQUIRE(jce_ui_elem_valid(styled)); REQUIRE(jce_ui_elem_valid(image));
+        check_host_style(f, document->GetElementById("styled"), width, 19);
+        JceUIRect box = {};
+        REQUIRE(jce_ui_elem_get_bounds(f.ui, styled, &box));
+        CHECK(box.w == (float)width); CHECK(box.h == 19.0f);
+        REQUIRE(jce_ui_elem_get_bounds(f.ui, image, &box));
+        CHECK(box.w == 2.0f); CHECK(box.h == 2.0f);
+        CHECK(f.textures() == before + 1);
+        CHECK_FALSE(jce_ui_load_font(f.ui, "../source.ttf"));
+        f.close_and_check();
+        CHECK(allocator.releases == cycle + 2);
+    }
+    CHECK(allocator.allocations == 4); CHECK(allocator.releases == 3);
 }

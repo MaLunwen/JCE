@@ -8,6 +8,8 @@
  */
 
 #include "jce_scene_view_internal.h"
+#include "core/jce_editor_external_files_ui.h"
+#include "jce_scene_external_drop.h"
 #include <jce/os/core/jce_filesystem.h>   /* host write: editor code does not use stdio file IO */
 #include <cstdlib>      /* getenv */
 #include <cstdio>       /* snprintf */
@@ -30,6 +32,7 @@
 extern "C" {
 #include <jce/renderer/jce_lowlevel.h>
 #include <jce/renderer/jce_pbr_material.h>
+#include <jce/resource/jce_asset_format.h>
 #include <jce/renderer/jce_model.h>
 #include <jce/renderer/jce_scene_renderer.h>
 #include <jce/middleware/scene/jce_terrain.h>
@@ -51,6 +54,7 @@ void jce_foliage_brush_end_stroke(void);
 }
 
 #include <ctype.h>
+#include <jce/os/core/jce_str.h>
 
 /* ── Forward declarations ─────────────────────────────────────────── */
 static void handle_scene_view_asset_drop(ImVec2 screen_pos, ImVec2 avail);
@@ -402,10 +406,15 @@ static bool setup_scene_viewport(SceneViewCtx *ctx)
             "%s  %.0f x %.0f", jce_editor_i18n("Scene"), avail.x, avail.y);
     }
 
+    *ctx = {};
     ctx->avail = avail;
     ctx->screen_pos = screen_pos;
     ctx->dl = dl;
-    register_scene_viewport_input(ctx, jce_state_show_flag(JCE_SHOW_FLAG_WORLD_AXIS));
+    if (ImGui::GetIO().AppFocusLost) return true;
+    const bool show_axis = jce_state_show_flag(JCE_SHOW_FLAG_WORLD_AXIS);
+    if (tex_idx != UINT16_MAX)
+        jce_editor_external_scene_canvas(screen_pos.x, screen_pos.y, avail.x, avail.y, show_axis);
+    register_scene_viewport_input(ctx, show_axis);
     handle_scene_view_asset_drop(screen_pos, avail);  /* drop target must follow the button immediately */
     return true;
 }
@@ -472,9 +481,11 @@ static const char *import_ensure_glb(const char *asset_path, char *out, size_t c
     memcpy(out, asset_path, stem);
     memcpy(out + stem, ".glb", 5);         /* incl NUL */
 
-    if (jce_fs_host_exists_file(out))
+    const auto existing = jce_fs_host_entry_kind(out);
+    if (existing == JCE_FS_HOST_ENTRY_FILE)
         return out;                        /* converted on a previous drop */
 
+    if (existing != JCE_FS_HOST_ENTRY_MISSING) return asset_path;
     uint64_t in_sz = 0;
     void    *in_buf = jce_fs_host_read_all(asset_path, &in_sz);
     if (!in_buf || in_sz == 0) {
@@ -492,7 +503,7 @@ static const char *import_ensure_glb(const char *asset_path, char *out, size_t c
             "Import: GLB conversion failed for '%s' (using source)", asset_path);
         return asset_path;
     }
-    bool wrote = jce_fs_host_write_all(out, glb, glb_sz);
+    bool wrote = jce_fs_host_write_new(out, glb, glb_sz);
     jce_free(glb);
     if (!wrote) return asset_path;
     jce_editor_console_log_level(JCE_CONSOLE_INFO,
@@ -519,11 +530,9 @@ static bool is_texture_or_material_asset(const char *path)
     char ext[16];
     copy_ext_lower(path, ext, sizeof(ext));
     if (ext[0] == '\0') return false;
+    if (jce_asset_ext_is_texture(ext)) return true;
     static const char *const tex_exts[] = {
-        ".png", ".jpg", ".jpeg", ".jfif",
-        ".tga", ".bmp", ".dds", ".ktx", ".ktx2",
-        ".tif", ".tiff", ".gif", ".webp", ".psd",
-        ".hdr", ".exr",
+        ".jfif", ".tif", ".tiff", ".exr",
         NULL
     };
     for (int i = 0; tex_exts[i]; i++) {
@@ -814,7 +823,7 @@ static uint32_t cpu_pick_entity_along_ray(const float ray_o[3],
 
 /* Ray-cast pick: find the nearest entity under the current mouse position.
  * Returns entity ID (0 = none). */
-static uint32_t pick_entity_at_mouse(ImVec2 screen_pos, ImVec2 avail)
+static uint32_t pick_entity_at_point(ImVec2 screen_pos, ImVec2 avail, ImVec2 point)
 {
     float view_mat[16], proj_mat[16], eye[3];
     if (!jce_editor_scene_get_camera_matrices(view_mat, proj_mat, eye,
@@ -830,16 +839,15 @@ static uint32_t pick_entity_at_mouse(ImVec2 screen_pos, ImVec2 avail)
     cam.viewport_origin[0] = screen_pos.x;
     cam.viewport_origin[1] = screen_pos.y;
 
-    ImVec2 mouse = ImGui::GetMousePos();
     float ray_o[3], ray_d[3];
-    gm_screen_to_ray(&cam, mouse.x, mouse.y, ray_o, ray_d);
+    gm_screen_to_ray(&cam, point.x, point.y, ray_o, ray_d);
 
     return cpu_pick_entity_along_ray(ray_o, ray_d, NULL);
 }
 
 /* Compute the world-space hit position on the Y=0 ground plane from
  * the current mouse position, using camera unprojection. */
-static bool compute_ground_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3])
+static bool compute_ground_hit(ImVec2 screen_pos, ImVec2 avail, ImVec2 point, float out_pos[3])
 {
     float view_mat[16], proj_mat[16], eye[3];
     if (!jce_editor_scene_get_camera_matrices(view_mat, proj_mat, eye,
@@ -855,9 +863,8 @@ static bool compute_ground_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3]
     cam.viewport_origin[0] = screen_pos.x;
     cam.viewport_origin[1] = screen_pos.y;
 
-    ImVec2 mouse = ImGui::GetMousePos();
     float ray_o[3], ray_d[3];
-    gm_screen_to_ray(&cam, mouse.x, mouse.y, ray_o, ray_d);
+    gm_screen_to_ray(&cam, point.x, point.y, ray_o, ray_d);
 
     /* Intersect with Y=0 ground plane. */
     if (fabsf(ray_d[1]) < 1e-6f) return false;
@@ -877,12 +884,12 @@ static bool compute_ground_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3]
  * Uses the coarse CPU picker, and could not use the GPU id pick even if it
  * were synchronous: what is wanted here is the HIT POINT along the ray, and
  * an object-id buffer stores ids, not depth. */
-static bool compute_surface_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3])
+static bool compute_surface_hit(ImVec2 screen_pos, ImVec2 avail, ImVec2 point, float out_pos[3])
 {
     float view_mat[16], proj_mat[16], eye[3];
     if (!jce_editor_scene_get_camera_matrices(view_mat, proj_mat, eye,
                                               avail.x, avail.y))
-        return compute_ground_hit(screen_pos, avail, out_pos);
+        return compute_ground_hit(screen_pos, avail, point, out_pos);
 
     JceGizmoCamera cam;
     memcpy(cam.view, view_mat, sizeof(float) * 16);
@@ -893,9 +900,8 @@ static bool compute_surface_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3
     cam.viewport_origin[0] = screen_pos.x;
     cam.viewport_origin[1] = screen_pos.y;
 
-    ImVec2 mouse = ImGui::GetMousePos();
     float ray_o[3], ray_d[3];
-    gm_screen_to_ray(&cam, mouse.x, mouse.y, ray_o, ray_d);
+    gm_screen_to_ray(&cam, point.x, point.y, ray_o, ray_d);
 
     float best_t = 0.0f;
     if (cpu_pick_entity_along_ray(ray_o, ray_d, &best_t) != 0) {
@@ -904,7 +910,7 @@ static bool compute_surface_hit(ImVec2 screen_pos, ImVec2 avail, float out_pos[3
         out_pos[2] = ray_o[2] + ray_d[2] * best_t;
         return true;
     }
-    return compute_ground_hit(screen_pos, avail, out_pos);
+    return compute_ground_hit(screen_pos, avail, point, out_pos);
 }
 
 /* Frame the selection (or all entities) in the scene view by computing
@@ -972,8 +978,309 @@ static void scene_view_frame_entities(bool all)
         jce_editor_scene_camera_focus_aabb(bmin, bmax);
 }
 
-/* Called immediately after InvisibleButton so the drag-drop target
- * applies to the full viewport area. */
+bool jce_scene_view_supports_drop(const char *path)
+{
+    return is_mesh_asset(path) || is_texture_or_material_asset(path);
+}
+
+bool jce_scene_view_apply_drop(const char *asset_path, ImVec2 screen_pos, ImVec2 avail,
+                               ImVec2 point, bool replace_mesh)
+{
+    if (!asset_path || !*asset_path || !jce_fs_host_exists_file(asset_path)) {
+        jce_editor_console_log_level(JCE_CONSOLE_WARNING, "Scene drop file is unavailable: %s",
+                                     asset_path ? asset_path : "");
+        return false;
+    }
+    bool applied_asset = false;
+    /* ── HDR dropped: set as skybox (checked first so that HDR
+     *    files do not get caught by the generic texture branch
+     *    below — is_texture_or_material_asset() also matches .hdr) */
+    if (is_hdr_asset(asset_path)) {
+        char rel_hdr[1024];
+        jce_editor_path_to_relative(rel_hdr, sizeof(rel_hdr), asset_path);
+        const char *store_hdr = rel_hdr[0] ? rel_hdr : asset_path;
+        if (strlen(store_hdr) >= sizeof(JceSkyboxComponent::hdr_path)) {
+            jce_editor_console_log_level(JCE_CONSOLE_WARNING, "HDR skybox path is too long: %s", asset_path);
+            return false;
+        }
+        JceScene *scene = jce_state_get_scene();
+        uint32_t sky_id = 0;
+        int ent_count = jce_state_get_entity_count();
+        for (int ei = 0; ei < ent_count; ei++) {
+            uint32_t eid = jce_state_get_entity_id_by_index(ei);
+            if (eid == 0 || !jce_state_entity_exists(eid)) continue;
+            if (scene && jce_scene_has_skybox(scene, jce_state_to_ecs_entity(eid))) {
+                sky_id = eid;
+                break;
+            }
+        }
+
+        jce_state_begin_batch_edit();
+        if (!sky_id) {
+            sky_id = jce_state_create_entity("Skybox", 0);
+            if (sky_id)
+                jce_state_add_component(sky_id, JCE_COMP_FLAG_SKYBOX);
+        }
+        if (sky_id) {
+            scene = jce_state_get_scene();
+            JceSkyboxComponent *sky = scene
+                ? jce_scene_get_skybox(scene, jce_state_to_ecs_entity(sky_id))
+                : NULL;
+            if (sky) {
+                snprintf(sky->hdr_path, sizeof(sky->hdr_path),
+                         "%s", store_hdr);
+                if (sky->exposure <= 0.0f)
+                    sky->exposure = 1.0f;
+            }
+            applied_asset = sky != nullptr;
+            jce_state_select_entity(sky_id, false);
+            jce_editor_inspector_request_sync();
+            jce_editor_layout_request_focus_inspector();
+            jce_editor_console_log(
+                "Applied HDR skybox: %s", asset_path);
+        }
+        jce_state_end_batch_edit();
+    }
+    /* ── Texture / material dropped onto an entity ──────────── */
+    else if (is_texture_or_material_asset(asset_path)) {
+        uint32_t hit_id = pick_entity_at_point(screen_pos, avail, point);
+        JceMeshRenderer *mesh_renderer_comp = find_mesh_renderer_component(hit_id);
+        if (!mesh_renderer_comp) {
+            /* No target — give the user explicit feedback instead
+             * of silently doing nothing. */
+            jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                "Texture '%s' was dropped on empty space — drop it "
+                "onto a mesh entity to assign it as a material slot, "
+                "or use an HDR (.hdr/.exr) file to set the skybox.",
+                asset_path);
+        }
+        if (mesh_renderer_comp) {
+            bool is_mat_json = false;
+            size_t path_len = strlen(asset_path);
+            if (path_len >= 9 && jce_strcasecmp(asset_path + path_len - 9, ".mat.json") == 0)
+                is_mat_json = true;
+
+            bool applied = false;
+            jce_state_begin_batch_edit();
+            if (is_mat_json) {
+                applied = apply_material_asset_to_mesh_renderer(mesh_renderer_comp,
+                                                                asset_path);
+            } else {
+                assign_texture_drop_to_mesh_renderer(mesh_renderer_comp,
+                                                     detect_texture_drop_slot(asset_path),
+                                                     asset_path);
+                applied = true;
+            }
+            jce_state_end_batch_edit();
+
+            if (!applied) {
+                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+                    "Failed to apply material asset: %s", asset_path);
+                return false;
+            }
+
+            jce_state_select_entity(hit_id, false);
+            jce_editor_inspector_request_sync();
+            jce_editor_layout_request_focus_inspector();
+
+            const char *ent_name = jce_state_entity_name(hit_id);
+            applied_asset = true;
+            if (is_mat_json) {
+                jce_editor_console_log(
+                    "Applied material '%s' to entity '%s'",
+                    asset_path, ent_name ? ent_name : "?");
+            } else {
+                jce_editor_console_log(
+                    "Applied texture '%s' to entity '%s'",
+                    asset_path, ent_name ? ent_name : "?");
+            }
+        }
+    }
+    /* ── Mesh dropped: default = create new; Alt = replace hovered mesh ─ */
+    else if (is_mesh_asset(asset_path)) {
+        /* Unity-style: a model drop ALWAYS creates a new entity. Replacing
+         * an existing entity's mesh is opt-in via Alt, so dragging a model
+         * onto a big ground plane no longer "attaches"/overwrites it. */
+        uint32_t hit_id = pick_entity_at_point(screen_pos, avail, point);
+        JceMeshRenderer *mesh_renderer_comp =
+            replace_mesh ? find_mesh_renderer_component(hit_id) : NULL;
+        if (mesh_renderer_comp) {
+            applied_asset = true;
+            /* Replace the existing entity's mesh + extract material. */
+            char glb_buf[1024];
+            const char *src_mesh = import_ensure_glb(asset_path, glb_buf,
+                                                     sizeof(glb_buf));
+            char rel_mesh[1024];
+            jce_editor_path_to_relative(rel_mesh, sizeof(rel_mesh),
+                                         src_mesh);
+            const char *store_mesh = rel_mesh[0] ? rel_mesh : src_mesh;
+            jce_state_begin_batch_edit();
+            {
+                auto &mr = *mesh_renderer_comp;
+                mr.mesh_path = jce_scene_intern(jce_state_get_scene(), store_mesh);
+                mr.mesh_shape = 0;
+                mr.material_path = jce_scene_intern(jce_state_get_scene(), "");
+                mr.albedo_tex = jce_scene_intern(jce_state_get_scene(), "");
+                mr.mr_tex = jce_scene_intern(jce_state_get_scene(), "");
+                mr.normal_tex = jce_scene_intern(jce_state_get_scene(), "");
+                mr.ao_tex = jce_scene_intern(jce_state_get_scene(), "");
+                mr.emissive_tex = jce_scene_intern(jce_state_get_scene(), "");
+            }
+            jce_state_end_batch_edit();
+
+            jce_editor_scene_asset_cache_queue_material_extract(
+                hit_id, asset_path, asset_path);
+
+            jce_state_select_entity(hit_id, false);
+            jce_editor_inspector_request_sync();
+            jce_editor_layout_request_focus_inspector();
+
+            const char *ent_name = jce_state_entity_name(hit_id);
+            jce_editor_console_log(
+                "Replaced mesh on '%s' with '%s'",
+                ent_name ? ent_name : "?", asset_path);
+        } else {
+            /* ── No Alt (or empty space): create a NEW entity on the real
+             *    surface under the cursor (Unity-style). ─ */
+            float drop_pos[3] = { 0.0f, 0.0f, 0.0f };
+            compute_surface_hit(screen_pos, avail, point, drop_pos);
+
+            char name_buf[128];
+            const char *fname = jce_editor_path_basename_view(asset_path);
+            snprintf(name_buf, sizeof(name_buf), "%s", fname);
+            jce_editor_path_strip_extension(name_buf);
+
+            {
+                char base[128];
+                snprintf(base, sizeof(base), "%s", name_buf);
+                int suffix = 1;
+                int total = jce_state_get_entity_count();
+                bool unique = false;
+                while (!unique) {
+                    unique = true;
+                    for (int ei = 0; ei < total; ei++) {
+                        uint32_t eid = jce_state_get_entity_id_by_index(ei);
+                        if (eid == 0 || !jce_state_entity_exists(eid)) continue;
+                        const char *en = jce_state_entity_name(eid);
+                        if (en && strcmp(en, name_buf) == 0) {
+                            unique = false;
+                            snprintf(name_buf, sizeof(name_buf),
+                                     "%s_%d", base, suffix++);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            jce_state_begin_batch_edit();
+            uint32_t id = create_default_scene_entity(name_buf, 0,
+                                                      JCE_COMP_FLAG_MESH_RENDERER,
+                                                      JCE_MESH_SHAPE_CUBE);
+            if (id != 0) {
+                applied_asset = true;
+                JceScene *scene = jce_state_get_scene();
+                if (scene) {
+                    JceTransform *t = jce_scene_get_transform(scene, jce_state_to_ecs_entity(id));
+                    if (t) {
+                        t->position.x = drop_pos[0];
+                        t->position.y = drop_pos[1];
+                        t->position.z = drop_pos[2];
+                    }
+                    JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, jce_state_to_ecs_entity(id));
+                    if (mr) {
+                        char glb_buf2[1024];
+                        const char *src_mesh2 = import_ensure_glb(asset_path,
+                                                    glb_buf2, sizeof(glb_buf2));
+                        char rel_mesh2[1024];
+                        jce_editor_path_to_relative(rel_mesh2, sizeof(rel_mesh2),
+                                                     src_mesh2);
+                        const char *store_mesh2 = rel_mesh2[0]
+                                                   ? rel_mesh2 : src_mesh2;
+                        mr->mesh_path = jce_scene_intern(jce_state_get_scene(), store_mesh2);
+                        mr->mesh_shape = 0;
+                        mr->material_path = jce_scene_intern(jce_state_get_scene(), "");
+                        mr->albedo_tex = jce_scene_intern(jce_state_get_scene(), "");
+                        mr->mr_tex = jce_scene_intern(jce_state_get_scene(), "");
+                        mr->normal_tex = jce_scene_intern(jce_state_get_scene(), "");
+                        mr->ao_tex = jce_scene_intern(jce_state_get_scene(), "");
+                        mr->emissive_tex = jce_scene_intern(jce_state_get_scene(), "");
+                        jce_editor_console_log_level(JCE_CONSOLE_INFO,
+                            "[drop-diag] new entity mesh_path='%s' exists=%d",
+                            mr->mesh_path, (int)jce_fs_host_exists_file(mr->mesh_path));
+
+                        /* A skinned/animated glTF would be stripped to a
+                         * static bind pose by the Mesh Renderer (Assimp +
+                         * PreTransformVertices drops skin/anim).  Detect a
+                         * rig with a HEADER-ONLY cgltf probe — never a full
+                         * model load — so dropping a heavy character (lots
+                         * of clips) doesn't block the main thread building
+                         * geometry + a clip player just to answer "skinned?".
+                         * If it carries a skin and clips, attach a Skeletal
+                         * Animator (the path that preserves skin+anim) and
+                         * start playback; the actual model loads async via
+                         * the normal render path. */
+                        bool has_skin = false, has_anim = false;
+                        jce_editor_probe_model_rig(store_mesh2,
+                                                   &has_skin, &has_anim);
+                        if (has_skin && has_anim) {
+                            jce_state_add_component(
+                                id, JCE_COMP_FLAG_SKELETAL_ANIMATOR);
+                            JceSkeletalAnimatorComponent *sa =
+                                jce_scene_get_skeletal_animator(
+                                    scene, jce_state_to_ecs_entity(id));
+                            if (sa) {
+                                snprintf(sa->skeleton_path,
+                                         sizeof(sa->skeleton_path),
+                                         "%s", store_mesh2);
+                                sa->active_clip = 0;
+                                sa->loop        = true;
+                                sa->playing     = true;
+                                jce_editor_console_log_level(
+                                    JCE_CONSOLE_INFO,
+                                    "Skinned glTF: auto-added Skeletal "
+                                    "Animator, playing");
+                            }
+                        }
+                    }
+                }
+
+                /* Bottom-align: lift the new entity so its mesh AABB rests
+                 * ON the surface (no half-sinking for centre-origin models).
+                 * The hover ghost warmed the editor mesh cache under the
+                 * same relative path, so the focus bounds here reflect the
+                 * real mesh AABB; if the mesh is not cached yet this falls
+                 * back to the unit-cube bounds (a small, harmless lift). */
+                if (scene) {
+                    float fb_lo[3], fb_hi[3];
+                    if (jce_editor_scene_camera_get_entity_focus_bounds(
+                            id, fb_lo, fb_hi)) {
+                        JceTransform *t2 =
+                            jce_scene_get_transform(scene, jce_state_to_ecs_entity(id));
+                        if (t2)
+                            t2->position.y += (drop_pos[1] - fb_lo[1]);
+                    }
+                }
+
+                jce_editor_scene_asset_cache_queue_material_extract(
+                    id, asset_path, asset_path);
+
+                jce_state_select_entity(id, false);
+                jce_editor_inspector_request_sync();
+                jce_editor_layout_request_focus_inspector();
+                jce_editor_console_log(
+                    "Dropped mesh '%s' into scene", name_buf);
+            }
+            jce_state_end_batch_edit();
+        }
+    }
+    else {
+        jce_editor_console_log_level(JCE_CONSOLE_WARNING,
+            "Unrecognized asset type for scene drop: %s", asset_path);
+    }
+    return applied_asset;
+}
+
+/* The viewport item remains the ImGui target for the internal hover/commit. */
 static void handle_scene_view_asset_drop(ImVec2 screen_pos, ImVec2 avail){
     if (!ImGui::BeginDragDropTarget()) {
         jce_editor_scene_clear_ghost();
@@ -1004,14 +1311,14 @@ static void handle_scene_view_asset_drop(ImVec2 screen_pos, ImVec2 avail){
              * entity will use — so the editor mesh cache is warmed during hover
              * and the drop can bottom-align against the real mesh AABB. */
             bool alt = ImGui::GetIO().KeyAlt;
-            uint32_t hit_id = pick_entity_at_mouse(screen_pos, avail);
+            uint32_t hit_id = pick_entity_at_point(screen_pos, avail, ImGui::GetMousePos());
             if (alt && entity_accepts_mesh_material_drop(hit_id)) {
                 jce_editor_scene_clear_ghost();
                 jce_editor_scene_set_hover_entity(hit_id);
             } else {
                 jce_editor_scene_clear_hover_entity();
                 float hit[3];
-                if (compute_surface_hit(screen_pos, avail, hit)) {
+                if (compute_surface_hit(screen_pos, avail, ImGui::GetMousePos(), hit)) {
                     char rel_ghost[1024];
                     jce_editor_path_to_relative(rel_ghost, sizeof(rel_ghost),
                                                  asset_path);
@@ -1022,7 +1329,7 @@ static void handle_scene_view_asset_drop(ImVec2 screen_pos, ImVec2 avail){
         } else if (is_texture_or_material_asset(asset_path)) {
             /* Texture / material drag: highlight entity under cursor. */
             jce_editor_scene_clear_ghost();
-            uint32_t hit_id = pick_entity_at_mouse(screen_pos, avail);
+            uint32_t hit_id = pick_entity_at_point(screen_pos, avail, ImGui::GetMousePos());
             if (!entity_accepts_mesh_material_drop(hit_id))
                 hit_id = 0;
             jce_editor_scene_set_hover_entity(hit_id);
@@ -1032,313 +1339,12 @@ static void handle_scene_view_asset_drop(ImVec2 screen_pos, ImVec2 avail){
         }
     }
 
-    /* ── Actual drop ────────────────────────────────────────────── */
-    if (const ImGuiPayload *payload =
-            ImGui::AcceptDragDropPayload(JCE_DND_ASSET_PATH)) {
-        const char *asset_path = (const char *)payload->Data;
-
+    if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(JCE_DND_ASSET_PATH)) {
         jce_editor_scene_clear_ghost();
         jce_editor_scene_clear_hover_entity();
-
-        /* Surface a warning early if the file does not exist on disk —
-         * this is the most common silent-failure cause when dragging from
-         * a stale asset browser cache or a path that contains characters
-         * the host filesystem rejects. */
-        if (asset_path && asset_path[0] != '\0'
-            && !jce_fs_host_exists_file(asset_path)) {
-            jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                "Dropped asset path does not exist on disk: '%s' "
-                "(check the asset browser, working directory, or that "
-                "the file was not moved/renamed).",
-                asset_path);
-        }
-
-        /* ── HDR dropped: set as skybox (checked first so that HDR
-         *    files do not get caught by the generic texture branch
-         *    below — is_texture_or_material_asset() also matches .hdr) */
-        if (is_hdr_asset(asset_path)) {
-            if (!jce_fs_host_exists_file(asset_path)) {
-                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                    "HDR file not found, cannot apply skybox: %s", asset_path);
-            } else {
-            JceScene *scene = jce_state_get_scene();
-            uint32_t sky_id = 0;
-            int ent_count = jce_state_get_entity_count();
-            for (int ei = 0; ei < ent_count; ei++) {
-                uint32_t eid = jce_state_get_entity_id_by_index(ei);
-                if (eid == 0 || !jce_state_entity_exists(eid)) continue;
-                if (scene && jce_scene_has_skybox(scene, jce_state_to_ecs_entity(eid))) {
-                    sky_id = eid;
-                    break;
-                }
-            }
-
-            jce_state_begin_batch_edit();
-            if (!sky_id) {
-                sky_id = jce_state_create_entity("Skybox", 0);
-                if (sky_id)
-                    jce_state_add_component(sky_id, JCE_COMP_FLAG_SKYBOX);
-            }
-            if (sky_id) {
-                scene = jce_state_get_scene();
-                JceSkyboxComponent *sky = scene
-                    ? jce_scene_get_skybox(scene, jce_state_to_ecs_entity(sky_id))
-                    : NULL;
-                if (sky) {
-                    char rel_hdr[1024];
-                    jce_editor_path_to_relative(rel_hdr, sizeof(rel_hdr),
-                                                 asset_path);
-                    const char *store_hdr = rel_hdr[0] ? rel_hdr : asset_path;
-                    snprintf(sky->hdr_path, sizeof(sky->hdr_path),
-                             "%s", store_hdr);
-                    if (sky->exposure <= 0.0f)
-                        sky->exposure = 1.0f;
-                }
-                jce_state_select_entity(sky_id, false);
-                jce_editor_inspector_request_sync();
-                jce_editor_layout_request_focus_inspector();
-                jce_editor_console_log(
-                    "Applied HDR skybox: %s", asset_path);
-            }
-            jce_state_end_batch_edit();
-            }
-        }
-        /* ── Texture / material dropped onto an entity ──────────── */
-        else if (is_texture_or_material_asset(asset_path)) {
-            uint32_t hit_id = pick_entity_at_mouse(screen_pos, avail);
-            JceMeshRenderer *mesh_renderer_comp = find_mesh_renderer_component(hit_id);
-            if (!mesh_renderer_comp) {
-                /* No target — give the user explicit feedback instead
-                 * of silently doing nothing. */
-                jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                    "Texture '%s' was dropped on empty space — drop it "
-                    "onto a mesh entity to assign it as a material slot, "
-                    "or use an HDR (.hdr/.exr) file to set the skybox.",
-                    asset_path);
-            }
-            if (mesh_renderer_comp) {
-                bool is_mat_json = false;
-                size_t path_len = strlen(asset_path);
-                if (path_len >= 9 && strcmp(asset_path + path_len - 9, ".mat.json") == 0)
-                    is_mat_json = true;
-
-                bool applied = false;
-                jce_state_begin_batch_edit();
-                if (is_mat_json) {
-                    applied = apply_material_asset_to_mesh_renderer(mesh_renderer_comp,
-                                                                    asset_path);
-                } else {
-                    assign_texture_drop_to_mesh_renderer(mesh_renderer_comp,
-                                                         detect_texture_drop_slot(asset_path),
-                                                         asset_path);
-                    applied = true;
-                }
-                jce_state_end_batch_edit();
-
-                if (!applied) {
-                    jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                        "Failed to apply material asset: %s", asset_path);
-                    ImGui::EndDragDropTarget();
-                    return;
-                }
-
-                jce_state_select_entity(hit_id, false);
-                jce_editor_inspector_request_sync();
-                jce_editor_layout_request_focus_inspector();
-
-                const char *ent_name = jce_state_entity_name(hit_id);
-                if (is_mat_json) {
-                    jce_editor_console_log(
-                        "Applied material '%s' to entity '%s'",
-                        asset_path, ent_name ? ent_name : "?");
-                } else {
-                    jce_editor_console_log(
-                        "Applied texture '%s' to entity '%s'",
-                        asset_path, ent_name ? ent_name : "?");
-                }
-            }
-        }
-        /* ── Mesh dropped: default = create new; Alt = replace hovered mesh ─ */
-        else if (is_mesh_asset(asset_path)) {
-            /* Unity-style: a model drop ALWAYS creates a new entity. Replacing
-             * an existing entity's mesh is opt-in via Alt, so dragging a model
-             * onto a big ground plane no longer "attaches"/overwrites it. */
-            uint32_t hit_id = pick_entity_at_mouse(screen_pos, avail);
-            JceMeshRenderer *mesh_renderer_comp =
-                ImGui::GetIO().KeyAlt ? find_mesh_renderer_component(hit_id) : NULL;
-            if (mesh_renderer_comp) {
-                /* Replace the existing entity's mesh + extract material. */
-                char glb_buf[1024];
-                const char *src_mesh = import_ensure_glb(asset_path, glb_buf,
-                                                         sizeof(glb_buf));
-                char rel_mesh[1024];
-                jce_editor_path_to_relative(rel_mesh, sizeof(rel_mesh),
-                                             src_mesh);
-                const char *store_mesh = rel_mesh[0] ? rel_mesh : src_mesh;
-                jce_state_begin_batch_edit();
-                {
-                    auto &mr = *mesh_renderer_comp;
-                    mr.mesh_path = jce_scene_intern(jce_state_get_scene(), store_mesh);
-                    mr.mesh_shape = 0;
-                    mr.material_path = jce_scene_intern(jce_state_get_scene(), "");
-                    mr.albedo_tex = jce_scene_intern(jce_state_get_scene(), "");
-                    mr.mr_tex = jce_scene_intern(jce_state_get_scene(), "");
-                    mr.normal_tex = jce_scene_intern(jce_state_get_scene(), "");
-                    mr.ao_tex = jce_scene_intern(jce_state_get_scene(), "");
-                    mr.emissive_tex = jce_scene_intern(jce_state_get_scene(), "");
-                }
-                jce_state_end_batch_edit();
-
-                jce_editor_scene_asset_cache_queue_material_extract(
-                    hit_id, asset_path, asset_path);
-
-                jce_state_select_entity(hit_id, false);
-                jce_editor_inspector_request_sync();
-                jce_editor_layout_request_focus_inspector();
-
-                const char *ent_name = jce_state_entity_name(hit_id);
-                jce_editor_console_log(
-                    "Replaced mesh on '%s' with '%s'",
-                    ent_name ? ent_name : "?", asset_path);
-            } else {
-                /* ── No Alt (or empty space): create a NEW entity on the real
-                 *    surface under the cursor (Unity-style). ─ */
-                float drop_pos[3] = { 0.0f, 0.0f, 0.0f };
-                compute_surface_hit(screen_pos, avail, drop_pos);
-
-                char name_buf[128];
-                const char *fname = jce_editor_path_basename_view(asset_path);
-                snprintf(name_buf, sizeof(name_buf), "%s", fname);
-                jce_editor_path_strip_extension(name_buf);
-
-                {
-                    char base[128];
-                    snprintf(base, sizeof(base), "%s", name_buf);
-                    int suffix = 1;
-                    int total = jce_state_get_entity_count();
-                    bool unique = false;
-                    while (!unique) {
-                        unique = true;
-                        for (int ei = 0; ei < total; ei++) {
-                            uint32_t eid = jce_state_get_entity_id_by_index(ei);
-                            if (eid == 0 || !jce_state_entity_exists(eid)) continue;
-                            const char *en = jce_state_entity_name(eid);
-                            if (en && strcmp(en, name_buf) == 0) {
-                                unique = false;
-                                snprintf(name_buf, sizeof(name_buf),
-                                         "%s_%d", base, suffix++);
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                jce_state_begin_batch_edit();
-                uint32_t id = create_default_scene_entity(name_buf, 0,
-                                                          JCE_COMP_FLAG_MESH_RENDERER,
-                                                          JCE_MESH_SHAPE_CUBE);
-                if (id != 0) {
-                    JceScene *scene = jce_state_get_scene();
-                    if (scene) {
-                        JceTransform *t = jce_scene_get_transform(scene, jce_state_to_ecs_entity(id));
-                        if (t) {
-                            t->position.x = drop_pos[0];
-                            t->position.y = drop_pos[1];
-                            t->position.z = drop_pos[2];
-                        }
-                        JceMeshRenderer *mr = jce_scene_get_mesh_renderer(scene, jce_state_to_ecs_entity(id));
-                        if (mr) {
-                            char glb_buf2[1024];
-                            const char *src_mesh2 = import_ensure_glb(asset_path,
-                                                        glb_buf2, sizeof(glb_buf2));
-                            char rel_mesh2[1024];
-                            jce_editor_path_to_relative(rel_mesh2, sizeof(rel_mesh2),
-                                                         src_mesh2);
-                            const char *store_mesh2 = rel_mesh2[0]
-                                                       ? rel_mesh2 : src_mesh2;
-                            mr->mesh_path = jce_scene_intern(jce_state_get_scene(), store_mesh2);
-                            mr->mesh_shape = 0;
-                            mr->material_path = jce_scene_intern(jce_state_get_scene(), "");
-                            mr->albedo_tex = jce_scene_intern(jce_state_get_scene(), "");
-                            mr->mr_tex = jce_scene_intern(jce_state_get_scene(), "");
-                            mr->normal_tex = jce_scene_intern(jce_state_get_scene(), "");
-                            mr->ao_tex = jce_scene_intern(jce_state_get_scene(), "");
-                            mr->emissive_tex = jce_scene_intern(jce_state_get_scene(), "");
-                            jce_editor_console_log_level(JCE_CONSOLE_INFO,
-                                "[drop-diag] new entity mesh_path='%s' exists=%d",
-                                mr->mesh_path, (int)jce_fs_host_exists_file(mr->mesh_path));
-
-                            /* A skinned/animated glTF would be stripped to a
-                             * static bind pose by the Mesh Renderer (Assimp +
-                             * PreTransformVertices drops skin/anim).  Detect a
-                             * rig with a HEADER-ONLY cgltf probe — never a full
-                             * model load — so dropping a heavy character (lots
-                             * of clips) doesn't block the main thread building
-                             * geometry + a clip player just to answer "skinned?".
-                             * If it carries a skin and clips, attach a Skeletal
-                             * Animator (the path that preserves skin+anim) and
-                             * start playback; the actual model loads async via
-                             * the normal render path. */
-                            bool has_skin = false, has_anim = false;
-                            jce_editor_probe_model_rig(store_mesh2,
-                                                       &has_skin, &has_anim);
-                            if (has_skin && has_anim) {
-                                jce_state_add_component(
-                                    id, JCE_COMP_FLAG_SKELETAL_ANIMATOR);
-                                JceSkeletalAnimatorComponent *sa =
-                                    jce_scene_get_skeletal_animator(
-                                        scene, jce_state_to_ecs_entity(id));
-                                if (sa) {
-                                    snprintf(sa->skeleton_path,
-                                             sizeof(sa->skeleton_path),
-                                             "%s", store_mesh2);
-                                    sa->active_clip = 0;
-                                    sa->loop        = true;
-                                    sa->playing     = true;
-                                    jce_editor_console_log_level(
-                                        JCE_CONSOLE_INFO,
-                                        "Skinned glTF: auto-added Skeletal "
-                                        "Animator, playing");
-                                }
-                            }
-                        }
-                    }
-
-                    /* Bottom-align: lift the new entity so its mesh AABB rests
-                     * ON the surface (no half-sinking for centre-origin models).
-                     * The hover ghost warmed the editor mesh cache under the
-                     * same relative path, so the focus bounds here reflect the
-                     * real mesh AABB; if the mesh is not cached yet this falls
-                     * back to the unit-cube bounds (a small, harmless lift). */
-                    if (scene) {
-                        float fb_lo[3], fb_hi[3];
-                        if (jce_editor_scene_camera_get_entity_focus_bounds(
-                                id, fb_lo, fb_hi)) {
-                            JceTransform *t2 =
-                                jce_scene_get_transform(scene, jce_state_to_ecs_entity(id));
-                            if (t2)
-                                t2->position.y += (drop_pos[1] - fb_lo[1]);
-                        }
-                    }
-
-                    jce_editor_scene_asset_cache_queue_material_extract(
-                        id, asset_path, asset_path);
-
-                    jce_state_select_entity(id, false);
-                    jce_editor_inspector_request_sync();
-                    jce_editor_layout_request_focus_inspector();
-                    jce_editor_console_log(
-                        "Dropped mesh '%s' into scene", name_buf);
-                }
-                jce_state_end_batch_edit();
-            }
-        }
-        else {
-            jce_editor_console_log_level(JCE_CONSOLE_WARNING,
-                "Unrecognized asset type for scene drop: %s", asset_path);
-        }
+        (void)jce_scene_view_apply_drop(static_cast<const char *>(payload->Data),
+            screen_pos, avail, ImGui::GetMousePos(), ImGui::GetIO().KeyAlt);
     }
-
     ImGui::EndDragDropTarget();
 }
 
@@ -2336,6 +2342,19 @@ void jce_editor_panel_scene_view_content(bool viewport_admitted)
         return;
     }
     panel_phase_sv("ed_sv_vp", &sv_t);
+
+    if (ImGui::GetIO().AppFocusLost) {
+        /* A submitted pick may complete, and explicit QA picks use the same
+         * polling path. No new native pointer item was registered above. */
+        clear_stale_gizmo_interaction_state();
+        s_is_selecting = false;
+        jce_terrain_panel_end_brush_stroke();
+        jce_foliage_brush_end_stroke();
+        if (jce_state_show_flag(JCE_SHOW_FLAG_GIZMOS))
+            update_and_draw_scene_gizmo(&ctx);
+        draw_scene_overlays_and_pick(&ctx);
+        return;
+    }
 
     draw_scene_context_menu(&ctx);
     const bool camera_navigated =

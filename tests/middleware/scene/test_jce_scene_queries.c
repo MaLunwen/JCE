@@ -87,7 +87,15 @@ static void test_query_guards_and_cap(void)
     jce_scene_set_entity_tag_name(s, jce_scene_create_entity(s, "t1"), "T");
     jce_scene_set_entity_tag_name(s, jce_scene_create_entity(s, "t2"), "T");
     jce_scene_set_entity_tag_name(s, jce_scene_create_entity(s, "t3"), "T");
+    JceEntity all[3];
+    TEST_ASSERT_EQUAL_INT(3, jce_scene_query_by_tag(s, "T", all, 3));
+    out[2] = 0;
     TEST_ASSERT_EQUAL_INT(2, jce_scene_query_by_tag(s, "T", out, 2));
+    TEST_ASSERT_TRUE(out[0] == all[0] && out[1] == all[1] && out[2] == 0);
+    /* Early exit must release the iterator before a structural change. */
+    jce_scene_remove_transform(s, out[0]);
+    TEST_ASSERT_EQUAL_INT(2, jce_scene_query_by_tag(s, "T", out, 3));
+    TEST_ASSERT_TRUE(out[0] != all[0] && out[1] != all[0]);
     jce_scene_destroy(s);
 }
 

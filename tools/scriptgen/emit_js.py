@@ -45,6 +45,7 @@ from scriptgen_core import (                               # noqa: E402
     ScriptBackend,
     c_literal,
     flatten_pod,
+    js_byte_span,
     out_params,
     script_in_params,
 )
@@ -53,25 +54,26 @@ GEN_C = REPO_ROOT / "scripting/js/src/jce_script_bindings_js.gen.c"
 GEN_H = REPO_ROOT / "scripting/js/src/jce_script_bindings_js.gen.h"
 
 
+def _js_entries(man: dict) -> list[dict]:
+    return man["expose"] + man.get("js_expose", [])
+
+
 # -- Marshalling -------------------------------------------------------------
 
 def _new_value(c_type: str, expr: str) -> str:
     """A C expression building the JSValue for `expr` of type `c_type`.
 
-    Signed vs unsigned matters and is not cosmetic: a JceScriptEntity is a
-    uint32_t and JS_NewInt32 would hand a script -1 for entity 4294967295.
-    JS numbers are doubles, so every 32-bit integer is exact either way --
-    the choice only decides which ones come out negative."""
+    Preserve the unsignedness of uint32_t and the generation bits of an
+    entity ID. Flecs uses 32 bits for the entity and 16 for the generation,
+    so both fit exactly in a JavaScript Number."""
     if c_type == "bool":
         return "JS_NewBool(ctx, " + expr + ")"
     if c_type in ("float", "double"):
         return "JS_NewFloat64(ctx, (double)" + expr + ")"
-    if c_type in ("uint32_t", "JceScriptEntity"):
+    if c_type == "uint32_t":
         return "JS_NewUint32(ctx, (uint32_t)" + expr + ")"
-    if c_type == "uint64_t":
-        # Through a double, deliberately: BigInt would make these the only
-        # values in this API a script cannot compare with === against a
-        # literal, and the engine's ids are well inside 2^53.
+    if c_type in ("uint64_t", "JceScriptEntity"):
+        # Keep the Number ABI for IDs within the exact integer range.
         return "JS_NewFloat64(ctx, (double)" + expr + ")"
     if c_type in ("const char *", "char *"):
         return "JS_NewString(ctx, " + expr + ")"
@@ -98,7 +100,7 @@ def _read_arg(p: Param, idx: int, ent: dict) -> list[str]:
             "        double ad = 0.0;",
             "        JSValue ae = JS_GetPropertyUint32(ctx, argv[" + str(idx)
             + "], (uint32_t)ai);",
-            "        int abad = JS_ToFloat64(ctx, &ad, ae) < 0;",
+            "        int abad = js_read_number(ctx, &ad, ae) < 0;",
             "        JS_FreeValue(ctx, ae);",
             "        if (abad) goto fail;",
             "        " + p.name + "[ai] = " + cast + "ad;",
@@ -118,20 +120,22 @@ def _read_arg(p: Param, idx: int, ent: dict) -> list[str]:
         # Hoisted because a `goto fail` from an earlier argument jumps over any
         # declaration that follows it, leaving the cleanup path reading an
         # indeterminate pointer and freeing it (MSVC C4700 -- a real crash).
+        convert = [p.name + "_cs = JS_ToCStringLen(ctx, &" + p.name
+                   + "_len, argv[" + str(idx) + "]);",
+                   "if (!" + p.name + "_cs) goto fail;",
+                   "if (memchr(" + p.name + "_cs, '\\0', " + p.name + "_len)) {",
+                   '    JS_ThrowTypeError(ctx, "string argument contains NUL");',
+                   "    goto fail;", "}"]
         read = ["if (argc > " + str(idx) + " && !JS_IsUndefined(argv[" + str(idx)
-                + "]) && !JS_IsNull(argv[" + str(idx) + "]))",
-                "    " + p.name + "_cs = JS_ToCString(ctx, argv[" + str(idx)
-                + "]);"]
+                + "]) && !JS_IsNull(argv[" + str(idx) + "])) {"]
+        read += ["    " + line for line in convert]
+        read += ["}"]
         if p.name in opt and opt[p.name] is None:
             return read + [p.name + " = " + p.name + "_cs;"]
         if p.name in opt:
             return read + [p.name + " = " + p.name + "_cs ? " + p.name + "_cs : "
                            + c_literal(opt[p.name]) + ";"]
-        return [
-            p.name + "_cs = JS_ToCString(ctx, argv[" + str(idx) + "]);",
-            "if (!" + p.name + "_cs) goto fail;",
-            p.name + " = " + p.name + "_cs;",
-        ]
+        return convert + [p.name + " = " + p.name + "_cs;"]
 
     if t == "bool":
         if p.name in opt:
@@ -164,12 +168,12 @@ def _read_arg(p: Param, idx: int, ent: dict) -> list[str]:
         lines += [
             "if (argc > " + str(idx) + " && !JS_IsUndefined(argv[" + str(idx)
             + "]) &&",
-            "    JS_ToFloat64(ctx, &" + p.name + "_d, argv[" + str(idx)
+            "    js_read_number(ctx, &" + p.name + "_d, argv[" + str(idx)
             + "]) < 0) goto fail;",
         ]
     else:
         lines += [
-            "if (JS_ToFloat64(ctx, &" + p.name + "_d, argv[" + str(idx)
+            "if (js_read_number(ctx, &" + p.name + "_d, argv[" + str(idx)
             + "]) < 0) goto fail;",
         ]
     lines.append(t + " " + p.name + " = " + cast + p.name + "_d;")
@@ -205,16 +209,36 @@ def _emit_one(m: HostMember, ent: dict, header_text: str) -> str:
 
     ins = script_in_params(m, ent)
     outs = out_params(m)
+    span = js_byte_span(m)
     idx = 0
     args = ["s->host.user"]
     for p in ins:
+        if span and p == span[0]:
+            length = span[1].name
+            # The terminal view is acquired after every coercion. No JS
+            # call can detach or resize its buffer before the host copies it.
+            body += [
+                f"if (argc <= {idx} || JS_GetTypedArrayType(argv[{idx}]) != JS_TYPED_ARRAY_UINT8) {{",
+                '    JS_ThrowTypeError(ctx, "expected a Uint8Array");',
+                "    goto fail;",
+                "}",
+                f"size_t {length}_len = 0;",
+                f"const uint8_t *{p.name} = JS_GetUint8Array(ctx, &{length}_len, argv[{idx}]);",
+                f"if (!{p.name}) goto fail;",
+                f"if ({length}_len > UINT32_MAX) {{",
+                '    JS_ThrowRangeError(ctx, "byte view is too large");',
+                "    goto fail;",
+                "}",
+            ]
+            args += [p.name, f"(uint32_t){length}_len"]
+            break
         if p.name in bind:
             args.append("(" + p.c_type + ")" + c_literal(bind[p.name]))
             continue
         if ent.get("index_base") and p is ins[0]:
             body += [
                 "double js_" + p.name + "_d = 0.0;",
-                "if (JS_ToFloat64(ctx, &js_" + p.name + "_d, argv[" + str(idx)
+                "if (js_read_number(ctx, &js_" + p.name + "_d, argv[" + str(idx)
                 + "]) < 0) goto fail;",
                 "long js_" + p.name + " = (long)js_" + p.name + "_d;",
             ]
@@ -335,13 +359,12 @@ def _emit_one(m: HostMember, ent: dict, header_text: str) -> str:
 
     elif shape == "owned_string_release":
         rel = ent["release"]
-        tail += ["char *owned = NULL;", "if (" + guard + ")",
+        tail += ["char *owned = NULL;", "if (" + guard + " && s->host." + rel + ")",
                  "    owned = s->host." + m.name + "(" + ", ".join(args) + ");",
                  "if (owned) {", "    ret = JS_NewString(ctx, owned);",
-                 # Guards on the release member ALONE, exactly as the lua
-                 # backend does: a non-NULL result already implies have_host.
-                 # Normalising it away crashes a partial host.
-                 "    if (s->host." + rel + ") s->host." + rel
+                 # QuickJS returns JS_EXCEPTION on OOM, so retire before
+                 # returning either the copied string or that exception.
+                 "    s->host." + rel
                  + "(s->host.user, owned);",
                  "} else {", "    ret = JS_NULL;", "}"]
     else:
@@ -358,6 +381,7 @@ def _emit_one(m: HostMember, ent: dict, header_text: str) -> str:
     for sname in strings:
         head.append("    const char *" + sname + " = NULL, *" + sname
                     + "_cs = NULL;")
+        head.append("    size_t " + sname + "_len = 0;")
     head += ["    (void)this_val; (void)argc; (void)argv;",
              "    if (!s) return JS_UNDEFINED;"]
     out = head + [("    " + ln if ln else "") for ln in body + tail]
@@ -389,7 +413,7 @@ _C_BANNER = """\
  * regions: a tool that rewrites part of a file containing hand-written code
  * eventually eats the hand-written code.
  *
- * EVERY function guards the host member before calling it, and that is not
+ * EVERY host-table binding guards the member before calling it, and that is not
  * optional.  jce_script_vm_create copies min(host_size, sizeof s->host) over
  * a zeroed table, so a member an older caller's header did not have stays
  * NULL and calling it unguarded jumps through whatever followed the caller's
@@ -412,6 +436,7 @@ _C_BANNER = """\
 
 #include "jce_script_bindings_js.gen.h"
 
+#include <math.h>
 #include <string.h>
 
 """
@@ -423,8 +448,9 @@ def _c_banner(man: dict) -> str:
     Written out by hand they are a claim nothing enforces: adding a second
     index_base binding would silently make the numbers false, and a reader who
     greps the first spelling concludes the file is broken."""
-    folded = [e["name"] for e in man["expose"] if e.get("index_base")]
-    plain = len(man["expose"]) - len(folded)
+    entries = _js_entries(man)
+    folded = [e["name"] for e in entries if e.get("index_base")]
+    plain = len(entries) - len(folded)
     return (_C_BANNER
             .replace("@PLAIN@", str(plain))
             .replace("@FOLDED_NAMES@", ", ".join("jce." + n for n in folded))
@@ -432,11 +458,100 @@ def _c_banner(man: dict) -> str:
                                  + ("" if len(folded) == 1 else "s")))
 
 
+# Opt-in JS backend utilities use no cross-VM JceScriptHost table slots.
+_PROJECT_FRAME_UTIL = """\
+/* Most frame-time calls carry JS numbers already. Decode those two JSValue
+ * representations locally. All other values keep QuickJS's coercion rules,
+ * including exceptions and user-defined valueOf callbacks. */
+static inline int js_read_number(JSContext *ctx, double *out, JSValueConst value)
+{
+    const int tag = JS_VALUE_GET_TAG(value);
+    if (tag == JS_TAG_INT) {
+        *out = JS_VALUE_GET_INT(value);
+        return 0;
+    }
+    if (JS_TAG_IS_FLOAT64(tag)) {
+        *out = JS_VALUE_GET_FLOAT64(value);
+        return 0;
+    }
+    return JS_ToFloat64(ctx, out, value);
+}
+
+static bool js_project_frame_view(JSContext *ctx, JSValueConst value,
+                                  const uint8_t **data, uint32_t *size)
+{
+    size_t length;
+    if (JS_GetTypedArrayType(value) != JS_TYPED_ARRAY_UINT8) {
+        JS_ThrowTypeError(ctx, "project frame data must be Uint8Array");
+        return false;
+    }
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, NULL, &length, NULL);
+    if (JS_IsException(buffer)) return false;
+    /* The argument keeps its buffer alive until the native callback returns. */
+    JS_FreeValue(ctx, buffer);
+    if (length > UINT32_MAX) {
+        JS_ThrowRangeError(ctx, "project frame data is too large");
+        return false;
+    }
+    *size = (uint32_t)length;
+    *data = length ? JS_GetUint8Array(ctx, &length, value) : NULL;
+    return !*size || *data != NULL;
+}
+
+static JSValue js_submit_project_frame(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv)
+{
+    double time_seconds;
+    const uint8_t *bytes[3];
+    uint32_t sizes[3];
+    uint32_t channel = 0;
+    (void)this_val;
+    if (argc < 4 || argc > 5 || !JS_IsNumber(argv[0]))
+        return JS_ThrowTypeError(ctx, "submitProjectFrame expects time, three byte views and an optional channel");
+    if (JS_ToFloat64(ctx, &time_seconds, argv[0]) < 0) return JS_EXCEPTION;
+    if (!isfinite(time_seconds))
+        return JS_ThrowRangeError(ctx, "project frame time must be finite");
+    if (argc == 5 && !JS_IsUndefined(argv[4])) {
+        double value;
+        if (!JS_IsNumber(argv[4]))
+            return JS_ThrowTypeError(ctx, "project frame channel must be a number");
+        if (JS_ToFloat64(ctx, &value, argv[4]) < 0) return JS_EXCEPTION;
+        if (!isfinite(value) || value < 0.0 || value > (double)UINT32_MAX ||
+            value != (double)(uint32_t)value)
+            return JS_ThrowRangeError(ctx, "project frame channel must be a uint32");
+        channel = (uint32_t)value;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!js_project_frame_view(ctx, argv[i + 1], &bytes[i], &sizes[i]))
+            return JS_EXCEPTION;
+    }
+    return JS_NewBool(ctx, jce_script_js_submit_project_frame(channel, time_seconds,
+        bytes[0], sizes[0], bytes[1], sizes[1], bytes[2], sizes[2]));
+}
+
+static bool js_install_project_frame_util(JSContext *ctx, JSValue jce)
+{
+    if (!jce_script_js_has_project_frame_sink()) return true;
+    JSValue util = JS_NewObject(ctx);
+    if (JS_IsException(util)) return false;
+    JSValue submit = JS_NewCFunction(ctx, js_submit_project_frame,
+                                    "submitProjectFrame", 4);
+    if (JS_IsException(submit) ||
+        JS_SetPropertyStr(ctx, util, "submitProjectFrame", submit) < 0) {
+        JS_FreeValue(ctx, util);
+        return false;
+    }
+    return JS_SetPropertyStr(ctx, jce, "util", util) >= 0;
+}
+
+"""
+
+
 def emit_bindings_c(members: list[HostMember], man: dict) -> str:
     by = {m.name: m for m in members}
     header_text = HEADER.read_text(encoding="utf-8")
-    out = [_c_banner(man)]
-    for e in man["expose"]:
+    out = [_c_banner(man), _PROJECT_FRAME_UTIL]
+    for e in _js_entries(man):
         m = by[e["vtable"]]
         doc = e.get("doc")
         out.append("/* jce." + e["name"] + " - shape: " + e["shape"]
@@ -445,12 +560,13 @@ def emit_bindings_c(members: list[HostMember], man: dict) -> str:
         out.append("\n")
 
     out.append("const char *const JCE_SCRIPT_JS_BINDING_NAMES[] = {\n")
-    out += ['    "' + e["name"] + '",\n' for e in man["expose"]]
+    out += ['    "' + e["name"] + '",\n' for e in _js_entries(man)]
     out.append("};\n\n")
 
     out.append("static const JSCFunctionListEntry k_jce_fns[] = {\n")
-    for e in man["expose"]:
-        n = len(script_in_params(by[e["vtable"]], e))
+    for e in _js_entries(man):
+        m = by[e["vtable"]]
+        n = len(script_in_params(m, e)) - int(js_byte_span(m) is not None)
         out.append('    JS_CFUNC_DEF("' + e["name"] + '", ' + str(n)
                    + ", js_jce_" + e["name"] + "),\n")
     out.append("};\n\n")
@@ -478,6 +594,11 @@ def emit_bindings_c(members: list[HostMember], man: dict) -> str:
         out.append('    JS_SetPropertyStr(s->ctx, jce, "' + c["name"]
                    + '", JS_NULL);\n')
     out.append(
+        "    if (!jce_script_js_install_math(s->ctx, jce) || !js_install_project_frame_util(s->ctx, jce)) {\n"
+        "        JS_FreeValue(s->ctx, jce);\n"
+        "        JS_FreeValue(s->ctx, global);\n"
+        "        return false;\n"
+        "    }\n"
         '    JS_SetPropertyStr(s->ctx, global, "jce", jce);\n'
         "    JS_FreeValue(s->ctx, global);\n"
         "    return true;\n"
@@ -486,7 +607,7 @@ def emit_bindings_c(members: list[HostMember], man: dict) -> str:
 
 
 def emit_bindings_h(man: dict) -> str:
-    n = len(man["expose"])
+    n = len(_js_entries(man))
     return (
         "/* jce_script_bindings_js.gen.h - GENERATED. DO NOT EDIT.\n"
         " *   python tools/scriptgen/gen_script_bindings.py --write\n"
@@ -541,7 +662,7 @@ class JsBackend(ScriptBackend):
         problems: list[str] = []
         text = emit_bindings_c(members, man)
         registered = set(_JS_CFUNC_DEF_RE.findall(text))
-        named = {e["name"] for e in man["expose"]}
+        named = {e["name"] for e in _js_entries(man)}
         for n in sorted(registered - named):
             problems.append('JS_CFUNC_DEF("' + n + '") has no manifest entry')
         for n in sorted(named - registered):

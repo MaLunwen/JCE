@@ -8,6 +8,7 @@
  * (spec §5.3).  Lookup is a binary search over path hashes (spec §5.2).
  */
 
+#include "resource/jce_archive_reuse_internal.h"
 #include <jce/resource/jce_archive.h>
 
 #include <jce/os/core/jce_alloc.h>
@@ -173,30 +174,35 @@ static void parse_debug_paths(JceArchive *ar) {
 
     uint32_t count = jarc_rd32(ar->blob + off);
     off += 4;
-    if (count != ar->entry_count) return;
+    if (count != ar->entry_count || count == 0) return;
 
-    char **paths = (char **)jce_malloc(sizeof(char *) * (count ? count : 1));
-    if (!paths) return;
-    for (uint32_t i = 0; i < count; i++) paths[i] = NULL;
-
-    for (uint32_t i = 0; i < count; i++) {
-        if (!jce_region_in_bounds(off, 2, ar->blob_size)) goto fail;
+    /* Validate the optional table before allocating. Store its pointers and
+     * NUL-terminated names together so mount/close cost one allocation/free. */
+    const size_t start = off;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!jce_region_in_bounds(off, 2, ar->blob_size)) return;
         uint16_t len = jarc_rd16(ar->blob + off);
         off += 2;
-        if (!jce_region_in_bounds(off, len, ar->blob_size)) goto fail;
-        char *s = (char *)jce_malloc((size_t)len + 1);
-        if (!s) goto fail;
-        memcpy(s, ar->blob + off, len);
-        s[len] = '\0';
-        paths[i] = s;
+        if (!jce_region_in_bounds(off, len, ar->blob_size)) return;
+        off += len;
+    }
+    /* Each two-byte length prefix becomes one terminator in memory. */
+    const size_t string_bytes = off - start - count;
+    if (count > (SIZE_MAX - string_bytes) / sizeof(char *)) return;
+    char **paths = (char **)jce_malloc(count * sizeof(*paths) + string_bytes);
+    if (!paths) return;
+    char *name = (char *)(paths + count);
+    off = start;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t len = jarc_rd16(ar->blob + off);
+        off += 2;
+        paths[i] = name;
+        memcpy(name, ar->blob + off, len);
+        name[len] = '\0';
+        name += (size_t)len + 1;
         off += len;
     }
     ar->debug_paths = paths;
-    return;
-
-fail:
-    for (uint32_t i = 0; i < count; i++) jce_free(paths[i]);
-    jce_free(paths);
 }
 
 static JceArchive *open_internal(const uint8_t *blob, size_t size, int owns) {
@@ -314,8 +320,6 @@ static JceArchive *open_internal(const uint8_t *blob, size_t size, int owns) {
 
     if (index_tmp) { jce_free(index_tmp); index_tmp = NULL; }
 
-    if (flags & JARC_FLAG_HAS_DEBUG_PATHS) parse_debug_paths(ar);
-
     ar->dctx = ZSTD_createDCtx();
     if (!ar->dctx) goto fail;
 
@@ -328,6 +332,7 @@ static JceArchive *open_internal(const uint8_t *blob, size_t size, int owns) {
         goto fail;
     }
 
+    if (flags & JARC_FLAG_HAS_DEBUG_PATHS) parse_debug_paths(ar);
     return ar;
 
 fail:
@@ -369,10 +374,7 @@ JceArchive *jce_archive_open_file(const char *path) {
 
 void jce_archive_close(JceArchive *ar) {
     if (!ar) return;
-    if (ar->debug_paths) {
-        for (uint32_t i = 0; i < ar->entry_count; i++) jce_free(ar->debug_paths[i]);
-        jce_free(ar->debug_paths);
-    }
+    jce_free(ar->debug_paths);
     if (ar->ddicts) {
         for (uint16_t i = 0; i < ar->dict_count; i++)
             if (ar->ddicts[i]) ZSTD_freeDDict(ar->ddicts[i]);
@@ -405,14 +407,15 @@ uint64_t jce_archive_path_id(const JceArchive *ar, const char *path) {
         return 0;
 
     size_t cap = strlen(path) + 1u;
-    char *normalized = (char *)jce_malloc(cap);
+    char local[512];
+    char *normalized = cap <= sizeof(local) ? local : (char *)jce_malloc(cap);
     uint64_t id = 0;
     if (!normalized) return 0;
     size_t len = jce_archive_normalize_path(path, normalized, cap);
     if (len > 0) {
         id = jce_archive_secure_path_hash(&ar->secure_keys, normalized, len);
     }
-    jce_free(normalized);
+    if (normalized != local) jce_free(normalized);
     return id;
 }
 
@@ -456,28 +459,30 @@ size_t jce_archive_read(const JceArchive *ar, const JceArchiveEntry *entry,
             LOG_WARN(JARC_TAG, "read: encrypted entry requires a decryption key");
             return 0;
         }
-        if ((entry->entry_flags & JARC_ENTRY_AUTHENTICATED) != 0) {
-            if (entry->stored_size < JCE_ARCHIVE_NONCE_BYTES) return 0;
-            const uint8_t *nonce = src;
+        uint8_t legacy_nonce[JCE_ARCHIVE_NONCE_BYTES];
+        const uint8_t *nonce;
+        const uint8_t *key;
+        if (entry->entry_flags & JARC_ENTRY_AUTHENTICATED) {
+            if (stored_payload_size < JCE_ARCHIVE_NONCE_BYTES) return 0;
+            nonce = src;
+            key = ar->secure_keys.enc;
             src += JCE_ARCHIVE_NONCE_BYTES;
             stored_payload_size -= JCE_ARCHIVE_NONCE_BYTES;
-            if (stored_payload_size == 0) {
-                src = NULL;
-            } else {
-                decrypted = (uint8_t *)jce_malloc(stored_payload_size);
-                if (!decrypted) return 0;
-                jce_archive_chacha20_xor(
-                    ar->secure_keys.enc, nonce, 1, src, decrypted,
-                    stored_payload_size);
-                src = decrypted;
-            }
-        } else if (entry->stored_size > 0) {
-            decrypted = (uint8_t *)jce_malloc(entry->stored_size);
+        } else {
+            jce_archive_derive_nonce(entry->path_hash, ar->nonce_salt, legacy_nonce);
+            nonce = legacy_nonce;
+            key = ar->dec_key;
+        }
+        if (entry->compression == JARC_COMP_NONE) {
+            if (stored_payload_size != entry->original_size) return 0;
+            if (stored_payload_size)
+                jce_archive_chacha20_xor(key, nonce, 1, src, (uint8_t *)buf, stored_payload_size);
+            return stored_payload_size;
+        }
+        if (stored_payload_size > 0) {
+            decrypted = (uint8_t *)jce_malloc(stored_payload_size);
             if (!decrypted) return 0;
-            uint8_t nonce[JCE_ARCHIVE_NONCE_BYTES];
-            jce_archive_derive_nonce(entry->path_hash, ar->nonce_salt, nonce);
-            jce_archive_chacha20_xor(ar->dec_key, nonce, 1, src,
-                                     decrypted, entry->stored_size);
+            jce_archive_chacha20_xor(key, nonce, 1, src, decrypted, stored_payload_size);
             src = decrypted;
         }
     }
@@ -564,6 +569,53 @@ uint16_t jce_archive_dict_count(const JceArchive *ar) {
 uint32_t jce_archive_dict_tag(const JceArchive *ar, uint16_t dict_id) {
     if (!ar || dict_id >= ar->dict_count) return 0;
     return ar->dicts[dict_id].tag;
+}
+
+bool jce_archive_matches_dictionary_internal(const JceArchive *ar, uint32_t tag,
+                                              const void *bytes, size_t size) {
+    if (!ar) return false;
+    for (uint16_t i = 0; i < ar->dict_count; ++i) {
+        const JarcDictInfo *dict = &ar->dicts[i];
+        if (dict->tag == tag) {
+            return bytes && size == dict->size &&
+                   memcmp(ar->blob + dict->offset, bytes, size) == 0;
+        }
+    }
+    return bytes == NULL;
+}
+
+bool jce_archive_matching_blob_internal(const JceArchive *ar, const JceCookInput *input,
+                                         int dict_id, JceArchiveBlob *blob) {
+    if (!ar || !input->size || (ar->flags & (JARC_FLAG_ENCRYPTED | JARC_FLAG_AUTHENTICATED)))
+        return false;
+    const JceArchiveEntry *e = jce_archive_find(ar, input->vpath);
+    if (!e || e->original_size != input->size || (e->entry_flags & JARC_ENTRY_ENCRYPTED) ||
+        e->data_offset > ar->blob_size || e->stored_size > ar->blob_size - e->data_offset ||
+        !jce_archive_verify_entry(e, input->data, input->size))
+        return false;
+    if (e->compression == JARC_COMP_ZSTD_DICT && dict_id < 0) return false;
+    if (e->compression == JARC_COMP_ZSTD && dict_id >= 0) return false;
+    if (e->compression > JARC_COMP_ZSTD_DICT) return false;
+
+    /* A 32-bit CRC is only a rejection filter. Require the actual source bytes. */
+    if (e->compression == JARC_COMP_NONE) {
+        if (e->stored_size != input->size ||
+            memcmp(ar->blob + e->data_offset, input->data, input->size) != 0) return false;
+    } else {
+        void *decoded = jce_malloc(input->size);
+        if (!decoded) return false;
+        bool same = jce_archive_read(ar, e, decoded, input->size) == input->size &&
+                    memcmp(decoded, input->data, input->size) == 0;
+        jce_free(decoded);
+        if (!same) return false;
+    }
+    blob->bytes = (uint8_t *)(ar->blob + e->data_offset);
+    blob->stored_size = e->stored_size;
+    blob->original_size = e->original_size;
+    blob->content_crc = e->content_crc;
+    blob->compression = e->compression;
+    blob->dict_id = e->compression == JARC_COMP_ZSTD_DICT ? (uint16_t)dict_id : JARC_DICT_ID_NONE;
+    return true;
 }
 
 int jce_archive_verify_header(const JceArchive *ar) {

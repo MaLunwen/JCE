@@ -11,6 +11,9 @@ static void rejects_incomplete_or_wrong_size(void)
     TEST_ASSERT_FALSE(jce_ibl_stock_decode(128, &one, 2, jce_ibl_stock_256, jce_ibl_stock_256_size));
     TEST_ASSERT_FALSE(jce_ibl_stock_decode(256, NULL, 524288, jce_ibl_stock_256, jce_ibl_stock_256_size));
     TEST_ASSERT_FALSE(jce_ibl_stock_decode(256, &one, 524288, jce_ibl_stock_256, 524287));
+    TEST_ASSERT_FALSE(jce_ibl_stock_decode(256, &one, 524288, jce_ibl_stock_256, 262147));
+    const unsigned char wrong_tag[] = { 'J', 'R', 'G', '0' };
+    TEST_ASSERT_FALSE(jce_ibl_stock_decode(256, &one, 524288, wrong_tag, 262148));
 }
 static void full_fixed_stock_matches_exact_kernel_physical_values(void)
 {

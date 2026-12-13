@@ -24,7 +24,7 @@ class SDKEmbeddingTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertNotIn('-E;rm;-f;',trace)
 
-    def recipe(self, msvc=False, web=False, prebuilt=False, wrapper=True, manifest=False, remove_settings=False, cook=False, prebuilt_kind="ASM", missing_pak=False, repeat_web=False, installed=False, custom_root_position=None):
+    def recipe(self, msvc=False, web=False, prebuilt=False, wrapper=True, manifest=False, remove_settings=False, cook=False, prebuilt_kind="ASM", missing_pak=False, repeat_web=False, installed=False, custom_root_position=None, linked_pak=False, compact_web=False, check_unchanged=False):
         cmake = shutil.which("cmake")
         ninja = shutil.which("ninja")
         if not cmake or not ninja:
@@ -37,11 +37,15 @@ class SDKEmbeddingTests(unittest.TestCase):
             if installed:
                 sdk_cmake = root / "installed SDK with spaces/lib/cmake/JCE"
                 sdk_cmake.mkdir(parents=True)
-                for name in ("JCESDKHelpers.cmake", "JCESDKTarget.cmake"):
+                for name in ("JCESDKHelpers.cmake", "JCESDKTarget.cmake", "jce_web_linked_pak.c.in", "jce_web_single_file.js", "jce_compact_web.cjs"):
                     shutil.copyfile(ROOT / "cmake" / name, sdk_cmake / name)
                 shutil.copyfile(ROOT / "engine/src/os/platform/jce_webgl_interop.js",
                                 sdk_cmake / "jce_webgl_interop.js")
                 helper = sdk_cmake / "JCESDKHelpers.cmake"
+            if compact_web:
+                codec_dir = root / "third_party"
+                codec_dir.mkdir()
+                (codec_dir / "mini-lz4.js").touch()
             (root / "resources").mkdir()
             (root / "resources" / "sample.txt").write_text("asset")
             if manifest:
@@ -55,9 +59,12 @@ class SDKEmbeddingTests(unittest.TestCase):
             custom_root = 'target_link_options(app PRIVATE "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$consumerStartup")'
             (root / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.20)
 project(EmbeddingRecipe LANGUAGES NONE)
+set(JCE_WEB_COMPACT_MODULE {"ON" if compact_web else "OFF"})
+set(EMSCRIPTEN_ROOT_PATH "${{CMAKE_SOURCE_DIR}}")
 add_custom_target(app)
 set(MSVC {"ON" if msvc else "OFF"})
 set(EMSCRIPTEN {"ON" if web else "OFF"})
+set(JCE_WEB_LINK_PAK {"ON" if linked_pak else "OFF"})
 set(CMAKE_C_COMPILER_ARCHITECTURE_ID x64)
 set(JCE_PAK_EXECUTABLE fixture-packer)
 set(JCE_COOK_EXECUTABLE fixture-cooker)
@@ -86,6 +93,14 @@ endforeach()
             result = subprocess.run(
                 [cmake, "-S", str(root), "-B", str(root / "out"), "-G", "Ninja"],
                 capture_output=True, text=True)
+            if check_unchanged and result.returncode == 0:
+                outputs = [root / "out/app_wasm_pak_stub.c", root / "out/app_runtime_boot/jce/runtime_boot.json"]
+                for output in outputs:
+                    os.utime(output, (1600000000, 1600000000))
+                before = [(output.read_bytes(), output.stat().st_mtime_ns) for output in outputs]
+                result = subprocess.run(result.args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(before, [(output.read_bytes(), output.stat().st_mtime_ns) for output in outputs])
             if remove_settings and result.returncode == 0:
                 (root / ".jce/project-settings.json").unlink()
                 result = subprocess.run(
@@ -115,12 +130,30 @@ endforeach()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(trace.count('-sSINGLE_FILE=1'), 1)
             self.assertEqual(trace.count('-sSINGLE_FILE_BINARY_ENCODE=0'), 1)
+            self.assertEqual(trace.count('-sMINIFY_HTML=0'), 1)
+            self.assertIn('jce_web_single_file.js', trace)
             self.assertEqual(trace.count('--embed-file'), 1)
             self.assertIn('assets.pak@/game_assets.pak', trace)
             self.assertIn('wasm_pak_stub.c', trace)
             self.assertNotIn('LANGUAGE|ASM', trace)
             self.assertNotIn('COMMAND;fixture-wrapper', trace)
             self.assertNotIn('COMMAND;fixture-packer', trace)
+
+    @unittest.skipUnless(shutil.which("node") or shutil.which("nodejs"), "Node required")
+    def test_compact_web_runs_once_for_installed_prebuilt_target(self):
+        result, trace = self.recipe(web=True, installed=True, prebuilt=True, prebuilt_kind="PAK",
+                                    repeat_web=True, compact_web=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.count("POST_BUILD"), 1)
+        self.assertIn("installed SDK with spaces/lib/cmake/JCE/jce_compact_web.cjs", trace)
+
+    def test_web_linked_archive_tracks_input_in_installed_sdk(self):
+        result, trace = self.recipe(web=True, prebuilt=True, prebuilt_kind="PAK",
+                                    installed=True, linked_pak=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("app_linked_pak.c", trace)
+        self.assertIn("OBJECT_DEPENDS", trace)
+        self.assertNotIn("--embed-file", trace)
 
     def test_web_library_preserves_consumer_roots_in_source_and_installed_helpers(self):
         consumer = "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$consumerStartup"
@@ -134,7 +167,9 @@ endforeach()
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertEqual(trace.count(consumer), 1)
                         self.assertEqual(trace.count('-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE='), 1)
-                        self.assertEqual(trace.count('--js-library'), 1)
+                        self.assertEqual(trace.count('--js-library'), 2)
+                        for library in ('jce_webgl_interop.js', 'jce_web_single_file.js'):
+                            self.assertEqual(trace.count(library), 1)
                         self.assertNotIn('$jceWebTerminalAckBootstrap', trace)
                         self.assertNotIn('INCLUDE_FULL_LIBRARY', trace)
                         self.assertNotIn('--pre-js', trace)
@@ -183,8 +218,8 @@ endforeach()
         self.assertIn("-sSINGLE_FILE=1", trace)
         self.assertIn("-sSINGLE_FILE_BINARY_ENCODE=0", trace)
 
-    def test_direct_helper_embeds_startup_contract(self):
-        result, trace = self.recipe(web=True, manifest=True)
+    def test_direct_helper_embeds_stable_startup_contract(self):
+        result, trace = self.recipe(web=True, manifest=True, check_unchanged=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("app_runtime_boot", trace)
         self.assertIn("scenes/start.scene.json", trace)

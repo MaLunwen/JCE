@@ -80,8 +80,10 @@ JCE_API void     jce_video_unload(JceVideo v);
 JCE_API bool     jce_video_get_info(JceVideo v, JceVideoInfo *out);
 JCE_API double   jce_video_get_time(JceVideo v);
 JCE_API double   jce_video_get_duration(JceVideo v);
-/* Owner-thread start/resume gate: a published current-generation picture
- * and buffered current-generation audio (when present). During seeks call
+/* Owner-thread playback gate: a published current-generation picture
+ * covering the video/PCM deadline and buffered current-generation audio
+ * (when present). Queued presentation timestamps account for variable
+ * frame durations. During seeks call
  * advance(v, 0) to publish without advancing transport; keep the output voice
  * paused until this returns true. Flush or recreate any device-side buffered
  * voice after a seek, so cached pre-seek PCM cannot play on resume.

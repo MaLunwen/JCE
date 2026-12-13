@@ -129,6 +129,7 @@ typedef struct JceFullscreenEffectStatus {
 } JceFullscreenEffectStatus;
 
 typedef struct JceFullscreenEffectPipeline JceFullscreenEffectPipeline;
+typedef struct JceRenderer JceRenderer;
 typedef struct JcePakArchive JcePakArchive;
 
 JCE_API JceFullscreenEffectPassDesc
@@ -179,6 +180,29 @@ JCE_API void jce_fullscreen_effect_set_shader_dev_dir(
     JceFullscreenEffectPipeline *pipeline, const char *dev_dir);
 
 JCE_API JceTextureHandle jce_fullscreen_effect_apply(
+    JceFullscreenEffectPipeline *pipeline,
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame);
+
+/* Same pass with optional renderer frame parameters. Scene-authored effects
+ * use this automatically. The renderer stays borrowed for this call only. */
+JCE_API JceTextureHandle jce_fullscreen_effect_apply_with_renderer(
+    JceFullscreenEffectPipeline *pipeline,
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame,
+    const JceRenderer *renderer);
+
+/* Check the direct-output shape only. Shader and input validation still
+ * happens at submission. */
+JCE_API bool jce_fullscreen_effect_can_present(
+    const JceFullscreenEffectPassDesc *pass,
+    const JceFullscreenEffectFrameDesc *frame);
+
+/* Terminal runtime output. The caller supplies the actual backbuffer extent,
+ * owns the view, and requires neither a sampled result nor temporal history.
+ * Only full-size RGBA8 replacement is eligible. False means no draw was
+ * submitted and the caller may use the ordinary texture path. */
+JCE_API bool jce_fullscreen_effect_present(
     JceFullscreenEffectPipeline *pipeline,
     const JceFullscreenEffectPassDesc *pass,
     const JceFullscreenEffectFrameDesc *frame);

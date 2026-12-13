@@ -2,6 +2,9 @@
 #define JCE_RENDERER_CAPS_INTERNAL_H
 
 #include <jce/renderer/jce_renderer_caps.h>
+#if JCE_PLATFORM_APPLE
+bool jce_renderer_apple_vulkan_available(void);
+#endif
 #if JCE_PLATFORM_WINDOWS && defined(JCE_WINXP_LEGACY) && JCE_WINXP_LEGACY
 #include <bgfx/c99/bgfx.h>
 bool jce_renderer_caps_xp_backend_available(bgfx_renderer_type_t type);
@@ -31,6 +34,9 @@ bool jce_renderer_caps_xp_backend_available(bgfx_renderer_type_t type);
  * serve and the shaders fail later. */
 void jce_renderer_caps_api_begin_attempt(JceRendererBackend backend);
 void jce_renderer_caps_api_capture_trace(const char *line);
+/* One record from the selected device during bgfx initialization only. */
+void jce_renderer_caps_record_device(const char *payload);
+const char *jce_renderer_caps_device_description(void);
 
 /* Record a version read straight from the driver AND answer whether it clears
  * the build tier's floor.  `api` is a GL_VERSION-style string ("4.6.0 NVIDIA

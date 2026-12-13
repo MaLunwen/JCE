@@ -1,5 +1,91 @@
 # engine/src/renderer — Renderer Layer (L3)
 
+## Startup backend requests
+
+The engine boot path accepts --jce-backend=VALUE or --backend=VALUE
+before --. The first recognized option wins for this launch. Browser
+URL input takes precedence, followed by argv and then the environment.
+Clear the borrowed token immediately after both synchronous lookups.
+
+Windows accepts gl-current, gl-modern, gl-stable and gl-compatibility as
+temporary JCE_BACKEND requests starting at 4.6, 4.3, 3.1 or legacy WGL.
+The opengl- prefix is equivalent. Require a verified live GL and GLSL
+version and retain the packaged shader floor. A legacy request can return
+a newer compatibility profile. Use the selected request and the driver
+version separately in replay checks. D3D feature levels and the selected
+Vulkan device and instance versions are reported once by the Windows
+provider, cleared on retries and never read from a live graphics handle
+by the HUD. Web lists WebGPU before WebGL 2 only when both the provider
+and the browser expose it.
+
+`jce_renderer_backend_policy_internal.h` shares launch parsing and cache
+eligibility with Application. Browser URL input wins over JCE_BACKEND.
+The Vulkan and OpenGL tokens accept vk and gl respectively. A direct
+renderer create still resolves the caller's launch override. The platform
+chain stays in renderer caps. NOOP is explicit and never a cached default.
+Modern Windows reserves a GL-capable window for fallback even with an
+explicit hardware preference. Application can retry without WGL if
+creation fails. Cached Auto accepts only D3D12, D3D11, Vulkan or OpenGL.
+WGL selects the physical device. Clear the requested PCI pair before
+handing over a GL context. Match the bound context's GL_RENDERER against
+a unique DXGI hardware description. Preserve an unknown device on ambiguity.
+
+jce_depth_priming.c checks the live renderer and concrete handle range before
+forwarding an opt-in pair to the single-threaded browser provider. The
+provider owns WebGPU pipelines and WebGL 2 program variants. It clears
+associations on program recycling. The WebGL path only primes registered
+opaque materials and retains the original strict depth test for each draw.
+Other backends accept the call and return zero.
+
+The bounded GPU timing snapshot producer lives in
+`jce_renderer_trace_snapshot.inc.h` and is included by the renderer owner.
+Shared snapshot math remains in `jce_renderer_snapshot_internal.h`.
+The performance snapshot control includes the same producer against typed providers.
+
+Modern water's shared `pbr/fs_water_body.sh` attenuates the blended opaque
+background for above-water radial oceans and valid authored Gerstner footprints
+inside its existing positive-absorption branch. `u_water_params.w` remains the
+inverse radial ocean radius; `.z` marks valid footprint data. Clarity/depth-off,
+underwater, unmasked Gerstner, bounded FFT and GL2.1 retain their prior paths.
+The scalar green transmittance changes alpha, not RGB extinction or geometry;
+it is an approximation rather than full RGB optical transport. Same-capture
+replacement/restoration pixels do not qualify native integration or performance.
+
+Static glTF primitives with COLOR_0, TEXCOORD_1 or TEXCOORD_2 use the private extended
+PBR vertex layout. Colors retain linear RGBA (VEC3 supplies alpha 1), and an
+absent optional channel is white or zero UV. Layout selection preserves the
+public compact PBR record, skinned formats, LOD index sharing and the full
+source stride through flat normal expansion and morphing. Stock shaders keep
+their current inputs; custom shaders can consume the supplied semantics.
+
+Runtime-generated, self-contained GLBs can opt into lossless vertex interning
+with boolean asset.extras.jceCompactVertices. It runs on completed CPU decode
+and compares the full PBR vertex representation. Indexed primitives, morphs,
+skin data, meshlets and LODs keep their original addressing. Keep triangles and
+corner attributes in their original order. Failure or insufficient savings
+leaves the decoded input intact. Authored GLBs use their existing load path.
+
+glTF material import preserves independent authored wrapS/wrapT through the
+existing model-local image/mode pool. Private tagged address bits retain the
+original WRAP quality policy, slot sRGB, mip chain, size cap and filtering;
+missing samplers retain REPEAT. The shared texture flags owner alone maps the
+addresses to backend U/V flags, including mixed axes and mirror. PBR inherits
+the texture default; no binder state, public ABI or second cache is added.
+Explicit glTF min/mag filter consumption remains unsupported by this change.
+The loader's pre-existing >2000-line soft excess is retained; this fix does not
+move unrelated bodies to satisfy a line count. CPU controls and limits live in
+tests/renderer/gltf_sampler_address_controls.cmake.
+
+Additive bounded memory image/texture decoding stays in jce_image.c and
+jce_texture.c. The image service first uses its existing codec metadata probe;
+unprobeable formats fail rather than entering an unbounded decoder. The legacy
+decoder keeps its format behavior. Cooked metadata/dimensions/base pixels are
+checked before pixel decompression/allocation in the existing texture owner.
+Bounds do not resize or change admitted pixels. Base RGBA, stored mip payload,
+encoded copies, codec temporaries and GPU memory are distinct budgets; never
+label a 64 MiB base-pixel cap as total peak memory. CPU cancellation uses the
+existing texture_cpu_free; no worker or renderer implementation is added.
+
 Debug line flush uses LEQUAL without depth writes so coplanar floor/collider
 edges survive equality and the overlay does not poison later scene depth.
 The private `jce_debug_line_sample.h` copies complete vertex pairs across the
@@ -245,7 +331,8 @@ immutable value, never process environment pointers. Headless and software entry
 points report inapplicability without changing their existing device policy.
 The flip control selects bgfx CPU flip scheduling, not DXGI flip-model; the bit
 persists through Vsync/MSAA/resize/rebind and hidden D3D12 clears only VSYNC.
-Latency forwards at init only for pinned bgfx 1.146.9306-550 D3D11/Vulkan.
+Latency forwards at init for pinned bgfx 1.146.9306-550 D3D11/Vulkan and browser WebGPU.
+The browser provider sizes its uniform ring and bounds outstanding frame completions from this field.
 A forwarded zero asks for backend defaults, not a zero-depth queue.
 D3D12's command-queue-to-IDXGIDevice1 path does not apply this field; GL has no
 consumer. Other backends retain ctor defaults. Full device recreation is required
@@ -995,7 +1082,7 @@ raw draw bridges. Prepared programs own copied source bytes; a PAK or developmen
 be released before first submission. Missing source stays invalid; program release accepts concrete or deferred handles and reload frees
 old variant entries once per distinct handle. Preserve every shader feature.
 
-Prepared shader state belongs to the existing singleton bgfx device owner, with no independent global registry. Device shutdown frees prepared bytes and concrete programs; reload releases old distinct handles. Native loaders remain eager.
+Prepared shader state belongs to the existing singleton bgfx device owner, with no independent global registry. Device shutdown frees prepared bytes and concrete programs; reload releases old distinct handles. Native loaders remain eager. Stock PAK and overlay stage buffers transfer to bgfx by release callback. A deferred token owns its decoded bytes until realization or destruction. The callback uses only the original buffer and allocator, so token or renderer teardown can finish independently. The public blob loader continues to copy borrowed caller input.
 
 ## Fixed stock BRDF
 
@@ -1009,6 +1096,9 @@ engine/src/renderer/data/brdf_256.f16`. Generated wrappers remain under build.
 Different libm hosts may regenerate slightly different values; the checked-in
 reference pins delivery bytes, and CPU physical-value comparisons allow half
 quantization rather than claiming all-host bitwise arithmetic identity.
+Host builds with Python embed scale and bias as LE16 pairs prefixed by `JRG1`.
+The encoder verifies every omitted component. The runtime restores blue = 0 and
+alpha = 1 in the existing upload buffer. Builds without Python embed raw RGBA16F.
 
 Web PostFX pipelines opt into the same owned deferred-program registry. Checks
 in execution paths resolve only requested programs; every fullscreen/pyramid
@@ -1528,7 +1618,9 @@ report logical backend estimates; a source byte calculation or CPU/Noop owner
 control does not certify process Private/RSS or physical VRAM savings.
 
 `jce_image.c` remains the single raw-memory image dispatcher. Signature formats
-keep SDL_image auto-detection priority. A failed auto decode may retry TGA only
+keep SDL_image auto-detection priority, except HEVC-branded HEIF stills,
+which the dispatcher forwards to JCE's bounded HEIF reader and optional
+AOSP libhevc decoder. Disabled builds return an import error for this brand. A failed auto decode may retry TGA only
 after bounded header/ID/palette/pixel or RLE packet admission; no filename hint,
 second codec or pixel decoder is introduced. Both SDL streams close once, and
 only the final failed decode logs its stage, byte count and codec reason. The
@@ -1706,7 +1798,9 @@ actual init prefix and actual startup diagnostic body. The old-device and
 missing-wire mutants, plus the old-explicit-observation whole-owner control,
 must fail ordinary assertions after compiling. These CPU
 fixtures do not certify native adapter selection or prove lower Copy traffic.
-The process NvOptimus/AmdPower exports and vendor aliases remain unchanged.
+Windows bgfx disables forced NvOptimus/AmdPower exports at package build time.
+Vendor aliases retain their meaning. Log whether the provider actually selected
+an explicitly requested PCI vendor or vendor/device pair.
 
 Cooked texture rejection diagnostics belong to `jce_texture.c` and its private
 `jce_texture_diagnostics_internal.h`, using the existing logger and trace ring.
@@ -1910,6 +2004,13 @@ the existing PBR UV override. Apply it to final mesh/model/skinned color and
 shadow states and the PBR normal-side uniform. Neutral scope is byte-identical;
 never mutate imported material storage or leak the scope to a subsequent draw.
 
+`jce_pbr_receive_override.h` owns a render-thread receive-off scope. The real
+PBR binder ORs it with each primitive material's own receive-off policy when
+writing u_normalScale.w; imported factors and textures remain immutable. Save
+and restore the previous scope, including nested, empty and refused model draws.
+Reset its storage with the other material scopes at shutdown. This scalar
+override does not promise a NOSHADOW program or native shadow/pixel acceptance.
+
 Underwater construction admits all required buffers, shaders, programs and
 uniforms before publication. Any failure releases only acquired ownership and
 returns NULL; render independently guards every required handle. Index-buffer
@@ -1948,3 +2049,25 @@ must not change density samples, noise frequencies, shadow resolution, slice
 budgets or publication cadence. Existing cloud-noise and shadow property owners
 remain authoritative; complete-buffer CPU parity is separate from native GPU
 pixels and whole-frame timing.
+
+The same cloud owner evaluates its existing height envelope before base noise.
+Only `grad <= 1-coverage`, after the original channel clamps and precipitation
+type adjustment, can bypass Perlin-Worley: its clamped [0,1] output cannot lift
+that envelope above the coverage cutoff. Empty shape retains optical gain 1;
+surviving arithmetic, weather calls, erosion, bake rows and publication remain
+unchanged. Do not widen this exact cutoff with an epsilon or alter the remap's
+independent degenerate-window behavior. Complete-owner byte/work controls and
+ordinary old-fullwork/wide-cutoff negatives live in
+tests/renderer/cloud_shape_rejection_controls.cmake. Host CPU timings are not
+native Editor/GPU or whole-frame acceptance.
+
+Group acquisition stages bounded chunks before program links so WebGL can overlap compilation. Shared stock and custom materials keep independent ordinary program references; no driver-specific source or second program cache is involved.
+
+Web startup takes one backend request snapshot in resolve_backend_choice.
+An explicit GL request uses only WebGL 2. WebGPU and auto keep the browser
+fallback chain. Missing or unknown requests preserve JCE_BACKEND and app config.
+
+Apple uses Metal, then Vulkan when its loader is available, then desktop
+GL or mobile GLES. jce_renderer_apple.inc.h refreshes platform data for
+each attempt. Retain the original caller data across adapter retries.
+Use tools/tests/test_apple_surface_policy.py for simulated transitions.

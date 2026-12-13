@@ -31,6 +31,10 @@ typedef enum {
 /* Open a file in a new tab (or focus existing tab). */
 void  jce_file_viewer_open(const char *path);
 
+/* Inspect an external document in a viewer tab. Keeps authored graphs and
+ * modified source tabs intact. True means a tab was opened or selected. */
+bool jce_file_viewer_preview_external(const char *path);
+
 /* Open a file as PLAIN TEXT in the code viewer and jump to a 1-based line
  * (highlighted + scrolled into view).  Unlike jce_file_viewer_open this
  * never redirects to a specialized viewer and never side-loads a scene —

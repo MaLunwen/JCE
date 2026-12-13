@@ -33,10 +33,11 @@ struct EditorState {
     bool cpu_services_ready = false;
     float update_dt = 0;
     JceEditorCadence cadence;
+    bool window_drawable = false, offscreen_render = false;
+    uint64_t last_service_counter = 0;
 };
 static EditorState g_state;
 static bool g_headless_build_mode;
-static uint64_t g_last_update_counter;
 static struct {
     bool initialized = false, active = true;
     uint64_t last_time = 0;
@@ -44,7 +45,7 @@ static struct {
 } s_editor;
 static struct {
     unsigned build, run, cook, serial, index, runner, config, pstate, headless, cadence, console;
-    unsigned headless_quit, visible_quit, recorder, lan;
+    unsigned headless_quit, visible_quit, recorder, lan, editor_frames, velocity_frames;
     unsigned quit_requests, event_forwards, requests_at_forward, checks_at_forward;
     const JceEvent *forwarded_event;
     uint64_t activity_at_forward;
@@ -53,6 +54,7 @@ static struct {
     uint32_t flags = 0, width = 1280, height = 720;
 } ports;
 static JceEditorTestRun *child;
+static void jce_editor_peer_poll() {}
 static void editor_cadence_update(EditorState &, uint64_t) { ++ports.cadence; }
 extern "C" void jce_build_manager_poll() { ++ports.build; }
 extern "C" JceRunState jce_run_manager_state() { return ports.run_state; }
@@ -94,6 +96,16 @@ extern "C" void JCE_CALL jce_window_get_size(JceWindow *, uint32_t *w, uint32_t 
     if (w) *w = ports.width;
     if (h) *h = ports.height;
 }
+/* Count both the Scene/Game frame producer and the ImGui update in actual draw(). */
+static bool g_startup_reported = true;
+static void maybe_log_startup_kpi() {}
+static void log_first_frame_kpi() {}
+static void editor_game_event_fixture() {}
+static void jce_editor_wait_for_mesh_predecode(unsigned) {}
+struct JceSceneRenderer;
+static JceSceneRenderer *jce_editor_get_scene_renderer() { return nullptr; }
+extern "C" void jce_scene_renderer_begin_velocity_frame(JceSceneRenderer *) { ++ports.velocity_frames; }
+extern "C" void jce_editor_update(JceWindow *) { ++ports.editor_frames; }
 #include JCE_TEST_EDITOR_HOST_BODIES
 
 static JceServices services;
@@ -104,7 +116,6 @@ static void reset(bool ready = true, bool headless = false) {
     services.window = reinterpret_cast<JceWindow *>(uintptr_t(1)); /* counted port only */
     g_state = {&services, ready, 0, {}};
     g_headless_build_mode = headless;
-    g_last_update_counter = 0;
     s_editor.initialized = ready; s_editor.active = true; s_editor.last_time = 1;
     s_editor.frame_kpi_index = 19; s_editor.autoplay_frame = 23;
     child = nullptr;
@@ -245,10 +256,30 @@ TEST_CASE("minimized hidden and zero-size maintenance refresh only the existing 
     CHECK(ports.recorder == 1); CHECK(ports.lan == 1);
     CHECK(s_editor.last_time > 1);
     CHECK(s_editor.frame_kpi_index == 19); CHECK(s_editor.autoplay_frame == 23);
+    editor_app_draw(&services, nullptr);
+    CHECK(ports.editor_frames == 0); CHECK(ports.velocity_frames == 0);
     const uint64_t hidden_clock = s_editor.last_time;
     ports.flags = 0; ports.width = 1280;
     CHECK_FALSE(editor_should_quit(nullptr));
+    editor_app_draw(&services, nullptr);
+    CHECK(ports.editor_frames == 1); CHECK(ports.velocity_frames == 1);
     CHECK(ports.runner == 2); CHECK(s_editor.last_time == hidden_clock); CHECK(ports.recorder == 2); CHECK(ports.lan == 2);
+}
+TEST_CASE("explicit offscreen capture accepts hidden positive extent and still obeys minimize") {
+    reset();
+    g_state.offscreen_render = true;
+    ports.flags = JCE_WINDOW_HIDDEN;
+    CHECK_FALSE(editor_should_quit(nullptr));
+    editor_app_draw(&services, nullptr);
+    CHECK(ports.editor_frames == 1);
+    ports.flags |= JCE_WINDOW_MINIMIZED;
+    CHECK_FALSE(editor_should_quit(nullptr));
+    editor_app_draw(&services, nullptr);
+    CHECK(ports.editor_frames == 1);
+    ports.flags = 0;
+    CHECK_FALSE(editor_should_quit(nullptr));
+    editor_app_draw(&services, nullptr);
+    CHECK(ports.editor_frames == 2);
 }
 TEST_CASE("headless keeps only build and headless driver before its completion predicate") {
     reset(true, true);

@@ -420,6 +420,8 @@ jce_audio_seek # resident JceSound seek; file viewer seeks its file stream and f
 jce_audio_unload # resident JceSound lifetime; streaming viewer closes JceAudioFile/JceVideo and its stream voice
 jce_gpu_scene_set_indirect_enabled # shared scene renderer consumes model policy for editor and Player; editor configures r.gpu_driven.indirect, never owns the lower-layer helper
 jce_gpu_scene_snapshot_survivors # lower-layer counter export consumed by the shared scene-renderer wrapper; editor does not own GPUScene internals
+jce_scene_renderer_set_fixed_directional_shadow # Application-owned directional projection for a renderer instance. Cinderwatch derives the light camera from the simulated biome in its render callback.
+jce_scene_renderer_set_local_shadow_revisions # Application-driven shadow refresh cadence. Unconfigured editor views refresh local lights continuously.
 jce_scene_renderer_snapshot_gpu_survivors # optional asynchronous profiler/capture diagnostics; regular editor statistics remain nonblocking and require no readback
 
 jce_cursor_create_rgba8 # Public OS pixel constructor consumed by native scene modules in Editor Play and packaged games; editor chrome uses system cursor shapes.
@@ -471,3 +473,8 @@ jce_scene_has_water_normal_detail # Inspector presence uses jce_scene_has_comp t
 jce_scene_remove_water_normal_detail # Editor component removal and history use jce_scene_remove_comp through the registered WaterNormalDetail remove callback.
 jce_ui_process_pointer_state  # Editor Game View uses this only through application/jce_rml_scene_overlay.h; explicit pixel coordinates are provided by the host, not authored in an Inspector.
 jce_ui_render_view  # Host-adapter render dispatch for an already-configured Editor offscreen bgfx target; the Editor authors the RML document and must not issue a second draw.
+
+# Source-project document UI owns host resource admission through a shared C host.
+jce_ui_create_with_host_root # Editor GameRender calls public jce_rml_scene_overlay_open_with_host_root (application/jce_rml_scene_overlay.h), which calls this sole UI creator. The header is shared implementation, not a second Editor UI owner; the source Game document is its authoring surface. CPU/Noop controls do not certify native pixels.
+jce_path_normalize_host_absolute # The UI host-root content-source owner calls the OS/path normalizer once at context creation for the source Game document above. Native root rules are platform plumbing; duplicating that admission in an Editor panel would split the path authority.
+jce_renderer_set_custom_model_params # The application supplies simulation-owned shader inputs at its draw boundary; the editor authors the material and selects its program without owning the application's simulation clock.

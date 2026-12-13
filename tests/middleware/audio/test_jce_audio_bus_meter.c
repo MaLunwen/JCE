@@ -48,15 +48,8 @@ static void build_pcm(void)
         s_pcm[i] = ((i / 48u) & 1u) ? (int16_t)-AMPLITUDE : (int16_t)AMPLITUDE;
 }
 
-/* Play `s_pcm` on `bus`, looping, non-spatial.  jce_audio_voice_set_3d(false)
- * is called EXPLICITLY rather than trusted to be the default: miniaudio
- * enables spatialisation unless a sound is created with
- * MA_SOUND_FLAG_NO_SPATIALIZATION, and jce_audio_play passes no flags -- so a
- * voice at the listener's own position would be attenuated and panned by a
- * model this test has no business depending on.  (jce_audio.h:391 says
- * "Voices default to non-spatial".  Whether that is true is a separate
- * question from this test, and asking it here would make every assertion
- * below depend on the answer.) */
+/* Play an explicitly flat voice on the requested bus so this meter fixture
+ * does not depend on the initial spatial mode. */
 static JceVoice play_on_bus(JceAudio *a, JceSound snd, const char *bus)
 {
     JceVoice v = jce_audio_play(a, snd, true, 1.0f, 1.0f);

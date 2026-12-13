@@ -35,6 +35,16 @@ jce_add_unit_test(test_jce_mp4_bframes
 target_compile_definitions(test_jce_mp4_bframes PRIVATE
     JCE_TEST_BFRAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
+# AVCC IDR admission and 240-frame (8-second) H264 multi-GOP recovery control.
+jce_add_unit_test(test_jce_h264_resync
+    SOURCES test_jce_h264_resync.c
+    LINK jce_core jce_video)
+target_include_directories(test_jce_h264_resync PRIVATE
+    "${CMAKE_SOURCE_DIR}/engine/src/middleware/video"
+    "${CMAKE_SOURCE_DIR}/engine/src")
+target_compile_definitions(test_jce_h264_resync PRIVATE
+    JCE_TEST_H264_RESYNC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
 # Owned H264 planes retain legacy pixels and actual reordered timestamps.
 jce_add_unit_test(test_jce_h264_planes
     SOURCES test_jce_h264_planes.c
@@ -54,3 +64,11 @@ jce_add_unit_test(test_jce_video_lifecycle_trace
         "${CMAKE_SOURCE_DIR}/engine/src")
 target_compile_definitions(test_jce_video_lifecycle_trace PRIVATE
     JCE_TEST_VIDEO_TRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
+# Optional external MP4 witness: returns IGNORE (not PASS) without fixture.
+jce_add_unit_test(test_jce_h264_reference_capacity
+    SOURCES test_jce_h264_reference_capacity.c
+    LINK jce_core jce_video)
+target_include_directories(test_jce_h264_reference_capacity PRIVATE
+    "${CMAKE_SOURCE_DIR}/engine/src/middleware/video"
+    "${CMAKE_SOURCE_DIR}/engine/src")

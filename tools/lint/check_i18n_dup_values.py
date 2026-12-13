@@ -21,6 +21,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sort_i18n import catalog_paths
+
 I18N_DIR = Path('editor/resources/assets/i18n')
 META_PREFIX = '_meta.'
 
@@ -53,12 +56,23 @@ def parent(key: str) -> str:
 
 
 def main() -> int:
-    locales = {p.stem: json.load(open(p, encoding='utf-8'))
-               for p in sorted(I18N_DIR.glob('*.json'))}
+    locales = {p.relative_to(I18N_DIR).with_suffix('').as_posix(): json.loads(p.read_bytes())
+               for p in catalog_paths(I18N_DIR)}
     if 'en' not in locales:
         print('check_i18n_dup_values: FAIL — en.json missing', file=sys.stderr)
         return 1
     en = locales['en']
+    # Compare the labels ImGui will actually display, including an inherited
+    # Spanish/Portuguese or English sibling beside a preview translation.
+    installed = {name.split('/')[-1]: table for name, table in locales.items()}
+    installed.update({name: table for name, table in locales.items() if '/' not in name})
+    effective = {}
+    for name, direct in locales.items():
+        code = name.split('/')[-1]
+        base = code.replace('-', '_').partition('_')
+        fallback_code = direct.get('_meta.fallback') or (base[0] if base[1] else '')
+        effective[name] = {**en, **installed.get(fallback_code, {}), **direct}
+
 
     # Group EN keys (the source of truth for "should differ") by parent ns.
     groups: dict[str, list[str]] = defaultdict(list)
@@ -76,7 +90,7 @@ def main() -> int:
                     continue  # intentionally identical in EN — not a regression
                 if frozenset((a, b)) in ALLOWLIST:
                     continue  # reviewed pre-existing pair (see ALLOWLIST note)
-                for loc, table in locales.items():
+                for loc, table in effective.items():
                     if loc == 'en':
                         continue
                     va, vb = table.get(a), table.get(b)

@@ -531,7 +531,7 @@ void draw_ibl(JceScene *scene, const LightCollect &c)
         ImGui::PopTextWrapPos();
     }
 
-    ImGui::Text("%s: L0..L%d (%d coeffs)",
+    ImGui::Text(jce_editor_i18n("panel.lighting.ibl.shBandsFmt"),
                 jce_editor_i18n("panel.lighting.ibl.sh_bands"),
                 g_lit.ibl_sh_bands - 1,
                 g_lit.ibl_sh_bands * g_lit.ibl_sh_bands);
@@ -605,10 +605,10 @@ bool draw_screen_space_effects(JceSceneRenderingSettings *rendering)
         jce_editor_i18n_id("panel.lighting.sse.ssgiRadius", "SSGI Bounce Radius"),
         &rendering->ssgi_radius, 0.1f, 20.0f, "%.2f");
     ImGui::EndDisabled();
-    ImGui::TextDisabled("(%s)", jce_editor_i18n_id("panel.lighting.sse.ssgiNote",
+    ImGui::TextDisabled("(%s)", jce_editor_i18n_text("panel.lighting.sse.ssgiNote",
         "Adds to probe/sky indirect light; only what is on screen can bounce."));
 
-    ImGui::TextDisabled("(%s)", jce_editor_i18n_id("panel.lighting.sse.note",
+    ImGui::TextDisabled("(%s)", jce_editor_i18n_text("panel.lighting.sse.note",
         "Needs the render-pipeline SSAO/SSR feature tier enabled."));
 
     /* TAA tuning — active when r.taa is on; 0 = engine defaults. */
@@ -622,7 +622,7 @@ bool draw_screen_space_effects(JceSceneRenderingSettings *rendering)
     changed |= ImGui::SliderFloat(
         jce_editor_i18n_id("panel.lighting.sse.taaMotionClamp", "TAA Motion Clamp"),
         &rendering->taa_motion_clamp, 0.0f, 4.0f, "%.2f");
-    ImGui::TextDisabled("(%s)", jce_editor_i18n_id("panel.lighting.sse.taaNote",
+    ImGui::TextDisabled("(%s)", jce_editor_i18n_text("panel.lighting.sse.taaNote",
         "0 = engine default (feedback 0.9, clamps 1.0). Needs r.taa enabled."));
 
     ImGui::EndDisabled();

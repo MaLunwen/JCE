@@ -236,6 +236,33 @@ jce_add_unit_test(test_jce_input_mouse_tap
     SOURCES test_jce_input_mouse_tap.c
     LINK jce_platform jce_core)
 
+# Shared with the isolated explicit-SDK fixture; no second lease test recipe.
+if(WIN32)
+    set(JCE_PROCESS_LEASE_CORE_LINK jce_core)
+    set(JCE_PROCESS_LEASE_SDL_LINK sdl::sdl)
+    include("${CMAKE_CURRENT_LIST_DIR}/process_lease/controls.cmake")
+    unset(JCE_PROCESS_LEASE_CORE_LINK)
+    unset(JCE_PROCESS_LEASE_SDL_LINK)
+else()
+    jce_test_suite_skipped("process-lease-windows-controls"
+        "Windows native and typed-port fixture; no POSIX/XP execution qualification")
+endif()
+
+# Exercise the real SDL event queue and callback-lifetime adapter.
+jce_add_unit_test(test_jce_window_drop KIND integration
+    SOURCES test_jce_window_drop.c
+    LINK jce_platform jce_core sdl::sdl
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src")
+
+# Recreate the former OTHER result for native FILE drops in the real adapter.
+set(_drop_root "${CMAKE_SOURCE_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/window_drop_control.cmake")
+jce_add_unit_test(test_jce_window_drop_old_file KIND contract
+    SOURCES test_jce_window_drop.c "${_drop_control}"
+    LINK jce_core sdl::sdl
+    INCLUDES "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/engine/src/os/platform")
+set_tests_properties(test_jce_window_drop_old_file PROPERTIES WILL_FAIL TRUE)
+
 # Exact adapter TU is included by the fixture with controlled SDL providers.
 # No OS window, event activation or actual GPU is involved.
 jce_add_unit_test(test_jce_window_flags
@@ -263,7 +290,7 @@ if(WIN32)
     endif()
     set(_si_identity_old_path "${CMAKE_CURRENT_BINARY_DIR}/single-instance-mutation/jce_single_instance_old_pid.c")
     file(READ "${CMAKE_SOURCE_DIR}/engine/src/application/jce_engine.c" _si_engine_owner)
-    set(_si_engine_begin_anchor "    if (!allow_multiple_instances &&\n        !jce_single_instance_lock(e->config.window_title)) {")
+    set(_si_engine_begin_anchor "    if (!allow_multiple_instances &&\n        !jce_single_instance_lock(")
     set(_si_engine_end_anchor "    if (!e->headless && allow_multiple_instances)")
     set(_si_engine_failure_begin_anchor "\nfail:\n")
     set(_si_engine_failure_end_anchor "\n}\n\nJceEngine *jce_engine_create(")
@@ -571,13 +598,13 @@ endif()
 set(_window_fill_owner "${CMAKE_SOURCE_DIR}/engine/src/os/platform/jce_window.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_window_fill_owner}")
 file(READ "${_window_fill_owner}" _window_fill_source)
-set(_window_fill_wire "        flags |= SDL_WINDOW_FILL_DOCUMENT;")
+set(_window_fill_wire "flags |= SDL_WINDOW_FILL_DOCUMENT")
 string(FIND "${_window_fill_source}" "${_window_fill_wire}" _window_fill_first)
 string(FIND "${_window_fill_source}" "${_window_fill_wire}" _window_fill_last REVERSE)
 if(_window_fill_first LESS 0 OR NOT _window_fill_first EQUAL _window_fill_last)
     message(FATAL_ERROR "Web window fill control requires one exact production wire")
 endif()
-string(REPLACE "${_window_fill_wire}" "        (void)flags;"
+string(REPLACE "${_window_fill_wire}" "flags |= 0u"
     _window_fill_old "${_window_fill_source}")
 set(_window_fill_old_path "${CMAKE_CURRENT_BINARY_DIR}/window-fill/jce_window_missing_fill.c")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-fill")

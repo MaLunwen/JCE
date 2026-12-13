@@ -32,6 +32,20 @@
 5. **Memory**: route Bullet's allocator to `jce_malloc` (already configured in `jce_physics_bullet.cpp`).
 6. **2D and 3D** are separate worlds — never mix.
 
+The dynamic character capsule keeps zero friction. Neutral commands cancel
+only tangential body gravity on an actual walkable contact with the probed
+support; a ray's proximity alone must never hold an unsupported capsule.
+Use current contact poses and preserve normal gravity, collision impulses,
+steep sliding and platform-relative carry. The private pending force is
+replaced by repeated move, withdrawn by jump/teleport, and retired after each
+actual Bullet step call, including accumulator-only calls which clear forces.
+Keep this bookkeeping synchronized across the private world/character owners.
+After resolving a live body's generation-packed handle, destruction and pose
+changes withdraw its riders' pending forces and invalidate their cached support
+before the pointer can be retired or reused. Cached contacts must satisfy both
+current normal separation and the manifold's tangential breaking threshold;
+proximity to an infinite plane does not establish contact with a finite face.
+
 ## Don't
 
 - Don't leak `btVector3` / `b2Vec2` into public headers.

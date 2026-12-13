@@ -67,8 +67,8 @@ void insp_physics_layer_combo(uint32_t *field, const char *id, bool two_d)
             any = 1;
         }
     ImGui::TextDisabled("%s: %s",
-        jce_editor_i18n_id("rigidbody.collidesWith", "Collides with"),
-        any ? with : "(none)");
+        jce_editor_i18n_text("rigidbody.collidesWith", "Collides with"),
+        any ? with : jce_editor_i18n_text("importPresets.placeholder.none", "(none)"));
 }
 
 void draw_comp_rigidbody(JceRigidBodyComponent *rb)
@@ -184,16 +184,16 @@ void draw_comp_rigidbody(JceRigidBodyComponent *rb)
 
     /* Physics handle (read-only diagnostic): 0 = not yet materialized in the
      * physics world (e.g. missing collider) — surfaces silent init failures. */
-    ImGui::TextDisabled("%s: %u%s",
-        jce_editor_i18n_id("rigidbody.handle", "Physics handle"),
-        rb->body_handle_idx,
-        /* jce_body_valid(), not `!= 0`.  idx packs slot+generation, so a
-           body in slot 0 with generation 0 has idx 0 -- a real, live
-           body that this readout used to call inactive.  The runtime
-           now stamps JCE_BODY_INVALID before it decides, so the only
-           thing left reading as 0 is a component no spawn has seen. */
-        jce_body_valid(JceBodyHandle{ rb->body_handle_idx })
-            ? "" : " (inactive in editor)");
+    /* jce_body_valid(), not `!= 0`.  idx packs slot+generation, so a
+       body in slot 0 with generation 0 has idx 0 -- a real, live
+       body that this readout used to call inactive.  The runtime
+       now stamps JCE_BODY_INVALID before it decides, so the only
+       thing left reading as 0 is a component no spawn has seen. */
+    const bool active = jce_body_valid(JceBodyHandle{ rb->body_handle_idx });
+    ImGui::TextDisabled("%s: %u%s%s",
+        jce_editor_i18n_text("rigidbody.handle", "Physics handle"), rb->body_handle_idx,
+        active ? "" : " ",
+        active ? "" : jce_editor_i18n_text("rigidbody.inactiveInEditor", "(inactive in editor)"));
 }
 
 void draw_comp_box_collider(JceBoxColliderComponent *bc)
@@ -806,5 +806,5 @@ void draw_comp_cloth(JceClothComponent *cl)
         cl->dirty = true;
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("handle=%u", cl->handle);
+    ImGui::TextDisabled("%s: %u", jce_editor_i18n("rigidbody.handle"), cl->handle);
 }

@@ -712,20 +712,21 @@ void draw_asset_search_bar(void)
 {
     {
         /* Inline kind filter (compact combo) on the left of the search input. */
-        const char *kind_labels[] = {
-            "All", "Images", "Models", "Audio", "Code", "Archive"
+        static const char *const kind_keys[] = {
+            "lightExplorer.type.all", "viewer.tab.image", "importPresets.kind.model",
+            "preferences.audio.title", "viewer.tab.code", "assetBrowser.kind.archives"
         };
-        const int kind_count = (int)(sizeof(kind_labels) / sizeof(kind_labels[0]));
+        const int kind_count = IM_ARRAYSIZE(kind_keys);
         if (s_assets.kind_filter < 0 || s_assets.kind_filter >= kind_count)
             s_assets.kind_filter = 0;
 
         ImGui::SetNextItemWidth(96.0f);
         if (ImGui::BeginCombo("##asset_kind_filter",
-                              kind_labels[s_assets.kind_filter],
+                              jce_editor_i18n_text(kind_keys[s_assets.kind_filter], nullptr),
                               ImGuiComboFlags_HeightSmall)) {
             for (int i = 0; i < kind_count; i++) {
                 bool sel = (s_assets.kind_filter == i);
-                if (ImGui::Selectable(kind_labels[i], sel)) {
+                if (ImGui::Selectable(jce_editor_i18n_id(kind_keys[i], "asset_kind"), sel)) {
                     s_assets.kind_filter = i;
                     jce_editor_pstate_set_int("assets.kind_filter", i);
                 }

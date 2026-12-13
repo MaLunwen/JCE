@@ -1,4 +1,12 @@
 Focus movement still executes the original exact entity/focus-AABB collection.
+
+Scene component patches, rendering-setting JSON and tags/layers share the
+public Core JSON parser with asynchronous scene/model loading. Existing
+sanctioned cJSON node merge/build operations remain private; no direct vendor
+parse is allowed outside the exact Core owner. Length-delimited tag input
+retains zero-length refusal. This guard does not make a Scene or parsed tree
+safe for concurrent mutation and does not move ECS application off its owner.
+
 Its positional list generation may remain only after a complete recollect has
 the identical ordered full entity IDs and count, with the same renderer,
 scene-instance, roster, structure, focus-bounds proof and collection mode.
@@ -13,6 +21,12 @@ exact focus filtering resumes. This keeps large surfaces whose origins are
 distant but whose actual bounds overlap the focus. The collect-all cache also
 requires the same valid proof/revision/owner; a late publication after cold
 collection cannot strand the renderer permanently in unbounded collection.
+
+Explicit model cache retirement uses the existing path table and unload owner.
+Callers retire a path after removing scene users and before render submission.
+It preserves the asset backing source and respects borrowed animation
+skeletons. Generated and callback models keep their existing owners. An
+absent skeleton cannot be a retarget borrow.
 
 Model publication uses the existing model-bounds dirty/drain owner in both
 modes. Default mode batches conservative bounds/retained-geometry retirement
@@ -39,7 +53,10 @@ driver compilation, physical memory release or whole-frame performance.
 
 The world-cache hit consumers may read cached renderer metadata only while
 `sr_ecull_metadata_trusted` proves the current Scene/list/structure/enable/data
-cohort; an untrusted full build replays real misses and writes current values.
+cohort. Synchronous writes to owned light parameters and existing MeshRenderer
+RGB/emissive patches are excluded only from this metadata generation. The full data generation still
+drives freeze, shadow and depth invalidation. An untrusted full build replays
+real misses and writes current values.
 Both serial hits and the additive parallel static-hit partial fold full AND
 static caster keys. Full-build seeds include the existing combined enable/data
 cohort so geometry-only component writes invalidate retained shadow content.
@@ -70,10 +87,16 @@ FoliageCluster folds its actual placement/alpha identity and admitted leaf
 water-clock time into both pre-CSM caster keys. Hidden, vetoed, zero-leaf and
 proxy states do not age only with time. The existing placement hash stays with
 its producer and is privately shared; no new transform-dynamic membership or
-lower-resolution dual-atlas route is introduced. Local atlas is uncached and
-currently lacks a FoliageCluster producer; this change covers CSM only.
+lower-resolution dual-atlas route is introduced. The local atlas lacks a FoliageCluster producer; this change covers CSM only.
 
 # engine/src/middleware/scene — Scene / ECS (L4)
+
+Resolved ambient change diagnostics use DEBUG by default; explicit latched
+JCE_LOG_AMBIENT=1 retains the existing WARN for cross-host/DIST observation.
+The original text prefix/reader format, exact change cache and unconditional
+light-env application are unchanged. Printed RGB is resolved after any sky-fill
+chromaticity; the source label names the selected base, not raw SH coefficients.
+This verbosity policy neither changes lighting nor demonstrates lower GPU load.
 
 Procedural sky IBL admission uses the private `jce_sr_ibl_refresh.h` numeric
 snapshot in each SceneRenderer. Compare normalized directions against the
@@ -170,6 +193,17 @@ The existing void serializer can omit fields on internal allocation failure;
 the void parser can fail after entry. These are separate remaining limits,
 not covered by the pre-parse rejection guarantee or a transactional-OOM claim.
 
+
+The private `jce_scene_mesh_colors_internal.h` handles partial base color and
+emissive channel writes on existing MeshRenderer components. It accepts only
+unique finite numeric keys in float range. Material files, absolute mesh paths,
+runtime handles, active lobes and noncanonical inactive blocks still use the
+registered serializer, merge and parser. Preserve the shadow-only tag and run
+the shared typed store even for equal colors so observers and material cache
+invalidation remain consistent. Each scene remembers the last accepted
+colour payload shorter than 160 bytes by exact text, with its numeric fields
+and presence mask. A repeat skips only decoding. Recheck the live renderer,
+merge from its own current state, and never retain parser or component pointers.
 
 `jce_scene_line_colors_internal.h` shares the eight existing LineRenderer color
 fields between the full parser and the bounded existing-component patch. The
@@ -1009,6 +1043,14 @@ actual Noop backend texture/FBO baseline and observes fatal records through
 shutdown. These controls establish resource ownership; they do not establish
 shadow pixels, GPU completion or physical memory residency.
 
+The opt-in fixed directional projection uses the existing lazy single shadow
+map and caster submissions. Its allocated resolution follows the fixed
+descriptor independently of the general shadow resolution for local maps and
+cascades. The view and PBR receiver use the same submitted projection.
+In fixed mode the single-map receiver uploads inverse resolution, normalized
+depth bias, world normal bias and negative kernel radius to the existing
+shadow parameters. No cascade splits are uploaded in that mode.
+
 Lazy water, sky-grading and CPU particle sprite handles follow the same
 sentinel and symmetric-release contract, including partial initialization.
 Camera-prepass framebuffers borrow their attachments; the scene renderer owns
@@ -1280,8 +1322,26 @@ async texture/model poll owners on the render-owner thread. Its private key is
 scene, device context generation, backend CPU frame index and model-cache
 generation; reset invalidates it. New terminal decode jobs are observed once
 per job so arrivals within that round invalidate reuse without repeatedly
-polling budget-blocked models. The existing one-model-per-backend-frame budget
-remains; context changes rearm its context-local stamp. Video uses the same
+polling budget-blocked models. The default one-handoff-per-backend-frame budget
+remains; context changes rearm its context-local stamp. The opt-in
+`JCE_DIAG_MODEL_UPLOAD_BUDGET=1` candidate shares that frame stamp across views,
+keeps three in-flight decodes, and permits at most three terminal handoffs until
+observed CPU upload/retirement time reaches 1 ms or tracked GPU bytes reach
+4 MiB. These are nonpreemptive soft ceilings: one indivisible model can overshoot,
+and tracked bytes do not predict staging allocations or driver resource count.
+Zero-byte/zero-time results still consume the hard count; failed/cancelled jobs
+use the same retirement path. No wait, extra decode concurrency or default
+promotion is implied. `jce_sr_model_upload_budget.h` owns numeric admission;
+`jce_sr_model_loading_log.h` owns cached configuration and aggregate logging.
+The existing asset-KPI/collect-debug or trace flag enables one ownership snapshot
+per 30 backend CPU frames and before cache retirement. Epoch/frame, repeated
+async attempts/admissions/deferrals, exact cache pending/resident/failed slots,
+terminal handoffs, upload calls/successes/bytes and saturation remain distinct.
+No per-path registry or full trace is required; zero pending alone does not mean
+all authored models were requested. Disabled diagnostics scan no cache or clock.
+CPU controls execute the actual poll, request/reset wires and log owner; native
+A/B device staging, frame pacing, complete scene readiness and pixels remain
+separate acceptance work. Video uses the same
 pending counter predicate as its upload owner, including stopped final frames
 and retryable upload failures. No worker touches host observation flags.
 
@@ -1614,9 +1674,13 @@ spectral phase, including phase-preserving WaterMotion rate changes and rate-zer
 freeze. It never accumulates a renderer clock and does not replace scene time
 used by rain, history or Gerstner waves. `jce_sr_environment.c` transports optional
 WaterNormalDetail through one vec4 uniform (two frequencies, slope strength,
-field phase), resets it for every modern water draw, and admits only a valid,
-enabled component on an actual FFT field. Missing/disabled/non-FFT draws publish
-zero. Initial invalidation, lazy acquisition and destruction remain in the
+surface phase), resets it for every modern water draw, and admits only a valid,
+enabled component on an authored/actual Gerstner body or an actual FFT field.
+Gerstner borrows the waves' existing scene time; FFT retains its evaluated field
+phase. Requested FFT with analytic fallback, stylized, missing and disabled
+draws publish zero. Zero strength adds no slope and does not restore FFT's old
+static detail. Geometry, stage-4 footprint/G coverage, depths and simulation
+remain unchanged. Initial invalidation, lazy acquisition and destruction remain in the
 renderer and water-resource lifecycle owners; no texture sampler is added.
 Water optical trace and resolved colour use the same renderer named-program
 loader, so supported shader asset resolution applies to both programs. Native
@@ -1668,6 +1732,16 @@ Restore the previous scope after each draw. Embedded materials and textures
 remain immutable; affected requests avoid batching whose key cannot carry
 the cull flag. This can increase draw calls and needs native timing evidence.
 
+Static imported-model receive-off requests use the private PBR receive scope
+around solo/distinct-LOD draws and each CPU instance run. The adjacent
+`jce_sr_model_receive.h` defines the shared LOD/receive run key for tracking,
+sorting, GPU-candidate measurement and partitioning. Shared shadow entries
+initialize receive-off false; receiving policy does not alter caster grouping.
+Mixed policies split colour runs while retaining ordinary CPU instancing.
+Receive-off requests bypass GPUScene/meshlet queues that carry no such policy;
+this fallback has an unmeasured performance cost. Every primitive keeps its
+embedded material/texture bind, and every scope restores its previous state.
+
 `jce_sr_water_mesh_cache.h` owns only grid/ring cache replacement and refusal
 admission. A failed geometry build pauses all new water meshes for 60 renderer
 device frames, including other entities, viewports and slot evictions. Existing
@@ -1691,3 +1765,10 @@ stay batched because its model submitter binds every primitive/chunk. Keep
 opaque batching unchanged. Procedural FoliageCluster remains outside this
 imported-model camera-depth route; do not attribute its visible edge to this
 fix without an actual source/output witness.
+
+Vulkan and WebGPU shadow binders supply neutral textures for all statically referenced inactive cascade slots. Active cascades replace them before submission. Validate draw descriptors with actual backend diagnostics.
+
+The private Flecs IDs in jce_scene_mesh_access.inc.h prove a plain root mesh
+only for a closed set of direct component IDs. Unknown pairs, modifiers and
+other components must take the general ecull path. Keep component enablement
+and render flags in the caller. Never retain type pointers across mutations.

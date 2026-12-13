@@ -1,3 +1,4 @@
+#include <jce/os/core/jce_json.h>
 #include "cli/jce_tool_main.h"
 #include "cli/jce_tool_io.h"
 /*
@@ -21,6 +22,7 @@
 #include <jce/resource/jce_asset_format.h>
 
 #include "resource/jce_asset_cooker.h"
+#include "resource/jce_media_source.h"
 #include "jce_cook_atlas.h"
 #include "jce_cook_catalog.h"   /* per-asset incremental cook cache */
 /* The audio cook DECISION, shared with the in-process cooker so the size
@@ -180,8 +182,33 @@ typedef struct {
        bytes + import sidecar + option-salt fingerprint are unchanged since
        the last cook is skipped entirely.  NULL disables it (e.g. --dry-run). */
     JceCookCatalog *catalog;
-    uint64_t        cache_salt; /* fingerprint of the cook options */
+    uint64_t        cache_salt; /* fingerprint of the cook options and tool */
+    bool            tool_verified;
 } BatchContext;
+
+/* Hash the running host tool once per batch. An importer or linked codec can
+ * change its output without changing an option, source or sidecar. */
+static bool hash_cooker_image(XXH3_state_t *state)
+{
+    char path[4096];
+    uint64_t remaining = 0;
+    if (!jce_fs_host_get_executable_path(path, sizeof(path)) ||
+        !jce_fs_host_get_size(path, &remaining) || remaining == 0)
+        return false;
+    JceToolFile *file = jce_tool_fopen(path, "rb");
+    if (!file)
+        return false;
+    uint8_t chunk[64 * 1024];
+    while (remaining) {
+        size_t count = remaining > sizeof(chunk) ? sizeof(chunk) : (size_t)remaining;
+        if (jce_tool_fread(chunk, 1, count, file) != count)
+            break;
+        XXH3_64bits_update(state, chunk, count);
+        remaining -= count;
+    }
+    jce_tool_fclose(file);
+    return remaining == 0;
+}
 
 /* Copy a file byte-for-byte (for types that must stay raw).
    Delegates to the host FS API (no fopen) — it overwrites the
@@ -210,6 +237,10 @@ static bool should_cook(const char *full_path, int type)
            heuristic and the override cannot disagree in two places. */
         JceAudioImportSettings imp;
         (void)jce_audio_import_settings_load(full_path, &imp);
+        /* SMF size measures events, not PCM duration. Keep the score by
+           default; an explicit cook or conversion still renders the clip. */
+        if (jce_media_source(full_path) == JCE_MEDIA_MIDI)
+            return jce_audio_import_render_midi(&imp);
         uint64_t sz = 0;
         if (imp.cook_mode == JCE_AUDIO_COOK_AUTO &&
             !jce_fs_host_get_size(full_path, &sz))
@@ -301,10 +332,13 @@ static void cook_single(BatchContext *ctx, const char *full_path,
     bool     have_hash    = false;
     if (ctx->catalog) {
         bool ok = false;
-        content_hash = jce_cook_hash_file(full_path, ctx->cache_salt,
+        uint64_t salt = ctx->cache_salt;
+        if (jce_media_source(full_path) != JCE_MEDIA_OTHER)
+            salt ^= UINT64_C(0x4a43454d45444941);
+        content_hash = jce_cook_hash_file(full_path, salt,
                                           NULL, NULL, &ok);
         have_hash = ok;
-        if (ok &&
+        if (ok && ctx->tool_verified &&
             jce_cook_entry_is_up_to_date(ctx->catalog, relative, content_hash) &&
             jce_fs_host_exists_file(out_path)) {
             if (ctx->opts.verbose)
@@ -904,7 +938,7 @@ static void print_usage(void)
     printf("  --catalog <file>         Incremental-cache catalog path (default <out>/.jce_cook_catalog)\n");
 }
 
-int jce_tool_main(int argc, char **argv)
+static int cook_cli_run(int argc, char **argv)
 {
     if (argc < 2) {
         print_usage();
@@ -1149,6 +1183,10 @@ int jce_tool_main(int argc, char **argv)
                     use_cache = false;
                 } else {
                     XXH3_64bits_reset(ss);
+                    ctx.tool_verified = hash_cooker_image(ss);
+                    if (!ctx.tool_verified)
+                        fprintf(stderr, "[jce_cook] Cannot fingerprint running tool; "
+                                        "recooking this batch.\n");
                     int pf = (int)opts.platform;
                     int tf = opts.texture_format;
                     int eq = opts.encode_quality;
@@ -1252,4 +1290,17 @@ int jce_tool_main(int argc, char **argv)
         jce_cook_result_free(&result);
         return 0;
     }
+}
+
+/* One explicit host retention covers every ordinary operation return. */
+int jce_tool_main(int argc, char **argv)
+{
+    JceJsonParserLease *lease = jce_json_parser_acquire();
+    if (!lease) {
+        fprintf(stderr, "[jce_cook] JSON parser lease: %s\n", jce_json_last_error());
+        return 1;
+    }
+    int result = cook_cli_run(argc, argv);
+    jce_json_parser_release(&lease);
+    return result;
 }

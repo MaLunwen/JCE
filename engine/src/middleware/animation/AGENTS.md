@@ -27,6 +27,11 @@
 4. **State machine** is data-driven; states/transitions defined in JSON (`scene_components_json` style). Conditions evaluate over animator parameters.
 5. **Math** = `jce_math`. Convert ozz `Float4x4` at the boundary.
 
+The public [animation state-machine contract](../../../../contracts/animation-state-machine.md)
+owns JSON field/type/operator mappings and evaluation timing. Preserve its AND
+conditions, declaration-order selection, latched triggers, speed-scaled seconds
+exit gates and non-preemptible active blends when maintaining this module.
+
 Public clip parsing returns an owned clip. Its existing destroy implementation
 is declared in the public playback header, with model-borrowed ownership kept
 explicit. SDK consumers must never include the private authoring header to

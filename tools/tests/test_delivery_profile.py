@@ -1,5 +1,6 @@
 """CPU delivery admission and shared static configure controls; no native build."""
 import importlib.util
+import inspect
 import json
 import subprocess
 import shutil
@@ -207,7 +208,8 @@ class DeliveryControls(unittest.TestCase):
              patch.object(driver,'_sdk_standalone') as native:
             driver.cmd_sdk(args)
         native.assert_not_called()
-        self.assertEqual(sdk.call_args.args[-1],'embedded')
+        call = inspect.signature(driver._sdk_one).bind(*sdk.call_args.args, **sdk.call_args.kwargs)
+        self.assertEqual(call.arguments['delivery_profile'], 'embedded')
         self.assertEqual(driver.sdk_install_dir(target,'dist').name,'wasm-dist')
 
     def test_html_audit_inline_and_external_negative_controls(self):
@@ -223,7 +225,36 @@ class DeliveryControls(unittest.TestCase):
                 html.write_text(bad)
                 with self.assertRaises(ValueError):policy.audit_html(html)
 
+    def test_html_audit_checks_both_sides_of_large_inline_module(self):
+        module = '"AGFzbQ' + 'A' * 200000 + '=="'
+        script = '<script>const wasmBinary=' + module + ';</script>'
+        with tempfile.TemporaryDirectory() as directory:
+            html = Path(directory) / 'game.html'
+            for prefix in ('', 'data:application/wasm;base64,', 'data:application/octet-stream;base64,'):
+                html.write_text(script.replace('AGFzbQ', prefix + 'AGFzbQ'), encoding='utf-8')
+                self.assertEqual(policy.audit_html(html)['static_dependencies'], 'PASS')
+            for shell in ('<img src="a.png">' + script,
+                          script + '<script>load("level.data")</script>',
+                          '<script>const wasmBinary=' + module[:-1] + '.wasm";</script>'):
+                html.write_text(shell, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    policy.audit_html(html)
+
+    def test_compact_web_blocks_preserve_adjacent_external_dependency_checks(self):
+        blocks = '["!' + 'A' * 4096 + '","' + 'B' * 4096 + '"]'
+        script = '<script>let wasmBinary=' + blocks + ';</script>'
+        with tempfile.TemporaryDirectory() as directory:
+            html = Path(directory) / 'game.html'
+            html.write_text(script)
+            self.assertEqual(policy.audit_html(html)['static_dependencies'], 'PASS')
+            for shell in ('<script src="before.js"></script>' + script,
+                          script + '<script>load("after.wasm")</script>'):
+                html.write_text(shell)
+                with self.assertRaises(ValueError):
+                    policy.audit_html(html)
+
     def test_shared_configure_static_flags_are_platform_scoped(self):
+        shared=load('delivery_system_package_driver_test',ROOT/'tools/build/jce.py')
         for host in ('windows','linux','macos'):
             with tempfile.TemporaryDirectory() as directory:
                 root=Path(directory)
@@ -232,6 +263,7 @@ class DeliveryControls(unittest.TestCase):
                     die=Mock(side_effect=ValueError),sync_conan_hooks=Mock(),
                     export_conan_recipes=Mock(),find_vs_install=Mock(return_value=None),
                     host_build_profile=lambda:'native',bgfx_graphics_conan_args=lambda env:[],codec_overrides=lambda args:[],
+                    system_package_conan_args=shared.system_package_conan_args,
                     build_jobs=lambda env:env['CMAKE_BUILD_PARALLEL_LEVEL'],run=Mock())
                 target={'host':host,'cross':False,'key':host+'-x64','arch':'x64','profile':'native'}
                 standalone._configure(driver,SimpleNamespace(variant='dist',clean=False),target,
@@ -240,6 +272,8 @@ class DeliveryControls(unittest.TestCase):
                 conan=next(command for command in commands if command[0]=='conan')
                 self.assertIn('*:shared=False',conan)
                 self.assertEqual(conan[conan.index('-c:a')+1],'tools.build:jobs=2')
+                self.assertIn('tools.system.package_manager:mode=check',conan)
+                self.assertIn('tools.system.package_manager:sudo=False',conan)
                 self.assertEqual('compiler.runtime=static' in conan,host=='windows')
                 configure=next(command for command in commands if command[0]=='cmake')
                 self.assertIn('-DJCE_DELIVERY_PROFILE=embedded',configure)
